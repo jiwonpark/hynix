@@ -48,7 +48,7 @@ SECONDS_PER_DAY = 86_400
 
 @dataclass(frozen=True)
 class RsiFusionConfig:
-    rsi_periods: Tuple[int, ...] = (6, 14, 28)
+    rsi_periods: Tuple[int, ...] = (2, 3, 5, 7, 9, 14, 21, 28)
     history_5m: int = 24
     history_1h: int = 24
     history_1d: int = 16
@@ -585,7 +585,7 @@ def build_holdout_artifact(
         "venue": "Binance Futures public candles",
         "interval": "4h",
         "scope": "exploratory_holdout_after_model_iteration",
-        "seeds": [int(seed) for seed in seeds],
+        "seeds": [0] if config.architecture == "linear" else [int(seed) for seed in seeds],
         "selected_threshold": float(selected_threshold),
         "model": {
             "name": "Deterministic multi-timeframe RSI logistic model" if config.architecture == "linear" else "Multi-timeframe RSI fusion ensemble",
@@ -602,7 +602,7 @@ def build_holdout_artifact(
             "fusion_width": config.fusion_width,
             "dropout": config.dropout,
             "trainable_parameters_per_member": trainable_parameters,
-            "ensemble_members": len(seeds),
+            "ensemble_members": len(training),
             "output": "P(1.5 ATR target before 1.0 ATR stop within 6 completed 4h bars)",
         },
         "training_label": {
@@ -652,7 +652,7 @@ def main() -> None:
     parser.add_argument("--one-hour", nargs="+", type=Path, required=True)
     parser.add_argument("--daily", nargs="+", type=Path, required=True)
     parser.add_argument("--weekly", nargs="+", type=Path, required=True)
-    parser.add_argument("--rsi-periods", type=parse_periods, default=(6, 14, 28))
+    parser.add_argument("--rsi-periods", type=parse_periods, default=(2, 3, 5, 7, 9, 14, 21, 28))
     parser.add_argument("--architecture", choices=("linear", "fusion"), default="linear")
     parser.add_argument("--epochs", type=int, default=18)
     parser.add_argument("--batch-size", type=int, default=512)

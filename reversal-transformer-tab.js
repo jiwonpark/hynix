@@ -5,11 +5,11 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const STORAGE_KEY = "skhynix_multitimeframe_rsi_replay_v1";
+  const STORAGE_KEY = "skhynix_multitimeframe_rsi_replay_v2";
   const ARTIFACT_URL = "reversal-transformer-holdout.json";
   const DEFAULT_SETTINGS = Object.freeze({
     useProbabilityGate: true,
-    thresholdPct: 40,
+    thresholdPct: 45,
     useTarget: true,
     targetAtr: 1.5,
     useStop: true,
@@ -277,7 +277,7 @@
             <div><h2 class="rtTitle">Multi-Timeframe RSI Reversal Model</h2><div class="rtSub">ETHUSDT · RSI-only inputs from completed 5m / 1h / 1d / 1w candles · exploratory six-month replay</div></div>
             <span class="rtBadge">RESEARCH ONLY · NOT LIVE ELIGIBLE</span>
           </div>
-          <div class="rtWarning">This simpler RSI-only experiment failed its promotion gate: development lost 58.43% and the exploratory six-month replay lost 3.10% at the frozen 40% gate after 20 bp modeled cost. It is visible for diagnosis, not live trading or leverage. Changing exits stress-tests replay execution; model probabilities remain frozen.</div>
+          <div class="rtWarning" id="rtWarning">This expanded RSI-only experiment remains research-only. Frozen walk-forward and replay evidence will appear after the artifact loads.</div>
           <div class="rtControls">
             <div class="rtField"><label><input id="rtUseProbability" type="checkbox"> Probability gate</label><input id="rtThreshold" type="number" min="0" max="100" step="1"></div>
             <div class="rtField"><label><input id="rtUseTarget" type="checkbox"> Target exit</label><input id="rtTargetAtr" type="number" min="0.1" max="10" step="0.1"></div>
@@ -304,15 +304,15 @@
               <h3 id="rtModelStructureTitle">Actual model structure</h3>
               <div class="rtSub">The exact deterministic forward pass. Every branch uses only source candles whose close time is no later than the completed 4h decision candle.</div>
             </div>
-            <div class="rtModelFacts"><span class="rtModelFact" id="rtSeed">DETERMINISTIC</span><span class="rtModelFact" id="rtParameterCount">229 TRAINABLE PARAMETERS</span><span class="rtModelFact">L2-REGULARIZED LOGISTIC</span><span class="rtModelFact">COMPLETED CANDLES ONLY</span></div>
+            <div class="rtModelFacts"><span class="rtModelFact" id="rtSeed">DETERMINISTIC</span><span class="rtModelFact" id="rtParameterCount">609 TRAINABLE PARAMETERS</span><span class="rtModelFact">L2-REGULARIZED LOGISTIC</span><span class="rtModelFact">COMPLETED CANDLES ONLY</span></div>
           </div>
           <div class="rtArchitectureScroll">
             <div class="rtArchitecture">
               <div class="rtStage">
                 <div class="rtStageHead"><span class="rtStageNo">1</span><strong>Four completed RSI histories</strong></div>
-                <span class="rtTensor">5m [B,24,3] · 1h [B,24,3]</span>
-                <div class="rtLayer">1d [B,16,3] · 1w [B,12,3]</div>
-                <p>Each token contains Wilder RSI(5), RSI(14), and RSI(28), oldest to newest: 228 bounded values in total.</p>
+                <span class="rtTensor" id="rtFastTensor">5m [B,24,8] · 1h [B,24,8]</span>
+                <div class="rtLayer" id="rtSlowTensor">1d [B,16,8] · 1w [B,12,8]</div>
+                <p id="rtInputDescription">Each token contains Wilder RSI(2/3/5/7/9/14/21/28), oldest to newest: 608 bounded values in total.</p>
               </div>
               <div class="rtArrow" aria-hidden="true">&#8594;</div>
               <div class="rtStage">
@@ -325,9 +325,9 @@
               <div class="rtArrow" aria-hidden="true">&#8594;</div>
               <div class="rtStage rtEncoder">
                 <div class="rtStageHead"><span class="rtStageNo">3</span><strong>Deterministic classifier</strong></div>
-                <span class="rtTensor">Flatten / concatenate [B,228]</span>
-                <div class="rtLayer">Linear 228 &#8594; 1 logit</div>
-                <div class="rtLayer">229 parameters · L2 penalty 5e−4</div>
+                <span class="rtTensor" id="rtFlatTensor">Flatten / concatenate [B,608]</span>
+                <div class="rtLayer" id="rtLinearLayer">Linear 608 &#8594; 1 logit</div>
+                <div class="rtLayer" id="rtRegularizationLayer">609 parameters · L2 penalty 5e−4</div>
                 <div class="rtLayer">Full-batch L-BFGS from zero</div>
                 <p>No Transformer, hidden layer, random initialization, dropout, MA, MACD, price return, volume, or volatility input.</p>
               </div>
@@ -341,11 +341,11 @@
               </div>
             </div>
           </div>
-          <div class="rtFeatureGroups" aria-label="Multi-timeframe RSI input histories">
-            <div class="rtFeatureGroup"><strong>5m · past 24 values</strong><code>RSI(5)</code><code>RSI(14)</code><code>RSI(28)</code><code>window: 2 hours</code></div>
-            <div class="rtFeatureGroup"><strong>1h · past 24 values</strong><code>RSI(5)</code><code>RSI(14)</code><code>RSI(28)</code><code>window: 24 hours</code></div>
-            <div class="rtFeatureGroup"><strong>1d · past 16 values</strong><code>RSI(5)</code><code>RSI(14)</code><code>RSI(28)</code><code>window: 16 days</code></div>
-            <div class="rtFeatureGroup"><strong>1w · past 12 values</strong><code>RSI(5)</code><code>RSI(14)</code><code>RSI(28)</code><code>window: 12 weeks</code></div>
+          <div class="rtFeatureGroups" id="rtFeatureGroups" aria-label="Multi-timeframe RSI input histories">
+            <div class="rtFeatureGroup"><strong>5m · past 24 values</strong><code>RSI(2) · RSI(3) · RSI(5) · RSI(7) · RSI(9) · RSI(14) · RSI(21) · RSI(28)</code><code>window: 2 hours</code></div>
+            <div class="rtFeatureGroup"><strong>1h · past 24 values</strong><code>RSI(2) · RSI(3) · RSI(5) · RSI(7) · RSI(9) · RSI(14) · RSI(21) · RSI(28)</code><code>window: 24 hours</code></div>
+            <div class="rtFeatureGroup"><strong>1d · past 16 values</strong><code>RSI(2) · RSI(3) · RSI(5) · RSI(7) · RSI(9) · RSI(14) · RSI(21) · RSI(28)</code><code>window: 16 days</code></div>
+            <div class="rtFeatureGroup"><strong>1w · past 12 values</strong><code>RSI(2) · RSI(3) · RSI(5) · RSI(7) · RSI(9) · RSI(14) · RSI(21) · RSI(28)</code><code>window: 12 weeks</code></div>
           </div>
         </section>
         <div class="rtGrid">
@@ -359,7 +359,7 @@
             <section class="rtPanel">
               <div class="rtChartTitle"><strong>Replay conditions</strong><span>Architecture above is fixed metadata</span></div>
               <div class="rtConditions">
-                <div class="rtCond"><div><strong>Frozen RSI input definition</strong><small id="rtTrendMeta">RSI(5/14/28) · completed 5m / 1h / 1d / 1w histories</small></div><span class="rtState meta">MODEL METADATA</span></div>
+                <div class="rtCond"><div><strong>Frozen RSI input definition</strong><small id="rtTrendMeta">RSI(2/3/5/7/9/14/21/28) · completed 5m / 1h / 1d / 1w histories</small></div><span class="rtState meta">MODEL METADATA</span></div>
                 <div class="rtCond"><div><strong>Entry probability gate</strong><small id="rtProbabilityState">Waiting for artifact</small></div><span id="rtProbabilityBadge" class="rtState wait">WAITING</span></div>
                 <div class="rtCond"><div><strong>Next-open fill</strong><small>Signals are emitted at completed-candle close; fills use the following 4h open.</small></div><span class="rtState">MODELED</span></div>
                 <div class="rtCond"><div><strong>Exit path</strong><small id="rtExitState">Target / stop / horizon</small></div><span class="rtState">ACTIVE</span></div>
@@ -552,11 +552,30 @@
       const model = this.artifact.model || {};
       const label = this.artifact.training_label || {};
       const source = this.artifact.source || {};
+      const development = this.artifact.development_performance?.total || {};
+      const reported = this.artifact.reported_performance || {};
       document.getElementById("rtSeed").textContent = "DETERMINISTIC L-BFGS";
-      document.getElementById("rtParameterCount").textContent = `${Number(model.trainable_parameters_per_member || 0).toLocaleString()} TRAINABLE PARAMETERS`;
-      const periods = (model.rsi_periods || []).join("/");
+      const parameters = Number(model.trainable_parameters_per_member || 0);
+      const inputValues = Number(model.input_values || 0);
+      const periodList = Array.isArray(model.rsi_periods) ? model.rsi_periods : [];
+      const periodCount = periodList.length;
+      const periods = periodList.join("/");
       const histories = model.history_values || {};
+      document.getElementById("rtParameterCount").textContent = `${parameters.toLocaleString()} TRAINABLE PARAMETERS`;
       document.getElementById("rtTrendMeta").textContent = `RSI(${periods}) · histories 5m:${histories["5m"]} / 1h:${histories["1h"]} / 1d:${histories["1d"]} / 1w:${histories["1w"]}`;
+      document.getElementById("rtFastTensor").textContent = `5m [B,${histories["5m"]},${periodCount}] · 1h [B,${histories["1h"]},${periodCount}]`;
+      document.getElementById("rtSlowTensor").textContent = `1d [B,${histories["1d"]},${periodCount}] · 1w [B,${histories["1w"]},${periodCount}]`;
+      document.getElementById("rtInputDescription").textContent = `Each token contains Wilder RSI(${periods}), oldest to newest: ${inputValues.toLocaleString()} bounded values in total.`;
+      document.getElementById("rtFlatTensor").textContent = `Flatten / concatenate [B,${inputValues}]`;
+      document.getElementById("rtLinearLayer").textContent = `Linear ${inputValues} → 1 logit`;
+      document.getElementById("rtRegularizationLayer").textContent = `${parameters.toLocaleString()} parameters · L2 penalty 5e−4`;
+      const windows = { "5m": "2 hours", "1h": "24 hours", "1d": "16 days", "1w": "12 weeks" };
+      document.getElementById("rtFeatureGroups").innerHTML = (model.timeframes || []).map((timeframe) => `
+        <div class="rtFeatureGroup"><strong>${esc(timeframe)} · past ${Number(histories[timeframe] || 0)} values</strong><code>${periodList.map((period) => `RSI(${esc(period)})`).join(" · ")}</code><code>window: ${esc(windows[timeframe] || "model-defined")}</code></div>
+      `).join("");
+      if (finite(development.return_pct) && finite(reported.return_pct)) {
+        document.getElementById("rtWarning").textContent = `The expanded ${periodCount}-period RSI experiment still failed its promotion gate: development lost ${Math.abs(Number(development.return_pct)).toFixed(2)}% and the exploratory six-month replay lost ${Math.abs(Number(reported.return_pct)).toFixed(2)}% at the frozen ${(Number(this.artifact.selected_threshold) * 100).toFixed(0)}% gate after ${Number(this.artifact.backtest_defaults?.cost_bps || 0).toFixed(0)} bp modeled cost. It is visible for diagnosis, not live trading or leverage. Changing exits stress-tests replay execution; model probabilities remain frozen.`;
+      }
       document.getElementById("rtPriceSource").textContent = `${bars.length.toLocaleString()} frozen completed bars · ${kst(source.holdout_start_time)} → ${kst(source.holdout_end_time)} KST`;
       const sourceTimes = Object.entries(source.timeframes || {}).map(([timeframe, row]) => `${timeframe} ${Number(row.bars).toLocaleString()} bars, latest ${kst(row.last_completed_close_time)} KST`).join(" · ");
       document.getElementById("rtSource").textContent = `Source: ${this.artifact.venue}; exploratory holdout after model iteration. Decision candle latest ${kst(source.last_completed_close_time)} KST. ${sourceTimes}. Artifact ${this.artifact.generated_at}. ATR is label/replay risk only, never a model input.`;

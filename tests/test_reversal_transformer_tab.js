@@ -12,10 +12,10 @@ assert.equal(artifact.schema_version, 2);
 assert.equal(artifact.scope, "exploratory_holdout_after_model_iteration");
 assert.equal(artifact.model.input_only, "Wilder RSI");
 assert.deepEqual(artifact.model.timeframes, ["5m", "1h", "1d", "1w"]);
-assert.deepEqual(artifact.model.rsi_periods, [5, 14, 28]);
+assert.deepEqual(artifact.model.rsi_periods, [2, 3, 5, 7, 9, 14, 21, 28]);
 assert.deepEqual(artifact.model.history_values, { "5m": 24, "1h": 24, "1d": 16, "1w": 12 });
-assert.equal(artifact.model.input_values, 228);
-assert.equal(artifact.model.trainable_parameters_per_member, 229);
+assert.equal(artifact.model.input_values, 608);
+assert.equal(artifact.model.trainable_parameters_per_member, 609);
 assert.equal(artifact.model.architecture, "linear");
 assert.equal(artifact.training_label.atr_is_model_input, false);
 assert.equal(artifact.training_label.same_bar_ordering, "stop_first");
@@ -23,7 +23,9 @@ assert.equal(artifact.backtest_defaults.fill_model, "next_bar_open");
 assert.equal(artifact.bars.length, 1093);
 
 const audited = tab.runReplay(artifact, tab.DEFAULT_SETTINGS);
-assert.equal(audited.summary.entrySignals, 10,
+assert.equal(audited.summary.entrySignals, artifact.entry_signals.filter(
+  (signal) => signal.probability >= artifact.selected_threshold,
+).length,
   "the default probability condition must be evaluated independently on every completed candle");
 assert.equal(audited.summary.trades, artifact.reported_performance.trades);
 assert.equal(audited.summary.wins, artifact.reported_performance.wins);
@@ -80,7 +82,7 @@ const index = fs.readFileSync(path.join(root, "index.html"), "utf8");
 assert.match(index, /id="navTabReversalTransformer"/);
 assert.match(index, /id="tabContentReversalTransformer"/);
 assert.match(index, /reversal-transformer-tab\.js/);
-assert.match(index, /reversal-transformer-tab\.js\?v=20261130_rsi_v1/,
+assert.match(index, /reversal-transformer-tab\.js\?v=20261130_rsi_v2/,
   "the RSI-model release must use a fresh browser cache key");
 assert.match(index, /Multi-TF RSI Reversal/);
 assert.match(index, /activateEngineWhenReady\(\(\) => window\.reversalTransformerTab, isReversalTransformer, "tabContentReversalTransformer"\)/);
@@ -95,12 +97,12 @@ assert.match(source, /MODEL METADATA/,
   "immutable training eligibility must be labeled as metadata instead of a fake condition switch");
 for (const architectureFact of [
   "Actual model structure",
-  "229 TRAINABLE PARAMETERS",
-  "5m [B,24,3] · 1h [B,24,3]",
-  "1d [B,16,3] · 1w [B,12,3]",
+  "609 TRAINABLE PARAMETERS",
+  "5m [B,24,8] · 1h [B,24,8]",
+  "1d [B,16,8] · 1w [B,12,8]",
   "LONG: 100 − RSI",
-  "Flatten / concatenate [B,228]",
-  "Linear 228 &#8594; 1 logit",
+  "Flatten / concatenate [B,608]",
+  "Linear 608 &#8594; 1 logit",
   "Full-batch L-BFGS from zero",
   "Keep the higher probability side",
 ]) {
