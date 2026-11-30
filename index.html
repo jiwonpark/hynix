@@ -3120,7 +3120,7 @@
         <span class="navBtnIcon">⟲</span>
         <div class="navBtnText">
           <strong>Multi-TF RSI Reversal</strong>
-          <small>5m / 1h / 1d / 1w RSI-only research</small>
+          <small>1h / 1d / 1w explicit RSI swing research</small>
         </div>
         <span class="navLivePill" style="background:#7c3aed;color:#fff;">RESEARCH</span>
       </button>
@@ -5389,7 +5389,7 @@
     <!-- ======================================================= -->
     <!-- TAB 12: MULTI-TIMEFRAME RSI REVERSAL RESEARCH           -->
     <!-- ======================================================= -->
-    <div id="tabContentReversalTransformer" class="mainTabLoading" data-loading-message="Loading frozen predictions, price, and replay…" aria-busy="true" style="display:none;"></div>
+    <div id="tabContentReversalTransformer" class="mainTabLoading" data-loading-message="Loading frozen RSI states, price, and replay…" aria-busy="true" style="display:none;"></div>
 
     <footer style="margin-top: 24px; padding: 14px 8px 0; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); flex-wrap: wrap; gap: 8px;">
       <span id="footerTitle">HYPERION &middot; Quantitative Trading System &middot; Dual-Leg Parity Engine</span>
@@ -11359,7 +11359,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       upbitscanner: { id: "tabContentUpbitScanner", ready: () => Boolean(upbitCoinScanner?.loaded && upbitCoinScanner?.rows?.length) },
       multispan: { id: "tabContentMultiSpan", ready: () => Boolean(window.multiSpanTab?.loaded) },
       priceforecast: { id: "tabContentPriceForecast", title: "4h Quant Trader", parts: () => [progressPart("Chart + 1d MA", window.priceForecastTab?.bars?.length, `${window.priceForecastTab?.bars?.length || 0} bars`, Boolean(window.priceForecastTab?.errors?.chart)), progressPart("Account + positions", window.priceForecastTab?.statusPayload?.success === true, window.priceForecastTab?.errors?.status || window.priceForecastTab?.statusPayload?.error || "", Boolean(window.priceForecastTab?.errors?.status)), progressPart("Replay + signals", Boolean(window.priceForecastTab?.replayPayload?.success), window.priceForecastTab?.errors?.replay || "", Boolean(window.priceForecastTab?.errors?.replay))] },
-      reversaltransformer: { id: "tabContentReversalTransformer", title: "Multi-TF RSI Reversal Research", parts: () => [progressPart("Frozen RSI artifact", window.reversalTransformerTab?.artifact?.bars?.length, `${window.reversalTransformerTab?.artifact?.bars?.length || 0} bars`, Boolean(window.reversalTransformerTab?.errors?.artifact)), progressPart("Price + MA charts", Boolean(window.reversalTransformerTab?.priceSeries && window.reversalTransformerTab?.probabilitySeries)), progressPart("Replay + signals", Boolean(window.reversalTransformerTab?.replay), window.reversalTransformerTab?.errors?.artifact || "", Boolean(window.reversalTransformerTab?.errors?.artifact))] },
+      reversaltransformer: { id: "tabContentReversalTransformer", title: "Multi-TF RSI Reversal Research", parts: () => [progressPart("Frozen RSI artifact", window.reversalTransformerTab?.artifact?.bars?.length, `${window.reversalTransformerTab?.artifact?.bars?.length || 0} bars`, Boolean(window.reversalTransformerTab?.errors?.artifact)), progressPart("Price + RSI charts", Boolean(window.reversalTransformerTab?.priceSeries && window.reversalTransformerTab?.dailyRsiSeries && window.reversalTransformerTab?.equitySeries)), progressPart("Replay + signals", Boolean(window.reversalTransformerTab?.replay), window.reversalTransformerTab?.errors?.artifact || "", Boolean(window.reversalTransformerTab?.errors?.artifact))] },
     };
 
     function renderMainTabProgress(container, config) {

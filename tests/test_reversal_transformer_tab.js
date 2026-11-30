@@ -87,6 +87,8 @@ assert.match(index, /id="navTabReversalTransformer"/);
 assert.match(index, /id="tabContentReversalTransformer"/);
 assert.match(index, /reversal-transformer-tab\.js\?v=20261130_rsi_swing_v2/,
   "the RSI swing release must use a fresh browser cache key");
+assert.match(index, /progressPart\("Price \+ RSI charts", Boolean\(window\.reversalTransformerTab\?\.priceSeries && window\.reversalTransformerTab\?\.dailyRsiSeries && window\.reversalTransformerTab\?\.equitySeries\)\)/,
+  "shared loading readiness must follow the replacement chart series");
 
 const source = fs.readFileSync(path.join(root, "reversal-transformer-tab.js"), "utf8");
 for (const control of ["rtUseDaily", "rtDailyPeriod", "rtDailyMax", "rtUseHourly", "rtHourlyPeriod", "rtHourlyMax", "rtUseWeekly", "rtWeeklyPeriod", "rtWeeklyMin", "rtUseExitRsi", "rtExitPeriod", "rtExitMin", "rtUseHorizon", "rtHorizon", "rtUseStop", "rtStop", "rtCost"]) {
