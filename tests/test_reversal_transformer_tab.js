@@ -74,6 +74,24 @@ for (const control of ["rtUseProbability", "rtThreshold", "rtUseTarget", "rtTarg
 assert.match(source, /RESEARCH ONLY · NOT LIVE ELIGIBLE/);
 assert.match(source, /MODEL METADATA/,
   "immutable training eligibility must be labeled as metadata instead of a fake condition switch");
+for (const architectureFact of [
+  "Actual model structure",
+  "18,721 TRAINABLE PARAMETERS",
+  "Linear 15 &#8594; 32",
+  "Transformer encoder block &times; 2",
+  "4-head causal self-attention",
+  "Linear 32 &#8594; 64",
+  "Linear 64 &#8594; 32",
+  "residual token stream",
+  "Causal mask",
+  "future blocked",
+  "Linear 32 &#8594; 1 logit",
+]) {
+  assert.ok(source.includes(architectureFact), `model structure must visibly include: ${architectureFact}`);
+}
+for (const feature of artifact.model.feature_names) {
+  assert.match(source, new RegExp(`<code>${feature}</code>`), `${feature} must be visible in the model input list`);
+}
 assert.match(source, /entrySignals: entrySignals\.length/);
 assert.match(source, /Simulated fills/);
 

@@ -799,6 +799,15 @@ probabilities from completed ETHUSDT 4-hour candles. The displayed model seed,
 training eligibility universe, sequence length, feature count, and architecture
 are immutable artifact metadata, not strategy switches.
 
+The full model structure must remain expanded and full-width near the top of the
+tab; a small summary card is insufficient. It must show the actual tensor shapes,
+all 15 named inputs, train-fold standardization and directional alignment, the
+15-to-32 projection and learned position tensor, both pre-normalized encoder
+blocks, four causal attention heads, residual paths, 32-to-64-to-32 feed-forward
+path with GELU/dropout, past-only mask, last-token selection, final normalization,
+linear head, inference sigmoid, and exact trainable parameter count. Architecture
+labels are frozen metadata and must match the research implementation and artifact.
+
 Every displayed replay condition is real. The probability gate and threshold,
 target and stop enablement/distances, maximum holding period, and modeled
 round-trip cost must recompute signals, trades, equity, and metrics. Because

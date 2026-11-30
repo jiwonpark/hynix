@@ -170,6 +170,13 @@
     }).format(new Date(Number(time) * 1000)).replace(",", "");
   }
 
+  function causalMaskCells(size = 8) {
+    return Array.from({ length: size }, (_, row) => Array.from({ length: size }, (__, column) => {
+      const allowed = column <= row;
+      return `<span class="rtMaskCell ${allowed ? "allowed" : "blocked"}" title="Token ${row + 1} ${allowed ? "can attend to" : "cannot see"} token ${column + 1}">${allowed ? "&#10003;" : "&times;"}</span>`;
+    }).join("")).join("");
+  }
+
   class ReversalTransformerTab {
     constructor() {
       this.mounted = false;
@@ -228,11 +235,37 @@
           #rtPriceChart { height:430px; }
           #rtProbabilityChart { height:150px;margin-top:6px; }
           #rtEquityChart { height:210px; }
-          #tabContentReversalTransformer .rtArchitecture { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px;align-items:stretch;counter-reset:rt-stage; }
-          #tabContentReversalTransformer .rtNode { position:relative;border:1px solid #cbd5e1;border-radius:8px;padding:9px;background:#f8fafc;text-align:center; }
-          #tabContentReversalTransformer .rtNode::before { counter-increment:rt-stage;content:counter(rt-stage);position:absolute;left:5px;top:5px;width:15px;height:15px;border-radius:50%;display:grid;place-items:center;background:#ede9fe;color:#6d28d9;font-size:8px;font-weight:900; }
-          #tabContentReversalTransformer .rtNode strong { font-size:10px;display:block; }
-          #tabContentReversalTransformer .rtNode small { font-size:8.5px;color:#64748b;display:block;margin-top:3px;line-height:1.35; }
+          #tabContentReversalTransformer .rtModelPanel { margin-top:var(--rt-gap);border-top:3px solid #7c3aed;padding-top:10px; }
+          #tabContentReversalTransformer .rtModelHeading { display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap; }
+          #tabContentReversalTransformer .rtModelHeading h3 { margin:0;font-size:15px;letter-spacing:-.015em; }
+          #tabContentReversalTransformer .rtModelFacts { display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end; }
+          #tabContentReversalTransformer .rtModelFact { border:1px solid #ddd6fe;background:#f5f3ff;color:#5b21b6;border-radius:999px;padding:4px 8px;font-size:8.5px;font-weight:900;letter-spacing:.025em;white-space:nowrap; }
+          #tabContentReversalTransformer .rtArchitectureScroll { overflow-x:auto;margin-top:9px;padding-bottom:2px; }
+          #tabContentReversalTransformer .rtArchitecture { display:grid;grid-template-columns:minmax(180px,.8fr) 22px minmax(205px,.9fr) 22px minmax(430px,1.9fr) 22px minmax(210px,.95fr);gap:5px;align-items:stretch;min-width:1110px; }
+          #tabContentReversalTransformer .rtStage { position:relative;border:1px solid #cbd5e1;border-radius:9px;padding:10px;background:#f8fafc;min-width:0; }
+          #tabContentReversalTransformer .rtStageHead { display:flex;align-items:center;gap:6px;margin-bottom:6px; }
+          #tabContentReversalTransformer .rtStageNo { width:19px;height:19px;border-radius:50%;display:grid;place-items:center;background:#7c3aed;color:#fff;font-size:9px;font-weight:950;flex:0 0 auto; }
+          #tabContentReversalTransformer .rtStageHead strong { font-size:11px; }
+          #tabContentReversalTransformer .rtTensor { display:inline-flex;border-radius:5px;background:#0f172a;color:#e2e8f0;padding:4px 6px;font:800 9px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; }
+          #tabContentReversalTransformer .rtStage p { color:#64748b;font-size:9px;line-height:1.45;margin:6px 0 0; }
+          #tabContentReversalTransformer .rtArrow { display:grid;place-items:center;color:#7c3aed;font-size:18px;font-weight:900; }
+          #tabContentReversalTransformer .rtEncoder { background:#faf5ff;border-color:#c4b5fd; }
+          #tabContentReversalTransformer .rtEncoderGrid { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 112px;gap:6px;align-items:stretch; }
+          #tabContentReversalTransformer .rtEncoderPath { border:1px solid #ddd6fe;border-radius:7px;background:#fff;padding:7px; }
+          #tabContentReversalTransformer .rtEncoderPath b { display:block;font-size:9px;color:#5b21b6;margin-bottom:5px; }
+          #tabContentReversalTransformer .rtLayer { border-radius:5px;background:#f1f5f9;border:1px solid #e2e8f0;padding:4px 5px;margin-top:4px;font-size:8.5px;font-weight:800;text-align:center;line-height:1.3; }
+          #tabContentReversalTransformer .rtResidual { color:#7c3aed;background:#f5f3ff;border-color:#ddd6fe; }
+          #tabContentReversalTransformer .rtMaskWrap { border:1px solid #ddd6fe;border-radius:7px;background:#fff;padding:6px; }
+          #tabContentReversalTransformer .rtMaskTitle { font-size:8px;font-weight:900;color:#5b21b6;margin-bottom:4px;text-align:center; }
+          #tabContentReversalTransformer .rtMask { display:grid;grid-template-columns:repeat(8,1fr);gap:1px; }
+          #tabContentReversalTransformer .rtMaskCell { aspect-ratio:1;display:grid;place-items:center;border-radius:2px;font-size:6px;font-weight:900; }
+          #tabContentReversalTransformer .rtMaskCell.allowed { background:#dcfce7;color:#047857; }
+          #tabContentReversalTransformer .rtMaskCell.blocked { background:#fee2e2;color:#b91c1c; }
+          #tabContentReversalTransformer .rtMaskLegend { display:flex;justify-content:center;gap:5px;color:#64748b;font-size:6.5px;margin-top:4px; }
+          #tabContentReversalTransformer .rtFeatureGroups { display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin-top:7px; }
+          #tabContentReversalTransformer .rtFeatureGroup { border:1px solid #e2e8f0;border-radius:7px;padding:6px;background:#fff;min-width:0; }
+          #tabContentReversalTransformer .rtFeatureGroup strong { display:block;color:#475569;font-size:8px;text-transform:uppercase;letter-spacing:.04em;margin-bottom:4px; }
+          #tabContentReversalTransformer .rtFeatureGroup code { display:block;color:#334155;font-size:7.5px;line-height:1.45;overflow-wrap:anywhere; }
           #tabContentReversalTransformer .rtConditions { margin-top:8px; }
           #tabContentReversalTransformer .rtCond { display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:7px 0;border-bottom:1px solid #eef2f7;align-items:center;font-size:10.5px; }
           #tabContentReversalTransformer .rtCond:last-child { border-bottom:0; }
@@ -246,8 +279,8 @@
           #tabContentReversalTransformer .rtTableWrap { overflow:auto;max-height:330px;border:1px solid #e2e8f0;border-radius:7px;margin-top:7px; }
           #tabContentReversalTransformer .rtSource { color:#64748b;font-size:9px;line-height:1.45;margin-top:8px; }
           #tabContentReversalTransformer .rtError { padding:10px;border:1px solid #fecaca;background:#fef2f2;color:#b91c1c;border-radius:7px;font-size:11px;font-weight:750; }
-          @media(max-width:1100px){#tabContentReversalTransformer .rtGrid{display:block}#tabContentReversalTransformer .rtGrid>*+*{margin-top:var(--rt-gap)}#tabContentReversalTransformer .rtKpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
-          @media(max-width:700px){#tabContentReversalTransformer .rtKpis{grid-template-columns:repeat(2,minmax(0,1fr))}#rtPriceChart{height:340px}}
+          @media(max-width:1100px){#tabContentReversalTransformer .rtGrid{display:block}#tabContentReversalTransformer .rtGrid>*+*{margin-top:var(--rt-gap)}#tabContentReversalTransformer .rtKpis{grid-template-columns:repeat(3,minmax(0,1fr))}#tabContentReversalTransformer .rtFeatureGroups{grid-template-columns:repeat(3,minmax(0,1fr))}}
+          @media(max-width:700px){#tabContentReversalTransformer .rtKpis{grid-template-columns:repeat(2,minmax(0,1fr))}#tabContentReversalTransformer .rtFeatureGroups{grid-template-columns:repeat(2,minmax(0,1fr))}#rtPriceChart{height:340px}}
         </style>
         <section class="rtPanel">
           <div class="rtHeader">
@@ -275,6 +308,72 @@
             <div class="rtKpi"><span>Win rate</span><strong id="rtWinRate">—</strong></div>
           </div>
         </section>
+        <section class="rtPanel rtModelPanel" aria-labelledby="rtModelStructureTitle">
+          <div class="rtModelHeading">
+            <div>
+              <h3 id="rtModelStructureTitle">Actual model structure</h3>
+              <div class="rtSub">The frozen PyTorch forward pass, left to right. Shapes include batch <strong>B</strong>; every attention row can read only itself and earlier completed candles.</div>
+            </div>
+            <div class="rtModelFacts"><span class="rtModelFact" id="rtSeed">SEED —</span><span class="rtModelFact">18,721 TRAINABLE PARAMETERS</span><span class="rtModelFact">PRE-NORM</span><span class="rtModelFact">CAUSAL / PAST ONLY</span></div>
+          </div>
+          <div class="rtArchitectureScroll">
+            <div class="rtArchitecture">
+              <div class="rtStage">
+                <div class="rtStageHead"><span class="rtStageNo">1</span><strong>Input sequence</strong></div>
+                <span class="rtTensor">[B, 32 bars, 15 features]</span>
+                <p>32 completed 4h candles (128 hours). Features are fitted-train-fold z-scores; directional inputs are aligned to the established trend.</p>
+              </div>
+              <div class="rtArrow" aria-hidden="true">&#8594;</div>
+              <div class="rtStage">
+                <div class="rtStageHead"><span class="rtStageNo">2</span><strong>Token embedding</strong></div>
+                <span class="rtTensor">Linear 15 &#8594; 32</span>
+                <div class="rtLayer">+ learned position [1, 32, 32]</div>
+                <p>Each candle becomes a width-32 token, then receives its learned position vector.</p>
+              </div>
+              <div class="rtArrow" aria-hidden="true">&#8594;</div>
+              <div class="rtStage rtEncoder">
+                <div class="rtStageHead"><span class="rtStageNo">3</span><strong>Transformer encoder block &times; 2</strong><span class="rtTensor">[B, 32, 32]</span></div>
+                <div class="rtEncoderGrid">
+                  <div class="rtEncoderPath">
+                    <b>Attention sublayer</b>
+                    <div class="rtLayer">LayerNorm(32)</div>
+                    <div class="rtLayer">4-head causal self-attention<br>head width 8</div>
+                    <div class="rtLayer">Dropout 0.15</div>
+                    <div class="rtLayer rtResidual">+ residual token stream</div>
+                  </div>
+                  <div class="rtEncoderPath">
+                    <b>Feed-forward sublayer</b>
+                    <div class="rtLayer">LayerNorm(32)</div>
+                    <div class="rtLayer">Linear 32 &#8594; 64</div>
+                    <div class="rtLayer">GELU + Dropout 0.15</div>
+                    <div class="rtLayer">Linear 64 &#8594; 32</div>
+                    <div class="rtLayer rtResidual">+ residual attention output</div>
+                  </div>
+                  <div class="rtMaskWrap">
+                    <div class="rtMaskTitle">Causal mask<br>8&times;8 excerpt</div>
+                    <div class="rtMask" aria-label="Past-only causal attention mask">${causalMaskCells()}</div>
+                    <div class="rtMaskLegend"><span>&#10003; visible</span><span>&times; future blocked</span></div>
+                  </div>
+                </div>
+              </div>
+              <div class="rtArrow" aria-hidden="true">&#8594;</div>
+              <div class="rtStage">
+                <div class="rtStageHead"><span class="rtStageNo">4</span><strong>Reversal head</strong></div>
+                <div class="rtLayer">Select last token x[:, -1, :]</div>
+                <div class="rtLayer">LayerNorm(32)</div>
+                <div class="rtLayer">Linear 32 &#8594; 1 logit</div>
+                <div class="rtLayer rtResidual">Sigmoid &#8594; P(target before stop)</div>
+              </div>
+            </div>
+          </div>
+          <div class="rtFeatureGroups" aria-label="Fifteen input features">
+            <div class="rtFeatureGroup"><strong>Returns / momentum · 3</strong><code>return_1_bps</code><code>return_6_bps</code><code>momentum_accel_bps</code></div>
+            <div class="rtFeatureGroup"><strong>MACD / RSI · 4</strong><code>macd_hist_atr</code><code>macd_hist_diff_atr</code><code>rsi_centered</code><code>rsi_delta</code></div>
+            <div class="rtFeatureGroup"><strong>MA structure · 4</strong><code>price_ma_atr</code><code>ma_spread_atr</code><code>ma_slope_atr</code><code>ma_ride_hang</code></div>
+            <div class="rtFeatureGroup"><strong>Volatility · 2</strong><code>atr_pct</code><code>return_volatility_bps</code></div>
+            <div class="rtFeatureGroup"><strong>Candle shape · 2</strong><code>candle_body_atr</code><code>candle_clv</code></div>
+          </div>
+        </section>
         <div class="rtGrid">
           <section class="rtPanel">
             <div class="rtChartTitle"><strong>Reserved ETH price · MA20 / MA50 · independent signal markers</strong><span id="rtPriceSource">Loading frozen candles…</span></div>
@@ -284,15 +383,7 @@
           </section>
           <aside>
             <section class="rtPanel">
-              <div class="rtChartTitle"><strong>Model architecture</strong><span id="rtSeed">Seed —</span></div>
-              <div class="rtArchitecture">
-                <div class="rtNode"><strong>32 × 4h</strong><small>Past completed candles only</small></div>
-                <div class="rtNode"><strong>15 features</strong><small>Trend-aligned momentum, MACD, RSI, MA, volatility</small></div>
-                <div class="rtNode"><strong>Linear 32</strong><small>Token projection + learned position</small></div>
-                <div class="rtNode"><strong>2 encoders</strong><small>4 causal heads · FFN 64</small></div>
-                <div class="rtNode"><strong>Layer norm</strong><small>Last historical token</small></div>
-                <div class="rtNode"><strong>Sigmoid</strong><small>P(target before stop)</small></div>
-              </div>
+              <div class="rtChartTitle"><strong>Replay conditions</strong><span>Architecture above is fixed metadata</span></div>
               <div class="rtConditions">
                 <div class="rtCond"><div><strong>Frozen eligibility universe</strong><small id="rtTrendMeta">18-bar trend · 3-bar persistence · ≥1.0 ATR</small></div><span class="rtState meta">MODEL METADATA</span></div>
                 <div class="rtCond"><div><strong>Entry probability gate</strong><small id="rtProbabilityState">Waiting for artifact</small></div><span id="rtProbabilityBadge" class="rtState wait">WAITING</span></div>
