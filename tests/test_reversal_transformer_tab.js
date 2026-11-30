@@ -64,6 +64,8 @@ const index = fs.readFileSync(path.join(root, "index.html"), "utf8");
 assert.match(index, /id="navTabReversalTransformer"/);
 assert.match(index, /id="tabContentReversalTransformer"/);
 assert.match(index, /reversal-transformer-tab\.js/);
+assert.match(index, /reversal-transformer-tab\.js\?v=20261130_model_structure_v2/,
+  "the model-structure release must use a fresh browser cache key");
 assert.match(index, /activateEngineWhenReady\(\(\) => window\.reversalTransformerTab, isReversalTransformer, "tabContentReversalTransformer"\)/);
 assert.match(index, /window\.reversalTransformerTab\.onTabDeactivated\(\)/);
 
