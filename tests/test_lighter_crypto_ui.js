@@ -61,6 +61,7 @@ const nodes = new Map([
   ['lighterCrypto_valCondEntryMargin', { textContent: '' }],
   ['lighterCrypto_valCondEntryLeverage', { textContent: '' }],
   ['lighterCrypto_valCritGrossHeadroom', { textContent: '' }],
+  ['lighterCrypto_valAvailMargin', { textContent: '$0.03 live account' }],
   ['lighterCrypto_badgeCondEntryLeverage', { textContent: '', className: '', style: {} }],
   ['lighterCrypto_badgeCondEntryCapacity', { textContent: '', className: '', style: {} }],
   ['lighterCrypto_badgeCondEntryMargin', { textContent: '', className: '', style: {} }],
@@ -236,6 +237,8 @@ tab5.botState = { enabled: true, tranches: [], risk_capacity: {
   stress_move_pct: 10, stress_loss_budget_pct_equity: 10,
 } };
 tab5.updateLeverageMetrics();
+assert.equal(nodes.get('lighterCrypto_valAvailMargin').textContent, '$0.03 live account',
+  'paper/live risk-capacity calculations must not overwrite authenticated account margin');
 assert.match(nodes.get('lighterCrypto_valCondEntryMargin').textContent, /\$170\.00 ≥ \$18\.75/);
 assert.match(nodes.get('lighterCrypto_LiveRiskBudget').textContent, /−\$15\.00 \(8\.8% of equity, limit 10%\)/);
 assert.match(nodes.get('lighterCrypto_valCondEntryLeverage').textContent, /0\.88x projected ≤ 1\.0x/);

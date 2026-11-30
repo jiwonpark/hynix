@@ -5149,8 +5149,9 @@
       this.setText("valCritGrossHeadroom", headroomUsd !== null
         ? `$${headroomUsd.toFixed(2)} free`
         : "UNKNOWN · BLOCKED");
-      this.setText("valAvailMargin", freeMarginKnown && freeMarginUsd !== null
-        ? `$${freeMarginUsd.toFixed(2)}` : "— UNAVAILABLE");
+      // Keep the account strip authoritative. In paper mode this function uses
+      // the simulated $10,000 risk budget, which must never overwrite the
+      // authenticated Lighter available margin rendered from /status.
     },
 
     async toggleLiveBot(enabled) {
