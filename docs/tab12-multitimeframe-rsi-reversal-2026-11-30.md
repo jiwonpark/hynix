@@ -1,81 +1,75 @@
-# Tab 12 multi-timeframe RSI reversal experiment — 2026-11-30 KST
+# Tab 12 multi-timeframe RSI swing reversal — 2026-11-30 KST
 
-This report replaces the mixed-feature Reversal Transformer UI with a smaller,
-auditable RSI-only experiment. It is research evidence, not authorization for
-live execution or leverage.
+Tab 12 now presents a low-turnover, explicit RSI swing rule. It is research
+evidence—not authorization for live execution, guaranteed profit, or leverage.
 
-## Input sequence
+## Exact causal rule
 
-Every completed ETHUSDT 4h decision evaluates a long and a short candidate from
-four completed-candle RSI histories:
+Every completed ETHUSDT 4h decision candle independently emits a long entry
+signal when all enabled predicates pass:
 
-| Timeframe | Past values | Wilder RSI periods | Approximate span |
-|---|---:|---|---:|
-| 5m | 24 | 2, 3, 5, 7, 9, 14, 21, 28 | 2 hours |
-| 1h | 24 | 2, 3, 5, 7, 9, 14, 21, 28 | 24 hours |
-| 1d | 16 | 2, 3, 5, 7, 9, 14, 21, 28 | 16 days |
-| 1w | 12 | 2, 3, 5, 7, 9, 14, 21, 28 | 12 weeks |
+1. A newly completed daily candle crosses into oversold territory:
+   previous daily Wilder RSI(2) > 20 and current daily RSI(2) <= 20.
+2. The newest completed hourly Wilder RSI(5) is <= 40.
+3. The newest completed weekly Wilder RSI(3) is >= 30.
 
-This produces 608 model values. Every source candle must satisfy
-`source close_time <= 4h decision close_time`. A short candidate uses raw RSI;
-a long candidate uses `100 - RSI`. Values are normalized as
-`(direction-aligned RSI - 50) / 50`, so high values always represent momentum
-stretched against the candidate reversal direction. The higher of the long and
-short probabilities becomes that completed candle's position-independent model
-signal. Position state is consulted only by the paper fill simulation.
+All source candles satisfy `source close_time <= decision close_time`. The
+entry evaluator does not inspect paper position, balance, margin, capacity, or
+recovery state. Every match remains in `entry_signals`; the one-position paper
+simulation may independently skip overlapping fills.
 
-ATR is not a model input. It is used only to define the outcome and paper risk:
-the positive label reaches a 1.5 ATR target before a 1.0 ATR stop within six
-completed 4h bars. Same-candle ambiguity assumes the stop occurs first. Paper
-fills use the next 4h open and include 20 bp round-trip cost.
+Paper fills use the following 4h open. A filled position exits at the following
+4h open after daily RSI(2) reaches 60, or at the close of the 84th held 4h bar.
+The optional percentage stop is real but defaults OFF. Results include 20 bp
+round-trip cost and compound at 1x.
 
-## Model and bounded parameter choice
+Every period, threshold, enable switch, horizon, stop, and cost shown in the UI
+recomputes the entry stream, fills, exits, equity, and metrics. There is no
+classifier or hidden probability gate: the rule has zero trainable parameters.
 
-The original hidden-feature and attention stack was removed. The final model is
-a deterministic L2-regularized logistic classifier:
+## Selection and chronological evidence
 
-`[B, 608] -> Linear(608, 1) -> sigmoid`
+The high-turnover RSI classifier and return Ridge formulations were rejected
+because they failed later chronological periods after cost. A bounded search of
+daily-cross, hourly-confirmation, weekly-regime, RSI-exit, horizon, and stop
+rules used five discovery folds. Two later folds were reserved for confirmation.
+The final six months had already been inspected by earlier Tab 12 work and are
+therefore labeled exploratory rather than a pristine holdout.
 
-It has 609 trainable parameters and is fitted from zero with full-batch L-BFGS,
-so initialization seeds cannot manufacture a favorable result. After the
-three-period baseline, the expanded-bank comparison was bounded before running
-to `3/5/8/14/28`, `3/5/7/9/14/28`, `2/3/5/7/9/14/21/28`, and
-`2/3/5/7/9/14/21/28/50`. The last bank was rejected because RSI(50) both made
-performance worse and consumed enough weekly warm-up to remove an early fold.
-The eight-period bank retained all seven folds and ranked best among the
-expanded candidates. It improves diagnostic breadth, but does not pass the
-profitability gate.
+At the frozen defaults, seven half-year development/confirmation folds produced:
 
-## Validation result
+- 59 independent entry signals and 53 simulated fills
+- +87.24% compounded return at 1x after 20 bp cost
+- +0.0493% geometric daily compound return
+- 2.02 profit factor
+- 19.87% maximum drawdown
+- 5 of 7 positive folds
+- fold returns: +7.95%, -6.36%, +15.72%, +11.44%, +5.64%, +43.87%, -5.49%
 
-Seven chronological half-year development folds follow an initial training
-year. The probability gate must produce at least 100 total trades and at least
-10 trades in every fold; this prevents a high threshold from appearing safe by
-silently stopping in later regimes. The resulting 45% gate produced:
+The already-inspected six-month exploratory period produced:
 
-- 653 simulated development fills
-- 3 of 7 positive folds
-- -39.56% compounded return at 1x
-- -0.0395% geometric daily compound return
-- 0.92 profit factor
-- 67.08% maximum drawdown
+- 9 independent entry signals and 8 simulated fills
+- 7 wins (87.5%)
+- +23.00% compounded return at 1x after 20 bp cost
+- +0.1138% geometric daily compound return
+- 5.62% maximum drawdown
 
-Development fold returns were `-16.37%`, `-27.13%`, `-21.43%`, `+16.12%`,
-`+20.91%`, `+4.19%`, and `-15.12%`.
+The exploratory profit factor is unusually high because there is only one very
+small losing fill. It must not be treated as a stable population estimate.
 
-The six-month window was inspected while iterating the preceding neural model,
-so it is labeled an **exploratory holdout**, not a pristine promotion test. The
-deterministic RSI model recorded 6 fills, -2.08% return, -0.0116% daily compound
-return, 0.68 profit factor, and 7.96% maximum drawdown there.
+## Neighborhood check and decision
 
-## Decision
+A 648-variant neighborhood varied the entry, hourly, weekly, exit, holding, and
+stop settings around the frozen rule. Of those, 163 had at least five positive
+development folds, and 104 of those also remained positive in the exploratory
+period. This reduces concern that the displayed result depends on one exact
+decimal threshold, but it does not remove search and regime-selection bias.
 
-The compact RSI input is feasible and substantially easier to audit, but this
-formulation is not profitable or stable. It fails the development gate before
-the exploratory holdout is considered. No leverage test or live promotion is
-justified. The tab remains useful for inspecting completed-source timestamps,
-probabilities, independent signal markers, and replay sensitivity.
+The rule is historically profitable across the displayed chronological tests,
+but it is not a validated live system. The small trade count, two negative
+development folds, exploratory-period inspection, absent funding/slippage-tail
+model, and long-only exposure block leverage and live promotion. Tab 12 remains
+`RESEARCH ONLY` and has no account or order path.
 
-Reproduce public inputs with `scripts/fetch_public_binance_klines.py` and the
-walk-forward experiment with `scripts/research_eth_rsi_fusion.py`. Both scripts
-are offline/public-data research utilities with no order endpoint.
+Reproduce the artifact with `scripts/research_eth_rsi_swing.py`. It reads saved
+public candles and has no exchange client or order endpoint.

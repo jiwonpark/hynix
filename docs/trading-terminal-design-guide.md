@@ -794,32 +794,34 @@ a guaranteed reversal countdown.
 The Multi-TF RSI Reversal tab is a research visualization, not a live trading
 terminal and not part of the Tabs 2–5 venue-parity contract. It must say
 `RESEARCH ONLY` prominently and must not show an account, live-status badge, or
-order control. Its frozen artifact contains only chronological out-of-sample
-probabilities from completed ETHUSDT 4-hour candles. The displayed model seed,
-training eligibility universe, sequence length, feature count, and architecture
-are immutable artifact metadata, not strategy switches.
+order control. Its artifact contains completed 4-hour ETHUSDT decisions aligned
+causally to completed 1-hour, daily, and weekly Wilder RSI values.
 
-The full model structure must remain expanded and full-width near the top of the
-tab; a small summary card is insufficient. It must show the actual tensor shapes,
-the Wilder RSI periods, past-value count for each 5m/1h/1d/1w branch, completed
-source cutoff, long/short direction alignment, flattened 228-value input,
-228-to-1 logistic head, inference sigmoid, higher-probability side selection,
-optimizer/regularization, and exact trainable parameter count. Architecture
-labels are frozen metadata and must match the research implementation and artifact.
+The full strategy structure remains expanded and full-width near the top of the
+tab. It shows the actual explicit rule and its zero trainable parameters: a newly
+completed daily RSI(2) cross from above to at/below the oversold threshold,
+hourly RSI(5) at/below its confirmation ceiling, and weekly RSI(3) at/above its
+regime floor emit a long signal when all enabled conditions pass. There is no
+hidden classifier, probability gate, price input, or short candidate.
 
-Every displayed replay condition is real. The probability gate and threshold,
-target and stop enablement/distances, maximum holding period, and modeled
-round-trip cost must recompute signals, trades, equity, and metrics. Because
-changing exit controls does not retrain the frozen classifier, the UI must state
-that the probabilities retain their original label definition. The tab must
-show independent completed-candle `entry_signals` separately from stateful
-simulated fills. An open simulated trade may suppress another fill, but it must
-never suppress a matching signal marker. Same-candle target/stop ambiguity is
-resolved stop-first and all fills occur at the next 4-hour open.
+Every displayed condition is real and independently switchable. RSI periods,
+entry/confirmation/regime thresholds, daily-RSI exit, maximum hold, optional
+percentage stop, and modeled round-trip cost must recompute the independent
+entry stream, fills, exits, equity, markers, and metrics. Show PAPER
+PASS/WAITING/OFF/UNAVAILABLE for each latest entry condition with its measured
+RSI and completed source time. Position-dependent exits show N/A without an open
+paper position. The stop uses a stop-first intrabar assumption and defaults OFF.
 
-Model performance must include development-fold results plus exploratory-period
-daily compound return, net return, profit factor, drawdown, and trade count. The
-UI must label the six-month period exploratory because architecture work inspected
-it. It must retain the failed promotion result and never describe the model as a
-profitable live system. ATR may define outcome barriers and replay exits but must
-be labeled as absent from the RSI-only model input.
+The tab shows completed-candle `entry_signals` separately from stateful simulated
+fills. An open simulated trade may suppress another fill but never a condition
+match or marker. Entry and ordinary RSI exits fill at the following 4-hour open;
+the holding-period fallback exits at its final completed candle close.
+
+Performance includes seven chronological fold results plus exploratory-period
+daily compound return, net return, profit factor, drawdown, signal count, and fill
+count after modeled cost. The six-month period remains exploratory because prior
+Tab 12 work inspected it. The UI may say the frozen rule was historically
+profitable only when it immediately states that the result is not validated for
+live trading, leverage, or guaranteed profit. Small sample size, negative folds,
+search bias, and absent live execution/funding evidence remain visible promotion
+blockers.
