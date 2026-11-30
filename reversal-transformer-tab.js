@@ -351,9 +351,9 @@
       if (this.loading || (this.loaded && !force)) return;
       this.loading = true; this.showError("");
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 20000);
+      const timer = setTimeout(() => controller.abort(), 60000);
       try {
-        const response = await fetch(`${ARTIFACT_URL}?v=${force ? Date.now() : "20261130-rsi-swing-v1"}`, { cache: "no-store", signal: controller.signal });
+        const response = await fetch(`${ARTIFACT_URL}?v=${force ? Date.now() : "20261130-rsi-swing-v2"}`, { cache: "no-store", signal: controller.signal });
         if (!response.ok) throw new Error(`Research artifact HTTP ${response.status}`);
         const artifact = await response.json();
         if (artifact.schema_version !== 3 || !Array.isArray(artifact.bars) || !artifact.bars.length) throw new Error("RSI swing artifact is incomplete");
@@ -361,7 +361,7 @@
         this.initCharts(); this.renderStaticSeries(); this.renderFoldTable(); this.renderReplay();
         globalThis.updateMainTabLoading?.("reversaltransformer");
       } catch (error) {
-        this.showError(error?.name === "AbortError" ? "Research artifact timed out after 20 seconds." : String(error?.message || error));
+        this.showError(error?.name === "AbortError" ? "Research artifact timed out after 60 seconds." : String(error?.message || error));
         globalThis.updateMainTabLoading?.("reversaltransformer");
       } finally { clearTimeout(timer); this.loading = false; }
     }

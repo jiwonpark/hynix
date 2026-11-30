@@ -85,7 +85,7 @@ assert.ok(zeroCost.summary.returnPct > audited.summary.returnPct,
 const index = fs.readFileSync(path.join(root, "index.html"), "utf8");
 assert.match(index, /id="navTabReversalTransformer"/);
 assert.match(index, /id="tabContentReversalTransformer"/);
-assert.match(index, /reversal-transformer-tab\.js\?v=20261130_rsi_swing_v1/,
+assert.match(index, /reversal-transformer-tab\.js\?v=20261130_rsi_swing_v2/,
   "the RSI swing release must use a fresh browser cache key");
 
 const source = fs.readFileSync(path.join(root, "reversal-transformer-tab.js"), "utf8");
