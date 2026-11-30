@@ -789,39 +789,36 @@ streak timing is enabled. PASS/WAITING/OFF and the completed candle time must
 appear for paper and live status. This is a historical exhaustion estimate, not
 a guaranteed reversal countdown.
 
-## Multi-timeframe RSI reversal research tab
+## ETH 1-minute fade skim research tab
 
-The Multi-TF RSI Reversal tab is a research visualization, not a live trading
-terminal and not part of the Tabs 2–5 venue-parity contract. It must say
-`RESEARCH ONLY` prominently and must not show an account, live-status badge, or
-order control. Its artifact contains completed 4-hour ETHUSDT decisions aligned
-causally to completed 1-hour, daily, and weekly Wilder RSI values.
+The ETH 1m Skim tab is a research visualization, not a live trading terminal and
+not part of the Tabs 2–5 venue-parity contract. It must say `RESEARCH ONLY`
+prominently and must not show an account, live-status badge, or order control.
+The loaded tape is the latest 14 days of completed public ETHUSDT 1-minute
+candles. Half-year folds describe the longer tape scored once, with the rule
+fixed before that run.
 
-The full strategy structure remains expanded and full-width near the top of the
-tab. It shows the actual explicit rule and its zero trainable parameters: a newly
-completed daily RSI(2) cross from above to at/below the oversold threshold,
-hourly RSI(5) at/below its confirmation ceiling, and weekly RSI(3) at/above its
-regime floor emit a long signal when all enabled conditions pass. There is no
-hidden classifier, probability gate, price input, or short candidate.
+The full strategy structure remains expanded near the top. A completed minute
+emits a long signal when its body is at or below the stretch, still above the
+shock cap, and its close sits in the lower location band. The short signal is
+the mirror. Each side and each predicate has a real switch. Turning every
+predicate off emits no signals. There is no fitted model.
 
-Every displayed condition is real and independently switchable. RSI periods,
-entry/confirmation/regime thresholds, daily-RSI exit, maximum hold, optional
-percentage stop, and modeled round-trip cost must recompute the independent
-entry stream, fills, exits, equity, markers, and metrics. Show PAPER
-PASS/WAITING/OFF/UNAVAILABLE for each latest entry condition with its measured
-RSI and completed source time. Position-dependent exits show N/A without an open
-paper position. The stop uses a stop-first intrabar assumption and defaults OFF.
+Taker mode enters at the next minute's open and pays the taker fee on both
+sides. Maker mode rests a limit beyond the signal close, fills only if a later
+bar inside the rest window trades through it, pays the maker fee on a target
+exit, and pays the taker fee on a stop or time exit. Target and stop are checked
+on the entry minute for taker fills and from the next minute for maker fills.
+When one minute trades both barriers, the stop is assumed first. The time stop
+exits at the open of the bar `max hold` minutes after entry.
 
-The tab shows completed-candle `entry_signals` separately from stateful simulated
-fills. An open simulated trade may suppress another fill but never a condition
-match or marker. Entry and ordinary RSI exits fill at the following 4-hour open;
-the holding-period fallback exits at its final completed candle close.
+Controls recompute the loaded tape's independent entry stream, fills, exits,
+equity, markers, and metrics. They do not rewrite the frozen fold table. Show
+PAPER PASS/WAITING/OFF/UNAVAILABLE for each latest entry predicate with the
+completed minute's body or close location. Position-dependent exits show N/A
+without an open paper position.
 
-Performance includes seven chronological fold results plus exploratory-period
-daily compound return, net return, profit factor, drawdown, signal count, and fill
-count after modeled cost. The six-month period remains exploratory because prior
-Tab 12 work inspected it. The UI may say the frozen rule was historically
-profitable only when it immediately states that the result is not validated for
-live trading, leverage, or guaranteed profit. Small sample size, negative folds,
-search bias, and absent live execution/funding evidence remain visible promotion
-blockers.
+Entry arrows come from `entry_signals`. An open simulated fill may suppress
+another fill and must not suppress a signal. The disclosure states the full-tape
+trade count, trades per day, mean basis points per fill, and how many folds were
+positive. It must not present the skim as live-eligible. Funding is not modeled.

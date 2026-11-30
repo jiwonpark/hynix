@@ -4,100 +4,89 @@ const path = require("node:path");
 
 const root = path.join(__dirname, "..");
 const tab = require(path.join(root, "reversal-transformer-tab.js"));
-const artifact = JSON.parse(fs.readFileSync(path.join(root, "reversal-transformer-holdout.json"), "utf8"));
 
+function bar(index, open, high, low, close) {
+  return {
+    time: 1700000000 + index * 60,
+    close_time: 1700000000 + index * 60 + 59,
+    open, high, low, close,
+  };
+}
+function quiet(index, price = 100) {
+  return bar(index, price, price + 0.01, price - 0.01, price);
+}
+
+const target = tab.runReplay({ bars: [bar(0, 100, 100, 99.8, 99.85), bar(1, 99.85, 100.10, 99.84, 100), quiet(2)] }, tab.DEFAULT_SETTINGS);
+assert.equal(target.summary.entrySignals, 1);
+assert.equal(target.summary.trades, 1);
+assert.equal(target.trades[0].reason, "target");
+assert.equal(target.trades[0].feeBps, 10);
+assert.ok(Math.abs(target.trades[0].netReturn * 10000 - 8) < 1e-6, "taker target nets 8 bp");
+
+const stopped = tab.runReplay({ bars: [bar(0, 100, 100, 99.8, 99.85), bar(1, 99.85, 100.50, 99.50, 100)] }, tab.DEFAULT_SETTINGS);
+assert.equal(stopped.trades[0].reason, "stop");
+assert.ok(Math.abs(stopped.trades[0].netReturn * 10000 - (-26)) < 1e-6, "same-minute stop wins");
+
+const held = tab.runReplay({
+  bars: [bar(0, 100, 100, 99.8, 99.85), bar(1, 99.90, 99.91, 99.70, 99.75), quiet(2, 99.75), quiet(3, 99.75), quiet(4, 99.75), quiet(5, 99.75), quiet(6, 99.75)],
+}, { ...tab.DEFAULT_SETTINGS, useTarget: false, useStop: false, maxHoldBars: 4 });
+assert.deepEqual(held.entrySignals.map((signal) => signal.signal_index), [0, 1]);
+assert.equal(held.summary.trades, 1, "an open fill suppresses the second fill only");
+assert.equal(held.trades[0].reason, "time");
+
+assert.equal(tab.evaluateEntrySignals({ bars: [bar(0, 100, 100, 99.8, 99.85), quiet(1)] }, { ...tab.DEFAULT_SETTINGS, useLong: false }).length, 0);
+assert.equal(tab.evaluateEntrySignals({ bars: [bar(0, 100, 100, 99.8, 99.85), quiet(1)] }, { ...tab.DEFAULT_SETTINGS, useStretch: false, useShock: false, useLocation: false }).length, 0);
+assert.equal(tab.evaluateEntrySignals({ bars: [bar(0, 100, 100, 99.8, 99.85), quiet(1)] }, { ...tab.DEFAULT_SETTINGS, stretchBps: 20 }).length, 0);
+
+const maker = tab.runReplay({
+  bars: [bar(0, 100, 100, 99.8, 99.85), bar(1, 99.90, 100.20, 99.80, 100), quiet(2, 100)],
+}, { ...tab.DEFAULT_SETTINGS, feeMode: "maker", improveBps: 2, restBars: 2 });
+assert.equal(maker.trades[0].reason, "target");
+assert.equal(maker.trades[0].feeBps, 4);
+assert.ok(Math.abs(maker.trades[0].netReturn * 10000 - 14) < 1e-6, "maker target nets 14 bp");
+
+const missed = tab.runReplay({
+  bars: [bar(0, 100, 100, 99.8, 99.85), bar(1, 99.90, 99.95, 99.86, 99.90), bar(2, 99.90, 99.95, 99.86, 99.90)],
+}, { ...tab.DEFAULT_SETTINGS, feeMode: "maker", improveBps: 2, restBars: 2 });
+assert.equal(missed.summary.entrySignals, 1);
+assert.equal(missed.summary.trades, 0, "an unfilled maker signal remains visible");
+
+const artifact = JSON.parse(fs.readFileSync(path.join(root, "eth-1m-skim.json"), "utf8"));
 assert.equal(artifact.symbol, "ETHUSDT");
-assert.equal(artifact.interval, "4h");
-assert.equal(artifact.schema_version, 3);
-assert.equal(artifact.scope, "exploratory_holdout_after_strategy_iteration");
-assert.equal(artifact.strategy.input_only, "Wilder RSI");
-assert.equal(artifact.strategy.architecture, "explicit_rule");
-assert.equal(artifact.strategy.direction, "long_only");
-assert.deepEqual(artifact.strategy.timeframes, ["1h", "1d", "1w"]);
-assert.deepEqual(artifact.strategy.supported_rsi_periods, [2, 3, 5, 7, 9, 14, 21, 28]);
+assert.equal(artifact.interval, "1m");
+assert.equal(artifact.schema_version, 1);
+assert.equal(artifact.status, "RESEARCH_ONLY");
 assert.equal(artifact.strategy.trainable_parameters, 0);
-assert.equal(artifact.backtest_defaults.cost_bps, 20);
-assert.equal(artifact.backtest_defaults.daily_period, 2);
-assert.equal(artifact.backtest_defaults.daily_entry_max, 20);
-assert.equal(artifact.backtest_defaults.hourly_period, 5);
-assert.equal(artifact.backtest_defaults.hourly_max, 40);
-assert.equal(artifact.backtest_defaults.weekly_period, 3);
-assert.equal(artifact.backtest_defaults.weekly_min, 30);
-assert.equal(artifact.backtest_defaults.exit_daily_min, 60);
-assert.equal(artifact.backtest_defaults.horizon_bars, 84);
-assert.equal(artifact.bars.length, 1093);
-
-const audited = tab.runReplay(artifact, tab.DEFAULT_SETTINGS);
-assert.equal(audited.summary.entrySignals, artifact.reported_performance.entry_signals);
-assert.equal(audited.summary.trades, artifact.reported_performance.trades);
-assert.equal(audited.summary.wins, artifact.reported_performance.wins);
-for (const key of ["returnPct", "dailyCompoundPct", "maxDrawdownPct", "profitFactor", "worstTradePct"]) {
-  const reportedKey = ({
-    returnPct: "return_pct",
-    dailyCompoundPct: "daily_compound_pct",
-    maxDrawdownPct: "max_drawdown_pct",
-    profitFactor: "profit_factor",
-    worstTradePct: "worst_trade_pct",
-  })[key];
-  assert.ok(Math.abs(audited.summary[key] - artifact.reported_performance[reportedKey]) < 1e-10,
-    `${key} must reproduce the audited artifact`);
+assert.equal(artifact.strategy.architecture, "explicit_rule");
+assert.ok(artifact.bars.length > 1000, "the loaded tape must cover the shipped window");
+assert.ok(artifact.full_history.trades > artifact.full_history.days, "the full tape must contain more than one fill per day");
+const shipped = tab.fromArtifactSettings(artifact.backtest_defaults);
+const audited = tab.runReplay(artifact, shipped);
+for (const [jsKey, pyKey] of [["entrySignals", "entry_signals"], ["trades", "trades"], ["wins", "wins"], ["returnPct", "return_pct"], ["meanNetBps", "mean_net_bps"], ["tradesPerDay", "trades_per_day"], ["maxDrawdownPct", "max_drawdown_pct"]]) {
+  const expected = artifact.window_performance[pyKey];
+  assert.ok(Math.abs(audited.summary[jsKey] - expected) < 1e-6, `${jsKey} must reproduce the audited window`);
 }
-assert.ok(audited.summary.returnPct > 0, "the frozen default replay must be historically profitable after costs");
-assert.ok(audited.summary.entrySignals > audited.summary.trades,
-  "a qualifying entry must remain visible while position state suppresses only its simulated fill");
-
-const frozenSignals = artifact.entry_signals.map((signal) => signal.signal_index);
-assert.deepEqual(tab.evaluateEntrySignals(artifact, tab.DEFAULT_SETTINGS).map((signal) => signal.signal_index), frozenSignals,
-  "browser replay must recompute the same frozen default condition matches");
-for (const signal of artifact.entry_signals) {
-  const decisionClose = Number(artifact.bars[signal.signal_index].close_time);
-  for (const timeframe of artifact.strategy.timeframes) {
-    assert.ok(Number(signal.source_close_times[timeframe]) <= decisionClose,
-      `${timeframe} RSI source must be completed before the decision close`);
-  }
-}
-
-const stricterDaily = tab.runReplay(artifact, { ...tab.DEFAULT_SETTINGS, dailyEntryMax: 10 });
-assert.notEqual(stricterDaily.summary.entrySignals, audited.summary.entrySignals,
-  "daily threshold must change the real entry signal stream");
-const dailyOff = tab.runReplay(artifact, { ...tab.DEFAULT_SETTINGS, useDailyCross: false });
-assert.ok(dailyOff.summary.entrySignals > audited.summary.entrySignals,
-  "disabling the daily condition must remove that predicate from replay");
-const hourlyOff = tab.runReplay(artifact, { ...tab.DEFAULT_SETTINGS, useHourlyConfirmation: false });
-assert.notEqual(hourlyOff.summary.entrySignals, audited.summary.entrySignals,
-  "hourly condition switch must change replay matches");
-const weeklyOff = tab.runReplay(artifact, { ...tab.DEFAULT_SETTINGS, useWeeklyRegime: false });
-assert.notEqual(weeklyOff.summary.entrySignals, audited.summary.entrySignals,
-  "weekly condition switch must change replay matches");
-const noExitRsi = tab.runReplay(artifact, { ...tab.DEFAULT_SETTINGS, useExitRsi: false });
-assert.notEqual(noExitRsi.summary.returnPct, audited.summary.returnPct,
-  "RSI exit switch must change the replay path");
-const shorterHold = tab.runReplay(artifact, { ...tab.DEFAULT_SETTINGS, horizonBars: 24 });
-assert.notEqual(shorterHold.summary.returnPct, audited.summary.returnPct,
-  "maximum-hold threshold must change replay");
-const withStop = tab.runReplay(artifact, { ...tab.DEFAULT_SETTINGS, useStop: true, stopPct: 1 });
-assert.notEqual(withStop.summary.maxDrawdownPct, audited.summary.maxDrawdownPct,
-  "percentage stop must be a real replay exit");
-const zeroCost = tab.runReplay(artifact, { ...tab.DEFAULT_SETTINGS, costBps: 0 });
-assert.ok(zeroCost.summary.returnPct > audited.summary.returnPct,
-  "modeled cost must change replay performance");
+const stricter = tab.runReplay(artifact, { ...shipped, stretchBps: shipped.stretchBps + 10 });
+assert.notEqual(stricter.summary.entrySignals, audited.summary.entrySignals, "stretch threshold must change the loaded signal stream");
+const takerOff = tab.runReplay(artifact, { ...shipped, takerSideBps: 0 });
+assert.notEqual(takerOff.summary.returnPct, audited.summary.returnPct, "taker fee must change replay performance");
+const makerMode = tab.runReplay(artifact, { ...shipped, feeMode: "maker" });
+assert.notEqual(makerMode.summary.trades, audited.summary.trades, "maker schedule must change which signals fill");
 
 const index = fs.readFileSync(path.join(root, "index.html"), "utf8");
-assert.match(index, /id="navTabReversalTransformer"/);
-assert.match(index, /id="tabContentReversalTransformer"/);
-assert.match(index, /reversal-transformer-tab\.js\?v=20261130_rsi_swing_v2/,
-  "the RSI swing release must use a fresh browser cache key");
-assert.match(index, /progressPart\("Price \+ RSI charts", Boolean\(window\.reversalTransformerTab\?\.priceSeries && window\.reversalTransformerTab\?\.dailyRsiSeries && window\.reversalTransformerTab\?\.equitySeries\)\)/,
-  "shared loading readiness must follow the replacement chart series");
-
+assert.match(index, /ETH 1m Skim/);
+assert.match(index, /reversal-transformer-tab\.js\?v=20261130_eth_1m_skim/);
+assert.match(index, /Price \+ body charts/);
 const source = fs.readFileSync(path.join(root, "reversal-transformer-tab.js"), "utf8");
-for (const control of ["rtUseDaily", "rtDailyPeriod", "rtDailyMax", "rtUseHourly", "rtHourlyPeriod", "rtHourlyMax", "rtUseWeekly", "rtWeeklyPeriod", "rtWeeklyMin", "rtUseExitRsi", "rtExitPeriod", "rtExitMin", "rtUseHorizon", "rtHorizon", "rtUseStop", "rtStop", "rtCost"]) {
+for (const control of ["rtUseLong", "rtUseShort", "rtUseStretch", "rtStretch", "rtUseShock", "rtShock", "rtUseLocation", "rtLocation", "rtFeeMode", "rtTaker", "rtMaker", "rtImprove", "rtRest", "rtUseTarget", "rtTarget", "rtUseStop", "rtStop", "rtUseTime", "rtHold"]) {
   assert.match(source, new RegExp(`id="${control}"`), `${control} must remain a real replay control`);
 }
-for (const phrase of ["Actual strategy structure", "0 TRAINABLE PARAMETERS", "1h RSI(5) · 1d RSI(2) · 1w RSI(3)", "Evaluate every completed 4h candle", "RESEARCH ONLY · NOT LIVE ELIGIBLE", "Historically profitable, not validated for live trading"] ) {
-  assert.ok(source.includes(phrase), `strategy structure/disclosure must include: ${phrase}`);
+for (const phrase of ["Actual strategy structure", "0 TRAINABLE PARAMETERS", "RESEARCH ONLY · NOT LIVE ELIGIBLE", "An open fill never hides a signal", "Maker entry"]) {
+  assert.ok(source.includes(phrase), `skim disclosure must include: ${phrase}`);
 }
+assert.match(source, /No account or order path/);
+assert.equal(source.includes("/api/order"), false);
 assert.match(source, /entrySignals: entrySignals\.length/);
 assert.match(source, /Simulated fills/);
 
-console.log("RSI swing tab checks passed");
+console.log("ETH 1m skim tab checks passed");

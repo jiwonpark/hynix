@@ -20,6 +20,7 @@ import requests
 
 API_URL = "https://fapi.binance.com/fapi/v1/klines"
 INTERVAL_MS: Dict[str, int] = {
+    "1m": 60_000,
     "5m": 5 * 60_000,
     "1h": 60 * 60_000,
     "4h": 4 * 60 * 60_000,

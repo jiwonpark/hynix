@@ -1,6 +1,8 @@
 # Tab 12 multi-timeframe RSI swing reversal — 2026-11-30 KST
 
-Tab 12 now presents a low-turnover, explicit RSI swing rule. It is research
+Superseded on the Tab 12 screen by the 1-minute fade skim in
+`docs/tab12-eth-1m-skim-2026-11-30.md`. This file remains the record of the
+low-turnover RSI swing. It is research
 evidence—not authorization for live execution, guaranteed profit, or leverage.
 
 ## Exact causal rule
