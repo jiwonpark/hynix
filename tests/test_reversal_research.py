@@ -8,6 +8,11 @@ from scripts.research_eth_reversal_nn import (
     reversal_barrier_event,
     simulate_compound,
 )
+from scripts.research_eth_rsi_fusion import (
+    RsiFusionConfig,
+    aligned_rsi_input,
+    completed_source_indices,
+)
 
 
 def _bar(index, open_price, high, low, close):
@@ -114,3 +119,36 @@ def test_holdout_artifact_keeps_entry_signals_independent_of_fills():
         "label": 1,
     }]
     assert artifact["backtest_defaults"]["threshold"] == 0.65
+
+
+def test_multitimeframe_alignment_uses_only_completed_source_candles():
+    decisions = [
+        {"time": 0, "close_time": 100},
+        {"time": 100, "close_time": 200},
+    ]
+    sources = [
+        {"time": 0, "close_time": 50},
+        {"time": 50, "close_time": 100},
+        {"time": 100, "close_time": 201},
+    ]
+
+    assert completed_source_indices(decisions, sources) == [1, 1]
+
+
+def test_rsi_input_is_direction_aligned_and_has_exact_declared_size():
+    config = RsiFusionConfig(
+        rsi_periods=(5,), history_5m=1, history_1h=1, history_1d=1, history_1w=1,
+    )
+    source_indices = {timeframe: [0] for timeframe in ("5m", "1h", "1d", "1w")}
+    tables = {timeframe: {5: [80.0]} for timeframe in source_indices}
+
+    short_input = aligned_rsi_input(
+        side=-1, decision_index=0, source_indices=source_indices, tables=tables, config=config,
+    )
+    long_input = aligned_rsi_input(
+        side=1, decision_index=0, source_indices=source_indices, tables=tables, config=config,
+    )
+
+    assert short_input == [0.6, 0.6, 0.6, 0.6]
+    assert long_input == [-0.6, -0.6, -0.6, -0.6]
+    assert len(short_input) == config.input_values()

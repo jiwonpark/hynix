@@ -1,4 +1,5 @@
-# Offline research dependencies for scripts/research_eth_reversal_nn.py.
+# Offline research dependencies for the reversal NN and RSI research scripts.
 # These are intentionally separate from backend/requirements.txt.
 numpy==1.26.4
+requests>=2.31,<3
 torch==2.2.2

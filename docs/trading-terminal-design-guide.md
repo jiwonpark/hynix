@@ -789,9 +789,9 @@ streak timing is enabled. PASS/WAITING/OFF and the completed candle time must
 appear for paper and live status. This is a historical exhaustion estimate, not
 a guaranteed reversal countdown.
 
-## Causal Reversal Transformer research tab
+## Multi-timeframe RSI reversal research tab
 
-The Reversal Transformer tab is a research visualization, not a live trading
+The Multi-TF RSI Reversal tab is a research visualization, not a live trading
 terminal and not part of the Tabs 2–5 venue-parity contract. It must say
 `RESEARCH ONLY` prominently and must not show an account, live-status badge, or
 order control. Its frozen artifact contains only chronological out-of-sample
@@ -801,11 +801,10 @@ are immutable artifact metadata, not strategy switches.
 
 The full model structure must remain expanded and full-width near the top of the
 tab; a small summary card is insufficient. It must show the actual tensor shapes,
-all 15 named inputs, train-fold standardization and directional alignment, the
-15-to-32 projection and learned position tensor, both pre-normalized encoder
-blocks, four causal attention heads, residual paths, 32-to-64-to-32 feed-forward
-path with GELU/dropout, past-only mask, last-token selection, final normalization,
-linear head, inference sigmoid, and exact trainable parameter count. Architecture
+the Wilder RSI periods, past-value count for each 5m/1h/1d/1w branch, completed
+source cutoff, long/short direction alignment, flattened 228-value input,
+228-to-1 logistic head, inference sigmoid, higher-probability side selection,
+optimizer/regularization, and exact trainable parameter count. Architecture
 labels are frozen metadata and must match the research implementation and artifact.
 
 Every displayed replay condition is real. The probability gate and threshold,
@@ -818,7 +817,9 @@ simulated fills. An open simulated trade may suppress another fill, but it must
 never suppress a matching signal marker. Same-candle target/stop ambiguity is
 resolved stop-first and all fills occur at the next 4-hour open.
 
-Model performance must include the reserved-period daily compound return, net
-return, profit factor, drawdown, and trade count together with the seed-stability
-comparison. A positive selected seed must never be described as a profitable
-live model when the stated stability check is inconsistent.
+Model performance must include development-fold results plus exploratory-period
+daily compound return, net return, profit factor, drawdown, and trade count. The
+UI must label the six-month period exploratory because architecture work inspected
+it. It must retain the failed promotion result and never describe the model as a
+profitable live system. ATR may define outcome barriers and replay exits but must
+be labeled as absent from the RSI-only model input.

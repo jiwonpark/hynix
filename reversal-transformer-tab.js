@@ -5,11 +5,11 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const STORAGE_KEY = "skhynix_reversal_transformer_replay_v1";
+  const STORAGE_KEY = "skhynix_multitimeframe_rsi_replay_v1";
   const ARTIFACT_URL = "reversal-transformer-holdout.json";
   const DEFAULT_SETTINGS = Object.freeze({
     useProbabilityGate: true,
-    thresholdPct: 65,
+    thresholdPct: 40,
     useTarget: true,
     targetAtr: 1.5,
     useStop: true,
@@ -18,11 +18,6 @@
     horizonBars: 6,
     costBps: 20,
   });
-  const SEED_STABILITY = Object.freeze([
-    { seed: 20261230, threshold: 65, devDaily: 0.0159, devPf: 1.12, holdoutDaily: 0.0061, holdoutReturn: 1.11, trades: 5, pf: 1.24 },
-    { seed: 20261131, threshold: 75, devDaily: 0.0108, devPf: 1.25, holdoutDaily: 0.0000, holdoutReturn: 0.00, trades: 0, pf: 0.00 },
-    { seed: 20261132, threshold: 65, devDaily: 0.0547, devPf: 1.51, holdoutDaily: -0.0280, holdoutReturn: -4.94, trades: 24, pf: 0.76 },
-  ]);
 
   const finite = (value) => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value));
   const clamp = (value, low, high) => Math.min(high, Math.max(low, Number(value)));
@@ -71,6 +66,7 @@
 
     entrySignals.forEach((signal) => {
       const signalIndex = Number(signal.signal_index);
+      if (signal.replay_eligible === false) return;
       if (signalIndex < nextSignalIndex) return;
       const entryIndex = signalIndex + 1;
       if (!bars[entryIndex]) return;
@@ -150,6 +146,7 @@
       equityPoints,
       summary: {
         entrySignals: entrySignals.length,
+        replayUnmatured: entrySignals.filter((signal) => signal.replay_eligible === false).length,
         trades: trades.length,
         wins: trades.filter((trade) => trade.netReturn > 0).length,
         winRatePct: trades.length ? trades.filter((trade) => trade.netReturn > 0).length / trades.length * 100 : null,
@@ -168,13 +165,6 @@
     return new Intl.DateTimeFormat("en-CA", {
       timeZone: "Asia/Seoul", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
     }).format(new Date(Number(time) * 1000)).replace(",", "");
-  }
-
-  function causalMaskCells(size = 8) {
-    return Array.from({ length: size }, (_, row) => Array.from({ length: size }, (__, column) => {
-      const allowed = column <= row;
-      return `<span class="rtMaskCell ${allowed ? "allowed" : "blocked"}" title="Token ${row + 1} ${allowed ? "can attend to" : "cannot see"} token ${column + 1}">${allowed ? "&#10003;" : "&times;"}</span>`;
-    }).join("")).join("");
   }
 
   class ReversalTransformerTab {
@@ -241,7 +231,7 @@
           #tabContentReversalTransformer .rtModelFacts { display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end; }
           #tabContentReversalTransformer .rtModelFact { border:1px solid #ddd6fe;background:#f5f3ff;color:#5b21b6;border-radius:999px;padding:4px 8px;font-size:8.5px;font-weight:900;letter-spacing:.025em;white-space:nowrap; }
           #tabContentReversalTransformer .rtArchitectureScroll { overflow-x:auto;margin-top:9px;padding-bottom:2px; }
-          #tabContentReversalTransformer .rtArchitecture { display:grid;grid-template-columns:minmax(180px,.8fr) 22px minmax(205px,.9fr) 22px minmax(430px,1.9fr) 22px minmax(210px,.95fr);gap:5px;align-items:stretch;min-width:1110px; }
+          #tabContentReversalTransformer .rtArchitecture { display:grid;grid-template-columns:minmax(260px,1.25fr) 22px minmax(230px,1fr) 22px minmax(210px,.9fr) 22px minmax(230px,1fr);gap:5px;align-items:stretch;min-width:1080px; }
           #tabContentReversalTransformer .rtStage { position:relative;border:1px solid #cbd5e1;border-radius:9px;padding:10px;background:#f8fafc;min-width:0; }
           #tabContentReversalTransformer .rtStageHead { display:flex;align-items:center;gap:6px;margin-bottom:6px; }
           #tabContentReversalTransformer .rtStageNo { width:19px;height:19px;border-radius:50%;display:grid;place-items:center;background:#7c3aed;color:#fff;font-size:9px;font-weight:950;flex:0 0 auto; }
@@ -262,7 +252,7 @@
           #tabContentReversalTransformer .rtMaskCell.allowed { background:#dcfce7;color:#047857; }
           #tabContentReversalTransformer .rtMaskCell.blocked { background:#fee2e2;color:#b91c1c; }
           #tabContentReversalTransformer .rtMaskLegend { display:flex;justify-content:center;gap:5px;color:#64748b;font-size:6.5px;margin-top:4px; }
-          #tabContentReversalTransformer .rtFeatureGroups { display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin-top:7px; }
+          #tabContentReversalTransformer .rtFeatureGroups { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin-top:7px; }
           #tabContentReversalTransformer .rtFeatureGroup { border:1px solid #e2e8f0;border-radius:7px;padding:6px;background:#fff;min-width:0; }
           #tabContentReversalTransformer .rtFeatureGroup strong { display:block;color:#475569;font-size:8px;text-transform:uppercase;letter-spacing:.04em;margin-bottom:4px; }
           #tabContentReversalTransformer .rtFeatureGroup code { display:block;color:#334155;font-size:7.5px;line-height:1.45;overflow-wrap:anywhere; }
@@ -284,10 +274,10 @@
         </style>
         <section class="rtPanel">
           <div class="rtHeader">
-            <div><h2 class="rtTitle">Causal Reversal Transformer</h2><div class="rtSub">ETHUSDT · completed 4h candles · frozen walk-forward probabilities · reserved six-month replay</div></div>
+            <div><h2 class="rtTitle">Multi-Timeframe RSI Reversal Model</h2><div class="rtSub">ETHUSDT · RSI-only inputs from completed 5m / 1h / 1d / 1w candles · exploratory six-month replay</div></div>
             <span class="rtBadge">RESEARCH ONLY · NOT LIVE ELIGIBLE</span>
           </div>
-          <div class="rtWarning">The displayed seed is intentionally the positive audited run so its trades are visible. Seed stability below shows why this is not a profitable or deployable model. Changing exits stress-tests execution; probabilities remain trained on the frozen 1.5 ATR / 1.0 ATR / 6-bar label.</div>
+          <div class="rtWarning">This simpler RSI-only experiment failed its promotion gate: development lost 58.43% and the exploratory six-month replay lost 3.10% at the frozen 40% gate after 20 bp modeled cost. It is visible for diagnosis, not live trading or leverage. Changing exits stress-tests replay execution; model probabilities remain frozen.</div>
           <div class="rtControls">
             <div class="rtField"><label><input id="rtUseProbability" type="checkbox"> Probability gate</label><input id="rtThreshold" type="number" min="0" max="100" step="1"></div>
             <div class="rtField"><label><input id="rtUseTarget" type="checkbox"> Target exit</label><input id="rtTargetAtr" type="number" min="0.1" max="10" step="0.1"></div>
@@ -312,66 +302,50 @@
           <div class="rtModelHeading">
             <div>
               <h3 id="rtModelStructureTitle">Actual model structure</h3>
-              <div class="rtSub">The frozen PyTorch forward pass, left to right. Shapes include batch <strong>B</strong>; every attention row can read only itself and earlier completed candles.</div>
+              <div class="rtSub">The exact deterministic forward pass. Every branch uses only source candles whose close time is no later than the completed 4h decision candle.</div>
             </div>
-            <div class="rtModelFacts"><span class="rtModelFact" id="rtSeed">SEED —</span><span class="rtModelFact">18,721 TRAINABLE PARAMETERS</span><span class="rtModelFact">PRE-NORM</span><span class="rtModelFact">CAUSAL / PAST ONLY</span></div>
+            <div class="rtModelFacts"><span class="rtModelFact" id="rtSeed">DETERMINISTIC</span><span class="rtModelFact" id="rtParameterCount">229 TRAINABLE PARAMETERS</span><span class="rtModelFact">L2-REGULARIZED LOGISTIC</span><span class="rtModelFact">COMPLETED CANDLES ONLY</span></div>
           </div>
           <div class="rtArchitectureScroll">
             <div class="rtArchitecture">
               <div class="rtStage">
-                <div class="rtStageHead"><span class="rtStageNo">1</span><strong>Input sequence</strong></div>
-                <span class="rtTensor">[B, 32 bars, 15 features]</span>
-                <p>32 completed 4h candles (128 hours). Features are fitted-train-fold z-scores; directional inputs are aligned to the established trend.</p>
+                <div class="rtStageHead"><span class="rtStageNo">1</span><strong>Four completed RSI histories</strong></div>
+                <span class="rtTensor">5m [B,24,3] · 1h [B,24,3]</span>
+                <div class="rtLayer">1d [B,16,3] · 1w [B,12,3]</div>
+                <p>Each token contains Wilder RSI(5), RSI(14), and RSI(28), oldest to newest: 228 bounded values in total.</p>
               </div>
               <div class="rtArrow" aria-hidden="true">&#8594;</div>
               <div class="rtStage">
-                <div class="rtStageHead"><span class="rtStageNo">2</span><strong>Token embedding</strong></div>
-                <span class="rtTensor">Linear 15 &#8594; 32</span>
-                <div class="rtLayer">+ learned position [1, 32, 32]</div>
-                <p>Each candle becomes a width-32 token, then receives its learned position vector.</p>
+                <div class="rtStageHead"><span class="rtStageNo">2</span><strong>Direction alignment</strong></div>
+                <span class="rtTensor">SHORT: RSI</span>
+                <div class="rtLayer">LONG: 100 − RSI</div>
+                <div class="rtLayer">Normalize: (aligned − 50) / 50</div>
+                <p>Both directions are evaluated independently. High values always mean RSI is stretched against the proposed reversal side.</p>
               </div>
               <div class="rtArrow" aria-hidden="true">&#8594;</div>
               <div class="rtStage rtEncoder">
-                <div class="rtStageHead"><span class="rtStageNo">3</span><strong>Transformer encoder block &times; 2</strong><span class="rtTensor">[B, 32, 32]</span></div>
-                <div class="rtEncoderGrid">
-                  <div class="rtEncoderPath">
-                    <b>Attention sublayer</b>
-                    <div class="rtLayer">LayerNorm(32)</div>
-                    <div class="rtLayer">4-head causal self-attention<br>head width 8</div>
-                    <div class="rtLayer">Dropout 0.15</div>
-                    <div class="rtLayer rtResidual">+ residual token stream</div>
-                  </div>
-                  <div class="rtEncoderPath">
-                    <b>Feed-forward sublayer</b>
-                    <div class="rtLayer">LayerNorm(32)</div>
-                    <div class="rtLayer">Linear 32 &#8594; 64</div>
-                    <div class="rtLayer">GELU + Dropout 0.15</div>
-                    <div class="rtLayer">Linear 64 &#8594; 32</div>
-                    <div class="rtLayer rtResidual">+ residual attention output</div>
-                  </div>
-                  <div class="rtMaskWrap">
-                    <div class="rtMaskTitle">Causal mask<br>8&times;8 excerpt</div>
-                    <div class="rtMask" aria-label="Past-only causal attention mask">${causalMaskCells()}</div>
-                    <div class="rtMaskLegend"><span>&#10003; visible</span><span>&times; future blocked</span></div>
-                  </div>
-                </div>
+                <div class="rtStageHead"><span class="rtStageNo">3</span><strong>Deterministic classifier</strong></div>
+                <span class="rtTensor">Flatten / concatenate [B,228]</span>
+                <div class="rtLayer">Linear 228 &#8594; 1 logit</div>
+                <div class="rtLayer">229 parameters · L2 penalty 5e−4</div>
+                <div class="rtLayer">Full-batch L-BFGS from zero</div>
+                <p>No Transformer, hidden layer, random initialization, dropout, MA, MACD, price return, volume, or volatility input.</p>
               </div>
               <div class="rtArrow" aria-hidden="true">&#8594;</div>
               <div class="rtStage">
-                <div class="rtStageHead"><span class="rtStageNo">4</span><strong>Reversal head</strong></div>
-                <div class="rtLayer">Select last token x[:, -1, :]</div>
-                <div class="rtLayer">LayerNorm(32)</div>
-                <div class="rtLayer">Linear 32 &#8594; 1 logit</div>
-                <div class="rtLayer rtResidual">Sigmoid &#8594; P(target before stop)</div>
+                <div class="rtStageHead"><span class="rtStageNo">4</span><strong>One signal per 4h candle</strong></div>
+                <div class="rtLayer">Sigmoid &#8594; P(target before stop)</div>
+                <div class="rtLayer">Evaluate LONG and SHORT</div>
+                <div class="rtLayer">Keep the higher probability side</div>
+                <div class="rtLayer rtResidual">Apply adjustable replay gate</div>
               </div>
             </div>
           </div>
-          <div class="rtFeatureGroups" aria-label="Fifteen input features">
-            <div class="rtFeatureGroup"><strong>Returns / momentum · 3</strong><code>return_1_bps</code><code>return_6_bps</code><code>momentum_accel_bps</code></div>
-            <div class="rtFeatureGroup"><strong>MACD / RSI · 4</strong><code>macd_hist_atr</code><code>macd_hist_diff_atr</code><code>rsi_centered</code><code>rsi_delta</code></div>
-            <div class="rtFeatureGroup"><strong>MA structure · 4</strong><code>price_ma_atr</code><code>ma_spread_atr</code><code>ma_slope_atr</code><code>ma_ride_hang</code></div>
-            <div class="rtFeatureGroup"><strong>Volatility · 2</strong><code>atr_pct</code><code>return_volatility_bps</code></div>
-            <div class="rtFeatureGroup"><strong>Candle shape · 2</strong><code>candle_body_atr</code><code>candle_clv</code></div>
+          <div class="rtFeatureGroups" aria-label="Multi-timeframe RSI input histories">
+            <div class="rtFeatureGroup"><strong>5m · past 24 values</strong><code>RSI(5)</code><code>RSI(14)</code><code>RSI(28)</code><code>window: 2 hours</code></div>
+            <div class="rtFeatureGroup"><strong>1h · past 24 values</strong><code>RSI(5)</code><code>RSI(14)</code><code>RSI(28)</code><code>window: 24 hours</code></div>
+            <div class="rtFeatureGroup"><strong>1d · past 16 values</strong><code>RSI(5)</code><code>RSI(14)</code><code>RSI(28)</code><code>window: 16 days</code></div>
+            <div class="rtFeatureGroup"><strong>1w · past 12 values</strong><code>RSI(5)</code><code>RSI(14)</code><code>RSI(28)</code><code>window: 12 weeks</code></div>
           </div>
         </section>
         <div class="rtGrid">
@@ -385,7 +359,7 @@
             <section class="rtPanel">
               <div class="rtChartTitle"><strong>Replay conditions</strong><span>Architecture above is fixed metadata</span></div>
               <div class="rtConditions">
-                <div class="rtCond"><div><strong>Frozen eligibility universe</strong><small id="rtTrendMeta">18-bar trend · 3-bar persistence · ≥1.0 ATR</small></div><span class="rtState meta">MODEL METADATA</span></div>
+                <div class="rtCond"><div><strong>Frozen RSI input definition</strong><small id="rtTrendMeta">RSI(5/14/28) · completed 5m / 1h / 1d / 1w histories</small></div><span class="rtState meta">MODEL METADATA</span></div>
                 <div class="rtCond"><div><strong>Entry probability gate</strong><small id="rtProbabilityState">Waiting for artifact</small></div><span id="rtProbabilityBadge" class="rtState wait">WAITING</span></div>
                 <div class="rtCond"><div><strong>Next-open fill</strong><small>Signals are emitted at completed-candle close; fills use the following 4h open.</small></div><span class="rtState">MODELED</span></div>
                 <div class="rtCond"><div><strong>Exit path</strong><small id="rtExitState">Target / stop / horizon</small></div><span class="rtState">ACTIVE</span></div>
@@ -400,8 +374,8 @@
         </div>
         <div class="rtGrid">
           <section class="rtPanel">
-            <div class="rtChartTitle"><strong>Seed stability</strong><span>Same architecture and chronological procedure</span></div>
-            <div class="rtTableWrap" style="max-height:none"><table><thead><tr><th>Seed</th><th>Threshold</th><th>Dev daily</th><th>Dev PF</th><th>Reserved daily</th><th>Reserved return</th><th>Trades</th><th>PF</th></tr></thead><tbody id="rtSeedRows"></tbody></table></div>
+            <div class="rtChartTitle"><strong>Walk-forward development folds</strong><span>Seven chronological half-year tests · frozen before exploratory replay</span></div>
+            <div class="rtTableWrap" style="max-height:none"><table><thead><tr><th>Fold</th><th>Return</th><th>Result</th></tr></thead><tbody id="rtFoldRows"><tr><td colspan="3">Loading…</td></tr></tbody></table></div>
           </section>
           <section class="rtPanel">
             <div class="rtChartTitle"><strong>Simulated historical trades</strong><span>Fills are distinct from independent entry signals</span></div>
@@ -409,7 +383,6 @@
           </section>
         </div>`;
       this.populateControls();
-      this.renderSeedTable();
       this.bindControls();
       globalThis.addEventListener?.("resize", this.resizeHandler);
     }
@@ -438,7 +411,7 @@
       const checked = (id, fallback) => document.getElementById(id)?.checked ?? fallback;
       return normalizeSettings({
         useProbabilityGate: checked("rtUseProbability", true),
-        thresholdPct: val("rtThreshold", 65),
+        thresholdPct: val("rtThreshold", 40),
         useTarget: checked("rtUseTarget", true),
         targetAtr: val("rtTargetAtr", 1.5),
         useStop: checked("rtUseStop", true),
@@ -463,7 +436,7 @@
         const defaults = this.artifact?.backtest_defaults || DEFAULT_SETTINGS;
         this.settings = normalizeSettings({
           useProbabilityGate: true,
-          thresholdPct: Number(defaults.threshold || 0.65) * 100,
+          thresholdPct: Number(defaults.threshold || 0.40) * 100,
           useTarget: true,
           targetAtr: defaults.target_atr,
           useStop: true,
@@ -479,10 +452,11 @@
       document.getElementById("rtRetry")?.addEventListener("click", () => this.loadArtifact(true));
     }
 
-    renderSeedTable() {
-      const body = document.getElementById("rtSeedRows");
-      if (!body) return;
-      body.innerHTML = SEED_STABILITY.map((row) => `<tr><td>${row.seed}${row.seed === 20261230 ? " · charted" : ""}</td><td>${row.threshold}%</td><td style="color:${row.devDaily >= 0 ? "#047857" : "#b91c1c"}">${signed(row.devDaily, 4, "%")}</td><td>${row.devPf.toFixed(2)}</td><td style="color:${row.holdoutDaily > 0 ? "#047857" : row.holdoutDaily < 0 ? "#b91c1c" : "#64748b"}">${signed(row.holdoutDaily, 4, "%")}</td><td>${signed(row.holdoutReturn, 2, "%")}</td><td>${row.trades}</td><td>${row.pf.toFixed(2)}</td></tr>`).join("");
+    renderFoldTable() {
+      const body = document.getElementById("rtFoldRows");
+      if (!body || !this.artifact) return;
+      const returns = this.artifact.development_performance?.fold_returns_pct || [];
+      body.innerHTML = returns.length ? returns.map((value, index) => `<tr><td>DEV-${index + 1}</td><td style="color:${Number(value) > 0 ? "#047857" : "#b91c1c"};font-weight:800">${signed(value, 2, "%")}</td><td><span class="rtState ${Number(value) > 0 ? "" : "wait"}">${Number(value) > 0 ? "POSITIVE" : "FAILED"}</span></td></tr>`).join("") : `<tr><td colspan="3">No fold data in artifact.</td></tr>`;
     }
 
     async loadArtifact(force = false) {
@@ -493,7 +467,7 @@
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 20000);
       try {
-        const response = await fetch(`${ARTIFACT_URL}?v=${force ? Date.now() : "20261130"}`, { cache: "no-store", signal: controller.signal });
+        const response = await fetch(`${ARTIFACT_URL}?v=${force ? Date.now() : "20261130-rsi-v1"}`, { cache: "no-store", signal: controller.signal });
         if (!response.ok) throw new Error(`Research artifact HTTP ${response.status}`);
         const artifact = await response.json();
         if (!Array.isArray(artifact.bars) || !artifact.bars.length || !Array.isArray(artifact.entry_signals)) throw new Error("Research artifact is incomplete");
@@ -506,6 +480,7 @@
         this.populateControls();
         this.initCharts();
         this.renderStaticSeries();
+        this.renderFoldTable();
         this.renderReplay();
         globalThis.updateMainTabLoading?.("reversaltransformer");
       } catch (error) {
@@ -577,10 +552,14 @@
       const model = this.artifact.model || {};
       const label = this.artifact.training_label || {};
       const source = this.artifact.source || {};
-      document.getElementById("rtSeed").textContent = `Audited seed ${this.artifact.seed}`;
-      document.getElementById("rtTrendMeta").textContent = `${label.trend_lookback}-bar trend · ${label.trend_persistence}-bar persistence · ≥${label.min_trend_atr} ATR`;
+      document.getElementById("rtSeed").textContent = "DETERMINISTIC L-BFGS";
+      document.getElementById("rtParameterCount").textContent = `${Number(model.trainable_parameters_per_member || 0).toLocaleString()} TRAINABLE PARAMETERS`;
+      const periods = (model.rsi_periods || []).join("/");
+      const histories = model.history_values || {};
+      document.getElementById("rtTrendMeta").textContent = `RSI(${periods}) · histories 5m:${histories["5m"]} / 1h:${histories["1h"]} / 1d:${histories["1d"]} / 1w:${histories["1w"]}`;
       document.getElementById("rtPriceSource").textContent = `${bars.length.toLocaleString()} frozen completed bars · ${kst(source.holdout_start_time)} → ${kst(source.holdout_end_time)} KST`;
-      document.getElementById("rtSource").textContent = `Source: ${this.artifact.venue}; ${this.artifact.scope.replace(/_/g, " ")}. Last completed candle ${kst(source.last_completed_close_time)} KST. Artifact ${this.artifact.generated_at}. Architecture: ${model.encoder_layers} layers × ${model.attention_heads} heads, width ${model.embedding_width}.`;
+      const sourceTimes = Object.entries(source.timeframes || {}).map(([timeframe, row]) => `${timeframe} ${Number(row.bars).toLocaleString()} bars, latest ${kst(row.last_completed_close_time)} KST`).join(" · ");
+      document.getElementById("rtSource").textContent = `Source: ${this.artifact.venue}; exploratory holdout after model iteration. Decision candle latest ${kst(source.last_completed_close_time)} KST. ${sourceTimes}. Artifact ${this.artifact.generated_at}. ATR is label/replay risk only, never a model input.`;
     }
 
     renderReplay() {
@@ -596,7 +575,8 @@
       put("rtSignals", String(summary.entrySignals));
       put("rtTrades", String(summary.trades));
       put("rtWinRate", summary.winRatePct === null ? "—" : `${summary.winRatePct.toFixed(1)}%`);
-      const gateText = this.settings.useProbabilityGate ? `P(reversal) ≥ ${this.settings.thresholdPct.toFixed(0)}% matched ${summary.entrySignals} independent candles; ${summary.trades} became fills.` : `Gate disabled: all ${summary.entrySignals} eligible model outputs match.`;
+      const maturityText = summary.replayUnmatured ? ` ${summary.replayUnmatured} latest match${summary.replayUnmatured === 1 ? " has" : "es have"} no mature replay outcome.` : "";
+      const gateText = this.settings.useProbabilityGate ? `P(reversal) ≥ ${this.settings.thresholdPct.toFixed(0)}% matched ${summary.entrySignals} independent candles; ${summary.trades} became fills.${maturityText}` : `Gate disabled: all ${summary.entrySignals} eligible model outputs match.${maturityText}`;
       document.getElementById("rtProbabilityState").textContent = gateText;
       const badge = document.getElementById("rtProbabilityBadge");
       badge.textContent = summary.entrySignals ? "PASS MATCHES" : "WAITING";
@@ -625,10 +605,11 @@
       const markers = this.replay.entrySignals.map((signal) => {
         const side = Number(signal.side) >= 0 ? 1 : -1;
         const isFill = filled.has(Number(signal.signal_index));
+        const label = signal.replay_eligible === false ? "UNMATURED" : (isFill ? "FILL" : "SIG");
         return {
           time: Number(signal.time), position: side > 0 ? "belowBar" : "aboveBar", shape: side > 0 ? "arrowUp" : "arrowDown",
           color: isFill ? (side > 0 ? "#15803d" : "#b91c1c") : (side > 0 ? "#86efac" : "#fca5a5"),
-          text: `${isFill ? "FILL" : "SIG"} ${side > 0 ? "L" : "S"} ${(Number(signal.probability) * 100).toFixed(0)}%`,
+          text: `${label} ${side > 0 ? "L" : "S"} ${(Number(signal.probability) * 100).toFixed(0)}%`,
         };
       });
       this.replay.trades.forEach((trade) => markers.push({
@@ -683,7 +664,6 @@
 
   const instance = new ReversalTransformerTab();
   instance.DEFAULT_SETTINGS = DEFAULT_SETTINGS;
-  instance.SEED_STABILITY = SEED_STABILITY;
   instance.normalizeSettings = normalizeSettings;
   instance.simpleMovingAverage = simpleMovingAverage;
   instance.runReplay = runReplay;

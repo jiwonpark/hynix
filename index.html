@@ -3119,8 +3119,8 @@
       <button id="navTabReversalTransformer" class="mainNavBtn" type="button">
         <span class="navBtnIcon">⟲</span>
         <div class="navBtnText">
-          <strong>Reversal Transformer</strong>
-          <small>Causal NN · Frozen OOS Replay</small>
+          <strong>Multi-TF RSI Reversal</strong>
+          <small>5m / 1h / 1d / 1w RSI-only research</small>
         </div>
         <span class="navLivePill" style="background:#7c3aed;color:#fff;">RESEARCH</span>
       </button>
@@ -5387,7 +5387,7 @@
     <div id="tabContentPriceForecast" class="terminal-read-only mainTabLoading" data-loading-message="Loading live account, 4h candles, and causal replay…" aria-busy="true" style="display:none;"></div>
 
     <!-- ======================================================= -->
-    <!-- TAB 12: CAUSAL REVERSAL TRANSFORMER RESEARCH            -->
+    <!-- TAB 12: MULTI-TIMEFRAME RSI REVERSAL RESEARCH           -->
     <!-- ======================================================= -->
     <div id="tabContentReversalTransformer" class="mainTabLoading" data-loading-message="Loading frozen predictions, price, and replay…" aria-busy="true" style="display:none;"></div>
 
@@ -5477,7 +5477,7 @@
   <script src="lighter-micro-tab.js?v=20261125_orderflow_lab"></script>
   <script src="multi-span-tab.js?v=20261124_rsi_strategy"></script>
   <script src="price-forecast-tab.js?v=20261127_4h_quant_trader_v1"></script>
-  <script src="reversal-transformer-tab.js?v=20261130_model_structure_v2"></script>
+  <script src="reversal-transformer-tab.js?v=20261130_rsi_v1"></script>
   <script>
     // scripts/deploy_frontend.sh stamps these two fields in the deployed copy.
     // Keep one metadata source so the header, footer, and translations cannot drift.
@@ -11359,7 +11359,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       upbitscanner: { id: "tabContentUpbitScanner", ready: () => Boolean(upbitCoinScanner?.loaded && upbitCoinScanner?.rows?.length) },
       multispan: { id: "tabContentMultiSpan", ready: () => Boolean(window.multiSpanTab?.loaded) },
       priceforecast: { id: "tabContentPriceForecast", title: "4h Quant Trader", parts: () => [progressPart("Chart + 1d MA", window.priceForecastTab?.bars?.length, `${window.priceForecastTab?.bars?.length || 0} bars`, Boolean(window.priceForecastTab?.errors?.chart)), progressPart("Account + positions", window.priceForecastTab?.statusPayload?.success === true, window.priceForecastTab?.errors?.status || window.priceForecastTab?.statusPayload?.error || "", Boolean(window.priceForecastTab?.errors?.status)), progressPart("Replay + signals", Boolean(window.priceForecastTab?.replayPayload?.success), window.priceForecastTab?.errors?.replay || "", Boolean(window.priceForecastTab?.errors?.replay))] },
-      reversaltransformer: { id: "tabContentReversalTransformer", title: "Reversal Transformer Research", parts: () => [progressPart("Frozen OOS artifact", window.reversalTransformerTab?.artifact?.bars?.length, `${window.reversalTransformerTab?.artifact?.bars?.length || 0} bars`, Boolean(window.reversalTransformerTab?.errors?.artifact)), progressPart("Price + MA charts", Boolean(window.reversalTransformerTab?.priceSeries && window.reversalTransformerTab?.probabilitySeries)), progressPart("Replay + signals", Boolean(window.reversalTransformerTab?.replay), window.reversalTransformerTab?.errors?.artifact || "", Boolean(window.reversalTransformerTab?.errors?.artifact))] },
+      reversaltransformer: { id: "tabContentReversalTransformer", title: "Multi-TF RSI Reversal Research", parts: () => [progressPart("Frozen RSI artifact", window.reversalTransformerTab?.artifact?.bars?.length, `${window.reversalTransformerTab?.artifact?.bars?.length || 0} bars`, Boolean(window.reversalTransformerTab?.errors?.artifact)), progressPart("Price + MA charts", Boolean(window.reversalTransformerTab?.priceSeries && window.reversalTransformerTab?.probabilitySeries)), progressPart("Replay + signals", Boolean(window.reversalTransformerTab?.replay), window.reversalTransformerTab?.errors?.artifact || "", Boolean(window.reversalTransformerTab?.errors?.artifact))] },
     };
 
     function renderMainTabProgress(container, config) {

@@ -8,15 +8,22 @@ const artifact = JSON.parse(fs.readFileSync(path.join(root, "reversal-transforme
 
 assert.equal(artifact.symbol, "ETHUSDT");
 assert.equal(artifact.interval, "4h");
-assert.equal(artifact.scope, "reserved_holdout");
-assert.equal(artifact.model.context_bars, 32);
-assert.equal(artifact.model.input_features, 15);
+assert.equal(artifact.schema_version, 2);
+assert.equal(artifact.scope, "exploratory_holdout_after_model_iteration");
+assert.equal(artifact.model.input_only, "Wilder RSI");
+assert.deepEqual(artifact.model.timeframes, ["5m", "1h", "1d", "1w"]);
+assert.deepEqual(artifact.model.rsi_periods, [5, 14, 28]);
+assert.deepEqual(artifact.model.history_values, { "5m": 24, "1h": 24, "1d": 16, "1w": 12 });
+assert.equal(artifact.model.input_values, 228);
+assert.equal(artifact.model.trainable_parameters_per_member, 229);
+assert.equal(artifact.model.architecture, "linear");
+assert.equal(artifact.training_label.atr_is_model_input, false);
 assert.equal(artifact.training_label.same_bar_ordering, "stop_first");
 assert.equal(artifact.backtest_defaults.fill_model, "next_bar_open");
 assert.equal(artifact.bars.length, 1093);
 
 const audited = tab.runReplay(artifact, tab.DEFAULT_SETTINGS);
-assert.equal(audited.summary.entrySignals, 7,
+assert.equal(audited.summary.entrySignals, 10,
   "the default probability condition must be evaluated independently on every completed candle");
 assert.equal(audited.summary.trades, artifact.reported_performance.trades);
 assert.equal(audited.summary.wins, artifact.reported_performance.wins);
@@ -31,8 +38,17 @@ for (const key of ["returnPct", "dailyCompoundPct", "maxDrawdownPct", "profitFac
   assert.ok(Math.abs(audited.summary[key] - artifact.reported_performance[reportedKey]) < 1e-10,
     `${key} must reproduce the audited frozen artifact`);
 }
-assert.ok(audited.summary.entrySignals > audited.summary.trades,
-  "entry-condition matches must remain visible when position state suppresses a fill");
+assert.equal(artifact.entry_signals.length, 1093,
+  "one position-independent best-side model output must exist for every eligible completed candle");
+assert.equal(artifact.entry_signals.filter((signal) => signal.replay_eligible === false).length, 6,
+  "unmatured latest signals must remain visible without fabricating replay fills");
+for (const signal of artifact.entry_signals) {
+  const decisionClose = Number(artifact.bars[signal.signal_index].close_time);
+  for (const timeframe of artifact.model.timeframes) {
+    assert.ok(Number(signal.source_close_times[timeframe]) <= decisionClose,
+      `${timeframe} RSI source must be completed before the decision close`);
+  }
+}
 
 const noMatches = tab.runReplay(artifact, { ...tab.DEFAULT_SETTINGS, thresholdPct: 100 });
 assert.equal(noMatches.summary.entrySignals, 0);
@@ -55,8 +71,8 @@ const noHorizon = tab.runReplay(artifact, { ...tab.DEFAULT_SETTINGS, useTarget: 
 assert.notEqual(noHorizon.summary.trades, horizonOnly.summary.trades,
   "the maximum-hold condition switch must change the actual fill path");
 
-const lowGate = tab.runReplay(artifact, { ...tab.DEFAULT_SETTINGS, thresholdPct: 50 });
-assert.equal(lowGate.summary.entrySignals, artifact.entry_signals.filter((signal) => signal.probability >= 0.5).length);
+const lowGate = tab.runReplay(artifact, { ...tab.DEFAULT_SETTINGS, thresholdPct: 30 });
+assert.equal(lowGate.summary.entrySignals, artifact.entry_signals.filter((signal) => signal.probability >= 0.3).length);
 assert.ok(lowGate.summary.entrySignals > lowGate.summary.trades,
   "position capacity may suppress fills but never independent entry signals");
 
@@ -64,8 +80,9 @@ const index = fs.readFileSync(path.join(root, "index.html"), "utf8");
 assert.match(index, /id="navTabReversalTransformer"/);
 assert.match(index, /id="tabContentReversalTransformer"/);
 assert.match(index, /reversal-transformer-tab\.js/);
-assert.match(index, /reversal-transformer-tab\.js\?v=20261130_model_structure_v2/,
-  "the model-structure release must use a fresh browser cache key");
+assert.match(index, /reversal-transformer-tab\.js\?v=20261130_rsi_v1/,
+  "the RSI-model release must use a fresh browser cache key");
+assert.match(index, /Multi-TF RSI Reversal/);
 assert.match(index, /activateEngineWhenReady\(\(\) => window\.reversalTransformerTab, isReversalTransformer, "tabContentReversalTransformer"\)/);
 assert.match(index, /window\.reversalTransformerTab\.onTabDeactivated\(\)/);
 
@@ -78,22 +95,22 @@ assert.match(source, /MODEL METADATA/,
   "immutable training eligibility must be labeled as metadata instead of a fake condition switch");
 for (const architectureFact of [
   "Actual model structure",
-  "18,721 TRAINABLE PARAMETERS",
-  "Linear 15 &#8594; 32",
-  "Transformer encoder block &times; 2",
-  "4-head causal self-attention",
-  "Linear 32 &#8594; 64",
-  "Linear 64 &#8594; 32",
-  "residual token stream",
-  "Causal mask",
-  "future blocked",
-  "Linear 32 &#8594; 1 logit",
+  "229 TRAINABLE PARAMETERS",
+  "5m [B,24,3] · 1h [B,24,3]",
+  "1d [B,16,3] · 1w [B,12,3]",
+  "LONG: 100 − RSI",
+  "Flatten / concatenate [B,228]",
+  "Linear 228 &#8594; 1 logit",
+  "Full-batch L-BFGS from zero",
+  "Keep the higher probability side",
 ]) {
   assert.ok(source.includes(architectureFact), `model structure must visibly include: ${architectureFact}`);
 }
-for (const feature of artifact.model.feature_names) {
-  assert.match(source, new RegExp(`<code>${feature}</code>`), `${feature} must be visible in the model input list`);
+for (const period of artifact.model.rsi_periods) {
+  assert.match(source, new RegExp(`RSI\\(${period}\\)`), `RSI(${period}) must be visible in the model input list`);
 }
+assert.doesNotMatch(source, /macd_hist_atr|return_1_bps|price_ma_atr/,
+  "the replacement model must not present the discarded mixed technical features");
 assert.match(source, /entrySignals: entrySignals\.length/);
 assert.match(source, /Simulated fills/);
 
