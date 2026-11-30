@@ -788,3 +788,28 @@ Insufficient samples or an unavailable completed source fails closed only when
 streak timing is enabled. PASS/WAITING/OFF and the completed candle time must
 appear for paper and live status. This is a historical exhaustion estimate, not
 a guaranteed reversal countdown.
+
+## Causal Reversal Transformer research tab
+
+The Reversal Transformer tab is a research visualization, not a live trading
+terminal and not part of the Tabs 2–5 venue-parity contract. It must say
+`RESEARCH ONLY` prominently and must not show an account, live-status badge, or
+order control. Its frozen artifact contains only chronological out-of-sample
+probabilities from completed ETHUSDT 4-hour candles. The displayed model seed,
+training eligibility universe, sequence length, feature count, and architecture
+are immutable artifact metadata, not strategy switches.
+
+Every displayed replay condition is real. The probability gate and threshold,
+target and stop enablement/distances, maximum holding period, and modeled
+round-trip cost must recompute signals, trades, equity, and metrics. Because
+changing exit controls does not retrain the frozen classifier, the UI must state
+that the probabilities retain their original label definition. The tab must
+show independent completed-candle `entry_signals` separately from stateful
+simulated fills. An open simulated trade may suppress another fill, but it must
+never suppress a matching signal marker. Same-candle target/stop ambiguity is
+resolved stop-first and all fills occur at the next 4-hour open.
+
+Model performance must include the reserved-period daily compound return, net
+return, profit factor, drawdown, and trade count together with the seed-stability
+comparison. A positive selected seed must never be described as a profitable
+live model when the stated stability check is inconsistent.

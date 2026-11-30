@@ -54,7 +54,7 @@ All daily figures below are geometric compound rates on 1x equity after the
 | Model / seed | Threshold | Positive development folds | Development return | Development daily compound | Development PF | Reserved trades | Reserved return | Reserved daily compound | Reserved PF |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | MLP / 20261130 | 0.75 | 1 / 7 | −7.30% | −0.0060% | 0.90 | 0 | 0.00% | 0.0000% | 0.00 |
-| Transformer / 20261130 | 0.65 | 5 / 7 | +22.39% | +0.0159% | 1.12 | 5 | +1.11% | +0.0061% | 1.24 |
+| Transformer / 20261230 | 0.65 | 5 / 7 | +22.39% | +0.0159% | 1.12 | 5 | +1.11% | +0.0061% | 1.24 |
 | Transformer / 20261131 | 0.75 | 3 / 7 | +14.74% | +0.0108% | 1.25 | 0 | 0.00% | 0.0000% | 0.00 |
 | Transformer / 20261132 | 0.65 | 4 / 7 | +100.50% | +0.0547% | 1.51 | 24 | −4.94% | −0.0280% | 0.76 |
 

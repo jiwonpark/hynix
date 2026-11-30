@@ -3116,6 +3116,14 @@
         </div>
         <span id="navPillForecastTrader" class="navLivePill" style="background:#0891b2;color:#fff;">4H</span>
       </button>
+      <button id="navTabReversalTransformer" class="mainNavBtn" type="button">
+        <span class="navBtnIcon">⟲</span>
+        <div class="navBtnText">
+          <strong>Reversal Transformer</strong>
+          <small>Causal NN · Frozen OOS Replay</small>
+        </div>
+        <span class="navLivePill" style="background:#7c3aed;color:#fff;">RESEARCH</span>
+      </button>
     </nav>
 
     <!-- ======================================================= -->
@@ -5378,6 +5386,11 @@
     <!-- ======================================================= -->
     <div id="tabContentPriceForecast" class="terminal-read-only mainTabLoading" data-loading-message="Loading live account, 4h candles, and causal replay…" aria-busy="true" style="display:none;"></div>
 
+    <!-- ======================================================= -->
+    <!-- TAB 12: CAUSAL REVERSAL TRANSFORMER RESEARCH            -->
+    <!-- ======================================================= -->
+    <div id="tabContentReversalTransformer" class="mainTabLoading" data-loading-message="Loading frozen predictions, price, and replay…" aria-busy="true" style="display:none;"></div>
+
     <footer style="margin-top: 24px; padding: 14px 8px 0; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); flex-wrap: wrap; gap: 8px;">
       <span id="footerTitle">HYPERION &middot; Quantitative Trading System &middot; Dual-Leg Parity Engine</span>
       <span>Build: <strong id="footerVersion">v1.7.1+local</strong> &middot; <span id="footerDeploy">Development build</span></span>
@@ -5464,6 +5477,7 @@
   <script src="lighter-micro-tab.js?v=20261125_orderflow_lab"></script>
   <script src="multi-span-tab.js?v=20261124_rsi_strategy"></script>
   <script src="price-forecast-tab.js?v=20261127_4h_quant_trader_v1"></script>
+  <script src="reversal-transformer-tab.js?v=20261130_oos_replay_v1"></script>
   <script>
     // scripts/deploy_frontend.sh stamps these two fields in the deployed copy.
     // Keep one metadata source so the header, footer, and translations cannot drift.
@@ -11345,6 +11359,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       upbitscanner: { id: "tabContentUpbitScanner", ready: () => Boolean(upbitCoinScanner?.loaded && upbitCoinScanner?.rows?.length) },
       multispan: { id: "tabContentMultiSpan", ready: () => Boolean(window.multiSpanTab?.loaded) },
       priceforecast: { id: "tabContentPriceForecast", title: "4h Quant Trader", parts: () => [progressPart("Chart + 1d MA", window.priceForecastTab?.bars?.length, `${window.priceForecastTab?.bars?.length || 0} bars`, Boolean(window.priceForecastTab?.errors?.chart)), progressPart("Account + positions", window.priceForecastTab?.statusPayload?.success === true, window.priceForecastTab?.errors?.status || window.priceForecastTab?.statusPayload?.error || "", Boolean(window.priceForecastTab?.errors?.status)), progressPart("Replay + signals", Boolean(window.priceForecastTab?.replayPayload?.success), window.priceForecastTab?.errors?.replay || "", Boolean(window.priceForecastTab?.errors?.replay))] },
+      reversaltransformer: { id: "tabContentReversalTransformer", title: "Reversal Transformer Research", parts: () => [progressPart("Frozen OOS artifact", window.reversalTransformerTab?.artifact?.bars?.length, `${window.reversalTransformerTab?.artifact?.bars?.length || 0} bars`, Boolean(window.reversalTransformerTab?.errors?.artifact)), progressPart("Price + MA charts", Boolean(window.reversalTransformerTab?.priceSeries && window.reversalTransformerTab?.probabilitySeries)), progressPart("Replay + signals", Boolean(window.reversalTransformerTab?.replay), window.reversalTransformerTab?.errors?.artifact || "", Boolean(window.reversalTransformerTab?.errors?.artifact))] },
     };
 
     function renderMainTabProgress(container, config) {
@@ -11440,6 +11455,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       const isUpbitScanner = normalized === "upbitscanner";
       const isMultiSpan = normalized === "multispan";
       const isPriceForecast = normalized === "priceforecast";
+      const isReversalTransformer = normalized === "reversaltransformer";
       if ($("navTabBacktest")) $("navTabBacktest").classList.toggle("active", isBacktest);
       if ($("navTabTrading")) $("navTabTrading").classList.toggle("active", isTrading);
       if ($("navTabLighter")) $("navTabLighter").classList.toggle("active", isLighter);
@@ -11452,6 +11468,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       if ($("navTabUpbitScanner")) $("navTabUpbitScanner").classList.toggle("active", isUpbitScanner);
       if ($("navTabMultiSpan")) $("navTabMultiSpan").classList.toggle("active", isMultiSpan);
       if ($("navTabPriceForecast")) $("navTabPriceForecast").classList.toggle("active", isPriceForecast);
+      if ($("navTabReversalTransformer")) $("navTabReversalTransformer").classList.toggle("active", isReversalTransformer);
       if ($("tabContentBacktest")) $("tabContentBacktest").style.display = isBacktest ? "block" : "none";
       if ($("tabContentTrading")) $("tabContentTrading").style.display = isTrading ? "block" : "none";
       if ($("tabContentLighter")) $("tabContentLighter").style.display = isLighter ? "block" : "none";
@@ -11464,6 +11481,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       if ($("tabContentUpbitScanner")) $("tabContentUpbitScanner").style.display = isUpbitScanner ? "block" : "none";
       if ($("tabContentMultiSpan")) $("tabContentMultiSpan").style.display = isMultiSpan ? "block" : "none";
       if ($("tabContentPriceForecast")) $("tabContentPriceForecast").style.display = isPriceForecast ? "block" : "none";
+      if ($("tabContentReversalTransformer")) $("tabContentReversalTransformer").style.display = isReversalTransformer ? "block" : "none";
       const activeNav = isBacktest ? $("navTabBacktest")
         : isTrading ? $("navTabTrading")
         : isLighter ? $("navTabLighter")
@@ -11475,6 +11493,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
         : isStrategyLab ? $("navTabStrategyLab")
         : isMultiSpan ? $("navTabMultiSpan")
         : isPriceForecast ? $("navTabPriceForecast")
+        : isReversalTransformer ? $("navTabReversalTransformer")
         : $("navTabUpbitScanner");
       if (activeNav && window.matchMedia("(max-width: 1024px)").matches) {
         // Center the tab only inside the horizontal navigation strip. Native
@@ -11555,6 +11574,10 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
         if (!isPriceForecast && window.priceForecastTab) {
           window.priceForecastTab.onTabDeactivated();
         }
+        activateEngineWhenReady(() => window.reversalTransformerTab, isReversalTransformer, "tabContentReversalTransformer");
+        if (!isReversalTransformer && window.reversalTransformerTab) {
+          window.reversalTransformerTab.onTabDeactivated();
+        }
       }, 60);
     }
     window.switchMainTab = switchMainTab;
@@ -11571,11 +11594,12 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
     if ($("navTabUpbitScanner")) $("navTabUpbitScanner").addEventListener("click", () => switchMainTab("upbitScanner"));
     if ($("navTabMultiSpan")) $("navTabMultiSpan").addEventListener("click", () => switchMainTab("multiSpan"));
     if ($("navTabPriceForecast")) $("navTabPriceForecast").addEventListener("click", () => switchMainTab("priceForecast"));
+    if ($("navTabReversalTransformer")) $("navTabReversalTransformer").addEventListener("click", () => switchMainTab("reversalTransformer"));
 
     // Restore saved tab on load
     try {
       const savedTab = localStorage.getItem("skhynix_active_tab");
-      if (savedTab === "trading" || savedTab === "lighter" || savedTab === "crypto" || savedTab === "lighterCrypto" || savedTab === "lighterMicro" || savedTab === "backtest" || savedTab === "pairs" || savedTab === "compound" || savedTab === "strategyLab" || savedTab === "upbitScanner" || savedTab === "multiSpan" || savedTab === "priceForecast") {
+      if (savedTab === "trading" || savedTab === "lighter" || savedTab === "crypto" || savedTab === "lighterCrypto" || savedTab === "lighterMicro" || savedTab === "backtest" || savedTab === "pairs" || savedTab === "compound" || savedTab === "strategyLab" || savedTab === "upbitScanner" || savedTab === "multiSpan" || savedTab === "priceForecast" || savedTab === "reversalTransformer") {
         switchMainTab(savedTab);
       }
     } catch (e) {}

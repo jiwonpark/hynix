@@ -3,6 +3,7 @@ import math
 from scripts.research_eth_reversal_nn import (
     ReversalConfig,
     ReversalEvent,
+    build_holdout_artifact,
     causal_trend_states,
     reversal_barrier_event,
     simulate_compound,
@@ -77,3 +78,39 @@ def test_compound_metric_uses_modeled_cost_and_elapsed_days():
         (expected_equity ** (1.0 / expected_days) - 1.0) * 100.0,
         rel_tol=1e-9,
     )
+
+
+def test_holdout_artifact_keeps_entry_signals_independent_of_fills():
+    bars = [
+        {**_bar(0, 100, 101, 99, 100), "close_time": 14_399, "volume": 10},
+        {**_bar(1, 100, 103, 99, 102), "close_time": 28_799, "volume": 11},
+    ]
+    event = ReversalEvent(0, 1, 1, 1, -1, 100.0, 102.0, 1.0, "target", 1)
+    artifact = build_holdout_artifact(
+        bars=bars,
+        holdout_start=0,
+        events=[event],
+        probabilities=[0.72],
+        selected_threshold=0.65,
+        performance={"trades": 1},
+        classification={"average_precision": 0.7},
+        config=ReversalConfig(),
+        seed=7,
+        feature_names=["return_1_bps"],
+    )
+
+    assert artifact["entry_signals"] == [{
+        "signal_index": 0,
+        "time": 0,
+        "probability": 0.72,
+        "trend_side": -1,
+        "side": 1,
+        "atr": 1.0,
+        "trained_entry_time": 14_400,
+        "trained_exit_time": 14_400,
+        "trained_entry_price": 100.0,
+        "trained_exit_price": 102.0,
+        "trained_reason": "target",
+        "label": 1,
+    }]
+    assert artifact["backtest_defaults"]["threshold"] == 0.65

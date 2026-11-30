@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import datetime as dt
 import json
 import math
 import random
@@ -569,6 +570,102 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
+def build_holdout_artifact(
+    *,
+    bars: Sequence[Dict[str, Any]],
+    holdout_start: int,
+    events: Sequence[ReversalEvent],
+    probabilities: Sequence[float],
+    selected_threshold: float,
+    performance: Dict[str, Any],
+    classification: Dict[str, float],
+    config: ReversalConfig,
+    seed: int,
+    feature_names: Sequence[str],
+) -> Dict[str, Any]:
+    """Build the compact frozen artifact consumed by the research UI."""
+    compact_bars = [
+        {
+            "time": int(bar["time"]),
+            "close_time": int(bar["close_time"]),
+            "open": float(bar["open"]),
+            "high": float(bar["high"]),
+            "low": float(bar["low"]),
+            "close": float(bar["close"]),
+            "volume": float(bar.get("volume", 0.0) or 0.0),
+        }
+        for bar in bars[holdout_start:]
+    ]
+    compact_signals = []
+    for event, probability in zip(events, probabilities):
+        compact_signals.append({
+            "signal_index": int(event.signal_index - holdout_start),
+            "time": int(bars[event.signal_index]["time"]),
+            "probability": float(probability),
+            "trend_side": int(event.trend_side),
+            "side": int(event.side),
+            "atr": float(event.atr),
+            "trained_entry_time": int(bars[event.entry_index]["time"]),
+            "trained_exit_time": int(bars[event.exit_index]["time"]),
+            "trained_entry_price": float(event.entry_price),
+            "trained_exit_price": float(event.exit_price),
+            "trained_reason": event.reason,
+            "label": int(event.label),
+        })
+    return {
+        "schema_version": 1,
+        "generated_at": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
+        "status": "RESEARCH_ONLY",
+        "symbol": "ETHUSDT",
+        "venue": "Binance Futures public candles",
+        "interval": "4h",
+        "scope": "reserved_holdout",
+        "seed": int(seed),
+        "selected_threshold": float(selected_threshold),
+        "model": {
+            "name": "Tiny causal reversal Transformer",
+            "context_bars": config.context_bars,
+            "input_features": len(feature_names),
+            "feature_names": list(feature_names),
+            "embedding_width": 32,
+            "encoder_layers": 2,
+            "attention_heads": 4,
+            "feed_forward_width": 64,
+            "dropout": 0.15,
+            "output": "P(reversal target before continuation stop)",
+        },
+        "training_label": {
+            "trend_lookback": config.trend_lookback,
+            "trend_persistence": config.trend_persistence,
+            "min_trend_atr": config.min_trend_atr,
+            "horizon_bars": config.horizon_bars,
+            "target_atr": config.target_atr,
+            "stop_atr": config.stop_atr,
+            "same_bar_ordering": "stop_first",
+        },
+        "backtest_defaults": {
+            "threshold": float(selected_threshold),
+            "horizon_bars": config.horizon_bars,
+            "target_atr": config.target_atr,
+            "stop_atr": config.stop_atr,
+            "cost_bps": config.cost_bps,
+            "leverage": 1.0,
+            "fill_model": "next_bar_open",
+        },
+        "reported_performance": performance,
+        "classification": classification,
+        "source": {
+            "total_bars": len(bars),
+            "holdout_bars": len(compact_bars),
+            "holdout_start_time": int(compact_bars[0]["time"]),
+            "holdout_end_time": int(compact_bars[-1]["time"]),
+            "last_completed_close_time": int(compact_bars[-1]["close_time"]),
+        },
+        "bars": compact_bars,
+        "entry_signals": compact_signals,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--four-hour", nargs="+", type=Path, required=True)
@@ -585,6 +682,11 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--seed", type=int, default=20261130)
     parser.add_argument("--json-output", type=Path)
+    parser.add_argument(
+        "--artifact-output",
+        type=Path,
+        help="Write a compact frozen Transformer holdout artifact for the research UI.",
+    )
     args = parser.parse_args()
 
     config = ReversalConfig(
@@ -724,6 +826,22 @@ def main() -> None:
                 "training": holdout_training,
             },
         }
+        if args.artifact_output and model_name == "transformer":
+            artifact = build_holdout_artifact(
+                bars=bars,
+                holdout_start=holdout_start,
+                events=holdout_events,
+                probabilities=holdout_probs.tolist(),
+                selected_threshold=selected["threshold"],
+                performance=holdout_performance,
+                classification=holdout_classification,
+                config=config,
+                seed=args.seed,
+                feature_names=feature_names,
+            )
+            args.artifact_output.parent.mkdir(parents=True, exist_ok=True)
+            args.artifact_output.write_text(json.dumps(_json_safe(artifact), separators=(",", ":")) + "\n")
+            print(f"wrote {args.artifact_output}", flush=True)
     if args.json_output:
         args.json_output.parent.mkdir(parents=True, exist_ok=True)
         args.json_output.write_text(json.dumps(_json_safe(results), indent=2, allow_nan=False) + "\n")
