@@ -98,7 +98,12 @@ The former **ETH Research Preset** (ETHUSDT 4h, confidence 52%, completed daily
 MA100, long-only, three-bar hold) was rejected after expanded five-year testing.
 Do not expose it as a preset or default, and do not describe any current Tab 11
 configuration as validated or profitable. The header must retain a concise
-robustness disclosure while the live controls remain real and operator-controlled.
+robustness disclosure. After the 2026-11-30 cost-aware and multi-horizon search
+also failed, Tab 11 has an intentional execution exception: the backend
+promotion gate blocks new live entries until the full validation gate passes.
+This is an always-active research safeguard, not a decorative strategy switch.
+Configuration, replay, independent signals, reconciliation, and flattening must
+remain functional, and an already tracked position must remain exit-capable.
 Changing code or defaults must never migrate saved bot values or arm execution.
 Preserve the dated correction evidence in
 `docs/tab11-eth-validation-2026-11-27.md`.

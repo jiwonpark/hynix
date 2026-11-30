@@ -115,6 +115,7 @@ assert.equal(forecast.formatKstTick(kstMidnightEpoch, 3), "11-16", "chart tick f
 assert.equal(forecast.formatKstTick(kstMidnightEpoch + 3600, 3), "01:00", "chart tick formatter must render KST HH:MM rather than UTC");
 
 const source = fs.readFileSync(modulePath, "utf8");
+const serverSource = fs.readFileSync(path.join(__dirname, "../backend/server.py"), "utf8");
 assert.doesNotMatch(source, /RESEARCH ONLY · NO ORDERS/,
   "streamlined Tab 11 must remove research-only badge clutter");
 assert.doesNotMatch(source, /pfForecastRows|pfRankIc|pfBrier/,
@@ -181,9 +182,9 @@ for (let d = 0; d < 250; d += 1) {
 daily180.push({ time: firstDay + 250 * 86400, close_time: firstDay + 251 * 86400, open: 10, high: 10, low: 10, close: 10, volume: 1, completed: false });
 
 const tReplayStart = Date.now();
-const rep1 = forecast.runCausalReplayWithDaily(bars1350, daily180, { ...forecast.DEFAULT_SETTINGS, confidence_pct: 45 }, { max_eval_bars: 360, notional_usd: 200, leverage: 1 });
+const rep1 = forecast.runCausalReplayWithDaily(bars1350, daily180, { ...forecast.DEFAULT_SETTINGS, confidence_pct: 45, use_cost_adjusted_edge_gate: false }, { max_eval_bars: 360, notional_usd: 200, leverage: 1 });
 const replayMs = Date.now() - tReplayStart;
-const rep5 = forecast.runCausalReplayWithDaily(bars1350, daily180, { ...forecast.DEFAULT_SETTINGS, confidence_pct: 45, use_stop_loss: true, stop_loss_pct: 1.5 }, { max_eval_bars: 360, notional_usd: 2000, leverage: 5 });
+const rep5 = forecast.runCausalReplayWithDaily(bars1350, daily180, { ...forecast.DEFAULT_SETTINGS, confidence_pct: 45, use_cost_adjusted_edge_gate: false, use_stop_loss: true, stop_loss_pct: 1.5 }, { max_eval_bars: 360, notional_usd: 2000, leverage: 5 });
 assert.equal(rep1.error, null);
 assert.equal(rep1.summary.eval_bars, 360);
 assert.equal(rep1.latest_evaluation.close_time, bars1350[1349].close_time, "forming 4h candle must be excluded from evaluation");
@@ -201,7 +202,7 @@ assert.ok(rep1.entry_signals.some((signal) => signal.entry_allowed && signal.ind
 assert.equal(rep1.summary.fill_model, "next_bar_open");
 
 const held3 = forecast.runCausalReplayWithDaily(bars1350, daily180, {
-  ...forecast.DEFAULT_SETTINGS, confidence_pct: 45, min_hold_bars: 3,
+  ...forecast.DEFAULT_SETTINGS, confidence_pct: 45, min_hold_bars: 3, use_cost_adjusted_edge_gate: false,
 }, { max_eval_bars: 360, notional_usd: 200, leverage: 1 });
 assert.ok(held3.trades.every((trade) => trade.reason === "stop_loss" || trade.exit_time - trade.entry_time >= 3 * 14400),
   "minimum hold must delay ordinary paper exits for the configured completed-bar count");
@@ -214,14 +215,25 @@ assert.ok(edgeBlocked.entry_signals.every((signal) => !signal.entry_allowed && s
   "expected-edge switch and threshold must gate the real entry stream");
 
 const confidenceOff = forecast.runCausalReplayWithDaily(bars1350, daily180, {
-  ...forecast.DEFAULT_SETTINGS, use_confidence_gate: false, confidence_pct: 100,
+  ...forecast.DEFAULT_SETTINGS, use_confidence_gate: false, confidence_pct: 100, use_cost_adjusted_edge_gate: false,
 }, { max_eval_bars: 120 });
 assert.ok(confidenceOff.entry_signals.some((signal) => signal.entry_allowed),
   "disabling the confidence gate must affect replay instead of leaving a decorative switch");
+const costBlocked = forecast.runCausalReplayWithDaily(bars1350, daily180, {
+  ...forecast.DEFAULT_SETTINGS, use_confidence_gate: false, use_daily_trend_filter: false,
+  use_cost_adjusted_edge_gate: true, cost_bps: 500, uncertainty_buffer_sigma: 0.5, min_net_edge_bps: 50,
+}, { max_eval_bars: 120 });
+assert.ok(costBlocked.entry_signals.length > 0);
+assert.ok(costBlocked.entry_signals.every((signal) => !signal.entry_allowed && signal.cost_adjusted_edge_pass === false),
+  "cost-plus-uncertainty controls must gate the real independent entry stream");
 assert.doesNotMatch(source, /pfBtnValidatedPreset|applyValidatedEthPreset|ETH Research Preset/,
   "the rejected three-year ETH preset must not remain promoted in the trading UI");
 assert.match(source, /No Tab 11 setup currently passes the five-year robustness gate/,
   "the UI must disclose that current Tab 11 configurations are exploratory");
+assert.match(source, /Live Blocked · Validation Failed/,
+  "failed promotion evidence must disable live entry rather than merely showing a warning");
+assert.doesNotMatch(serverSource, /min_hold_bars:\s*int\s*=\s*3,[\s\S]{0,300}confidence_pct:\s*float\s*=\s*52\.0/,
+  "the replay API must not retain the rejected three-year preset as hidden defaults");
 
 const liveVerifier = fs.readFileSync(path.join(__dirname, "../scripts/verify_live_charts.mjs"), "utf8");
 assert.match(liveVerifier, /name:\s*"priceforecast"[\s\S]*?hostId:\s*"pfChartHost"/,

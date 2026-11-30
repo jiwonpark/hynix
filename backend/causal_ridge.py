@@ -33,6 +33,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "use_confidence_gate": True,
     "use_expected_edge_gate": False,
     "min_expected_bps": 8.0,
+    "use_cost_adjusted_edge_gate": True,
+    "uncertainty_buffer_sigma": 0.10,
+    "min_net_edge_bps": 0.0,
     "ridge_lambda": 400.0,
     "train_window": 1000,
     "min_train_samples": 180,
@@ -119,6 +122,9 @@ def normalize_settings(raw: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         "use_confidence_gate": bool(merged.get("use_confidence_gate", True)),
         "use_expected_edge_gate": bool(merged.get("use_expected_edge_gate", False)),
         "min_expected_bps": _clamp(merged.get("min_expected_bps", 8.0), 0, 500),
+        "use_cost_adjusted_edge_gate": bool(merged.get("use_cost_adjusted_edge_gate", True)),
+        "uncertainty_buffer_sigma": _clamp(merged.get("uncertainty_buffer_sigma", 0.10), 0, 3),
+        "min_net_edge_bps": _clamp(merged.get("min_net_edge_bps", 0.0), 0, 500),
         "ridge_lambda": _clamp(merged["ridge_lambda"], 0.0001, 10000),
         "train_window": round(_clamp(merged["train_window"], 100, 1200)),
         "min_train_samples": round(_clamp(merged["min_train_samples"], 60, 1000)),
@@ -869,6 +875,11 @@ def evaluate_live_signal(
     conf_ok = (not confidence_gate_on) or conf_pct >= float(settings["confidence_pct"])
     edge_gate_on = bool(settings["use_expected_edge_gate"])
     edge_ok = (not edge_gate_on) or abs(float(latest["expected_bps"])) >= float(settings["min_expected_bps"])
+    cost_edge_gate_on = bool(settings["use_cost_adjusted_edge_gate"])
+    uncertainty_bps = float(settings["uncertainty_buffer_sigma"]) * float(latest["residual_sigma_bps"])
+    required_edge_bps = float(settings["cost_bps"]) + uncertainty_bps + float(settings["min_net_edge_bps"])
+    cost_adjusted_edge_bps = abs(float(latest["expected_bps"])) - float(settings["cost_bps"]) - uncertainty_bps
+    cost_edge_ok = (not cost_edge_gate_on) or cost_adjusted_edge_bps >= float(settings["min_net_edge_bps"])
 
     daily_filter_on = bool(settings["use_daily_trend_filter"])
     daily_ready = daily_ctx is not None
@@ -889,6 +900,7 @@ def evaluate_live_signal(
         raw_side != 0
         and conf_ok
         and edge_ok
+        and cost_edge_ok
         and side_allowed_by_daily
         and entry_direction_allowed(dir_mode, raw_side)
     )
@@ -915,6 +927,14 @@ def evaluate_live_signal(
         "use_expected_edge_gate": edge_gate_on,
         "min_expected_bps": float(settings["min_expected_bps"]),
         "edge_pass": edge_ok,
+        "use_cost_adjusted_edge_gate": cost_edge_gate_on,
+        "uncertainty_buffer_sigma": float(settings["uncertainty_buffer_sigma"]),
+        "uncertainty_buffer_bps": uncertainty_bps,
+        "min_net_edge_bps": float(settings["min_net_edge_bps"]),
+        "required_edge_bps": required_edge_bps,
+        "cost_adjusted_edge_bps": cost_adjusted_edge_bps,
+        "cost_adjusted_edge_pass": cost_edge_ok,
+        "signal_to_noise": abs(float(latest["expected_bps"])) / max(1e-9, float(latest["residual_sigma_bps"])),
         "probabilities": latest["probabilities"],
         "residual_sigma_bps": float(latest["residual_sigma_bps"]),
         "train_samples": int(latest["train_samples"]),
@@ -999,6 +1019,13 @@ def run_causal_replay(
             (not bool(settings["use_expected_edge_gate"]))
             or abs(float(step["expected_bps"])) >= float(settings["min_expected_bps"])
         )
+        uncertainty_bps = float(settings["uncertainty_buffer_sigma"]) * float(step["residual_sigma_bps"])
+        required_edge_bps = float(settings["cost_bps"]) + uncertainty_bps + float(settings["min_net_edge_bps"])
+        cost_adjusted_edge_bps = abs(float(step["expected_bps"])) - float(settings["cost_bps"]) - uncertainty_bps
+        cost_edge_pass = (
+            (not bool(settings["use_cost_adjusted_edge_gate"]))
+            or cost_adjusted_edge_bps >= float(settings["min_net_edge_bps"])
+        )
 
         if daily_on:
             daily_ok = (d_ctx is not None) and ((raw_side == 1 and d_trend > 0) or (raw_side == -1 and d_trend < 0))
@@ -1011,6 +1038,7 @@ def run_causal_replay(
             raw_side != 0
             and confidence_pass
             and edge_pass
+            and cost_edge_pass
             and daily_ok
             and entry_direction_allowed(dir_mode, raw_side)
         )
@@ -1038,8 +1066,15 @@ def run_causal_replay(
                 "qualified": bool(confidence_pass),
                 "confidence_pass": bool(confidence_pass),
                 "edge_pass": bool(edge_pass),
+                "cost_adjusted_edge_pass": bool(cost_edge_pass),
                 "confidence_pct": float(step["confidence"]) * 100.0,
                 "expected_bps": float(step["expected_bps"]),
+                "residual_sigma_bps": float(step["residual_sigma_bps"]),
+                "uncertainty_buffer_bps": uncertainty_bps,
+                "required_edge_bps": required_edge_bps,
+                "cost_adjusted_edge_bps": cost_adjusted_edge_bps,
+                "signal_to_noise": abs(float(step["expected_bps"])) / max(1e-9, float(step["residual_sigma_bps"])),
+                "feature_metrics": dict(step["feature_metrics"]),
                 "daily_trend": trend_sign,
                 "daily_ma": d_ctx["daily_ma"] if d_ctx else None,
                 "daily_close": d_ctx["daily_close"] if d_ctx else None,

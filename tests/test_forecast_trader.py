@@ -213,6 +213,7 @@ class ForecastTraderTests(unittest.TestCase):
             "use_confidence_gate": True,
             "use_expected_edge_gate": True,
             "min_expected_bps": 2,
+            "use_cost_adjusted_edge_gate": False,
             "ridge_lambda": 400,
             "train_window": 200,
             "min_train_samples": 100,
@@ -282,6 +283,7 @@ class ForecastTraderTests(unittest.TestCase):
             "train_window": 200,
             "use_daily_trend_filter": False,
             "confidence_pct": 100,
+            "use_cost_adjusted_edge_gate": False,
         }
         confidence_off = causal_ridge.run_causal_replay(
             bars, daily, {**base, "use_confidence_gate": False}, max_eval_bars=120,
@@ -295,6 +297,21 @@ class ForecastTraderTests(unittest.TestCase):
         )
         self.assertTrue(edge_blocked["entry_signals"])
         self.assertTrue(all(not sig["entry_allowed"] and not sig["edge_pass"] for sig in edge_blocked["entry_signals"]))
+
+        cost_blocked = causal_ridge.run_causal_replay(
+            bars, daily,
+            {
+                **base,
+                "use_confidence_gate": False,
+                "use_cost_adjusted_edge_gate": True,
+                "cost_bps": 500,
+                "uncertainty_buffer_sigma": 0.5,
+                "min_net_edge_bps": 50,
+            },
+            max_eval_bars=120,
+        )
+        self.assertTrue(cost_blocked["entry_signals"])
+        self.assertTrue(all(not sig["entry_allowed"] and not sig["cost_adjusted_edge_pass"] for sig in cost_blocked["entry_signals"]))
 
     def test_research_defaults_do_not_silently_migrate_persisted_live_state(self):
         self.assertEqual(causal_ridge.DEFAULT_SETTINGS["confidence_pct"], 49.0)
@@ -315,6 +332,35 @@ class ForecastTraderTests(unittest.TestCase):
             self.assertEqual(bot.state["entry_direction_mode"], "two_way")
             self.assertEqual(bot.state["min_hold_bars"], 1)
 
+    def test_failed_promotion_gate_blocks_live_entry_authoritatively(self):
+        async def _scenario():
+            with tempfile.TemporaryDirectory() as tmpdir:
+                bot = ForecastTraderBot(_FakeBinanceClient(), state_path=Path(tmpdir) / "state.json")
+                state = bot.public_state()
+                self.assertFalse(state["live_eligible"])
+                self.assertFalse(state["can_execute_entry"])
+                self.assertEqual(state["promotion_status"], "RESEARCH_ONLY")
+                with self.assertRaisesRegex(ValueError, "no Tab 11 policy passed"):
+                    await bot.toggle(True)
+        asyncio.run(_scenario())
+
+    def test_cost_adjusted_controls_persist_through_bot_config(self):
+        async def _scenario():
+            with tempfile.TemporaryDirectory() as tmpdir:
+                bot = ForecastTraderBot(_FakeBinanceClient(), state_path=Path(tmpdir) / "state.json")
+                state = await bot.configure({
+                    "use_cost_adjusted_edge_gate": False,
+                    "uncertainty_buffer_sigma": 0.35,
+                    "min_net_edge_bps": 7.0,
+                    "cost_bps": 18.0,
+                })
+                self.assertFalse(state["use_cost_adjusted_edge_gate"])
+                self.assertAlmostEqual(state["uncertainty_buffer_sigma"], 0.35)
+                self.assertAlmostEqual(state["min_net_edge_bps"], 7.0)
+                saved = json.loads((Path(tmpdir) / "state.json").read_text())
+                self.assertEqual(saved["cost_bps"], 18.0)
+        asyncio.run(_scenario())
+
     def test_daily_filter_causality_and_position_independence(self):
         bars = _synthetic_4h_bars(340)
         d_up = _synthetic_1d_bars_from_4h(bars, bias="up")
@@ -325,6 +371,7 @@ class ForecastTraderTests(unittest.TestCase):
             "confidence_pct": 45,
             "use_daily_trend_filter": True,
             "daily_ma_period": 20,
+            "use_cost_adjusted_edge_gate": False,
         }
 
         r_up = causal_ridge.run_causal_replay(bars, d_up, base_cfg, notional_usd=200.0, leverage=1.0, max_eval_bars=120)
@@ -371,6 +418,7 @@ class ForecastTraderTests(unittest.TestCase):
                     return None
 
                 bot = ForecastTraderBot(client, state_path=state_file, conflict_checker=conflict)
+                bot.LIVE_PROMOTION_ELIGIBLE = True
                 await bot.configure({
                     "selected_symbol": "ETHUSDT",
                     "notional_usd": 200.0,

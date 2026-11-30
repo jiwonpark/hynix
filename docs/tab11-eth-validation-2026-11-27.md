@@ -43,6 +43,37 @@ was left paused and its persisted configuration was not migrated. Tab 11 remains
 an exploratory paper/replay tool until a future candidate passes the complete
 gate.
 
+## Cost-aware and multi-horizon follow-up — 2026-11-30 KST
+
+The statistically strongest no-MA stream was evaluated again using
+`scripts/research_eth_v2.py`. The candidate policies used only development data
+for ranking and combined a real round-trip cost threshold with residual-error
+buffers, completed-daily alignment, trailing autocorrelation regimes, trailing
+volatility percentiles, minimum holds, continuation rules, and causal
+volatility sizing. At a modeled 20 bp round trip, 144 policies cleared a loose
+aggregate development pre-screen, but **zero** passed the chronological fold
+gate (at least six positive half-year folds, PF at least 1.25, worst fold above
+−5%, at least 30 trades). The reserved six-month holdout therefore was not used
+to promote a policy.
+
+`scripts/research_eth_horizons.py` then screened no-MA Ridge targets from one to
+twelve 4h bars using a fixed daily sampling stride, matured labels, nine
+development folds, and a reserved six-month holdout. The one-bar target remained
+the strongest development choice. Development Rank IC for horizons 2, 3, 4, 6,
+9, and 12 was respectively −0.0103, −0.0041, +0.0106, −0.0071, −0.0357, and
+−0.0504 in the screen. Longer horizons therefore did not provide the structural
+cost advantage needed for execution.
+
+Tab 11 now exposes a genuine cost-plus-uncertainty condition:
+
+`|forecast| >= round-trip cost + uncertainty multiplier × residual sigma + minimum net edge`.
+
+The condition changes both replay and live signal evaluation and reports its
+inputs, required edge, and PASS/WAITING state. It is not evidence of
+profitability. Because no policy passed promotion, new live entries are blocked
+authoritatively in the backend while replay, independent entry signals, saved
+configuration, reconciliation, and flattening remain available.
+
 ## Original three-year result (historical, now superseded)
 
 - Market: Binance Futures ETHUSDT

@@ -57,6 +57,11 @@ def canonical_symbol(venue: str, symbol: str) -> str:
 class ForecastTraderBot:
     """Autonomous single-leg trader executing causal Ridge plus a completed-daily trend gate."""
 
+    LIVE_PROMOTION_ELIGIBLE = False
+    LIVE_PROMOTION_REASON = (
+        "Live entry is disabled: no Tab 11 policy passed the five-year chronological, "
+        "20 bp cost, and profit-factor promotion gate. Paper replay remains available."
+    )
     GROSS_LEVERAGE_CAP = 2.0
     MARGIN_BUFFER_MULTIPLIER = 1.25
     MIN_MARGIN_BUFFER_USD = 10.0
@@ -74,6 +79,9 @@ class ForecastTraderBot:
         "use_confidence_gate": True,
         "use_expected_edge_gate": False,
         "min_expected_bps": 8.0,
+        "use_cost_adjusted_edge_gate": True,
+        "uncertainty_buffer_sigma": 0.10,
+        "min_net_edge_bps": 0.0,
         "ridge_lambda": 400.0,
         "train_window": 1000,
         "min_train_samples": 180,
@@ -151,6 +159,8 @@ class ForecastTraderBot:
         merged["selected_symbol"] = canonical_symbol(merged["venue"], merged.get("selected_symbol", "ETHUSDT"))
         merged["tranches"] = list(saved.get("tranches") or [])
         merged["execution_history"] = list(saved.get("execution_history") or [])[-500:]
+        if not self.LIVE_PROMOTION_ELIGIBLE and not merged["tranches"]:
+            merged["enabled"] = False
         self.state = merged
 
     def _save(self) -> None:
@@ -166,6 +176,10 @@ class ForecastTraderBot:
         snap["blocked_reason"] = (snap.get("blocked_reason") or snap.get("last_error")) if blocked else None
         snap["can_execute_entry"] = bool(snap.get("enabled") and not blocked)
         snap["can_execute_exit"] = bool(snap.get("enabled") and not snap.get("recovery_required") and not snap.get("pending_order"))
+        snap["live_eligible"] = bool(self.LIVE_PROMOTION_ELIGIBLE)
+        snap["promotion_status"] = "PASS" if self.LIVE_PROMOTION_ELIGIBLE else "RESEARCH_ONLY"
+        snap["promotion_reason"] = None if self.LIVE_PROMOTION_ELIGIBLE else self.LIVE_PROMOTION_REASON
+        snap["can_execute_entry"] = bool(snap["can_execute_entry"] and self.LIVE_PROMOTION_ELIGIBLE)
         snap["history_event_count"] = len(snap["execution_history"])
         snap["effective_order_usd"] = round(float(snap.get("notional_usd", 200.0)) * float(snap.get("leverage", 1.0)), 2)
         return snap
@@ -180,6 +194,7 @@ class ForecastTraderBot:
             "venue", "selected_symbol", "strategy_interval", "horizon_bars", "min_hold_bars",
             "neutral_bps", "confidence_pct", "use_confidence_gate",
             "use_expected_edge_gate", "min_expected_bps", "ridge_lambda", "train_window",
+            "use_cost_adjusted_edge_gate", "uncertainty_buffer_sigma", "min_net_edge_bps",
             "min_train_samples", "cost_bps", "use_daily_trend_filter", "daily_ma_period",
             "hold_same_direction", "entry_direction_mode", "use_stop_loss", "stop_loss_pct",
             "momentum_lookback", "macd_fast", "macd_slow", "macd_signal", "rsi_period",
@@ -212,6 +227,9 @@ class ForecastTraderBot:
             use_confidence_gate=norm["use_confidence_gate"],
             use_expected_edge_gate=norm["use_expected_edge_gate"],
             min_expected_bps=norm["min_expected_bps"],
+            use_cost_adjusted_edge_gate=norm["use_cost_adjusted_edge_gate"],
+            uncertainty_buffer_sigma=norm["uncertainty_buffer_sigma"],
+            min_net_edge_bps=norm["min_net_edge_bps"],
             ridge_lambda=norm["ridge_lambda"],
             train_window=norm["train_window"],
             min_train_samples=norm["min_train_samples"],
@@ -439,6 +457,8 @@ class ForecastTraderBot:
                 self.state["blocked_reason"] = None
                 self._save()
                 return self.public_state()
+            if not self.LIVE_PROMOTION_ELIGIBLE:
+                raise ValueError(self.LIVE_PROMOTION_REASON)
             if self.state["recovery_required"] or self.state["pending_order"]:
                 raise ValueError("Resolve execution recovery / pending order before enabling")
             venue = self.state["venue"]
@@ -987,10 +1007,10 @@ class ForecastTraderBot:
                             reason="opposite_signal_reversal" if reversing else "horizon_exit",
                             bar_time=last_candle,
                         )
-                        if reversing and not self.state["tranches"]:
+                        if reversing and self.LIVE_PROMOTION_ELIGIBLE and not self.state["tranches"]:
                             await self._submit(signal_side, order_usd, reduce_only=False, reason="reversal_entry", bar_time=last_candle)
                         return
-                elif entry_allowed and signal_side != 0:
+                elif self.LIVE_PROMOTION_ELIGIBLE and entry_allowed and signal_side != 0:
                     if time.time() - int(self.state.get("last_order_time", 0)) < int(self.state.get("min_seconds_between_orders", 60)):
                         return
                     await self._submit(signal_side, order_usd, reduce_only=False, reason="closed_bar_signal", bar_time=last_candle)

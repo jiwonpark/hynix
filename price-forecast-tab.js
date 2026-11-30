@@ -20,6 +20,9 @@
     use_confidence_gate: true,
     use_expected_edge_gate: false,
     min_expected_bps: 8,
+    use_cost_adjusted_edge_gate: true,
+    uncertainty_buffer_sigma: 0.10,
+    min_net_edge_bps: 0,
     ridge_lambda: 400,
     train_window: 1000,
     min_train_samples: 180,
@@ -575,6 +578,9 @@
       use_confidence_gate: merged.use_confidence_gate !== false,
       use_expected_edge_gate: Boolean(merged.use_expected_edge_gate),
       min_expected_bps: clamp(merged.min_expected_bps ?? 8, 0, 500),
+      use_cost_adjusted_edge_gate: merged.use_cost_adjusted_edge_gate !== false,
+      uncertainty_buffer_sigma: clamp(merged.uncertainty_buffer_sigma ?? 0.10, 0, 3),
+      min_net_edge_bps: clamp(merged.min_net_edge_bps ?? 0, 0, 500),
       ridge_lambda: clamp(merged.ridge_lambda, 0.0001, 10000),
       train_window: Math.round(clamp(merged.train_window, 100, 1200)),
       min_train_samples: Math.round(clamp(merged.min_train_samples, 60, 1000)),
@@ -831,14 +837,18 @@
       const trendSign = dailyOn ? (dCtx ? dTrend : 0) : 0;
       const confidencePass = !settings.use_confidence_gate || Number(step.confidence) * 100 >= settings.confidence_pct;
       const edgePass = !settings.use_expected_edge_gate || Math.abs(Number(step.expected_bps)) >= settings.min_expected_bps;
-      const entryAllowed = rawSide !== 0 && confidencePass && edgePass && sideAllowedByDaily && entryDirectionAllowed(dirMode, rawSide);
-      return { step, dCtx, dTrend, rawSide, dailyAllowsLong, dailyAllowsShort, sideAllowedByDaily, trendSign, confidencePass, edgePass, entryAllowed };
+      const uncertaintyBufferBps = settings.uncertainty_buffer_sigma * Number(step.residual_sigma_bps);
+      const requiredEdgeBps = settings.cost_bps + uncertaintyBufferBps + settings.min_net_edge_bps;
+      const costAdjustedEdgeBps = Math.abs(Number(step.expected_bps)) - settings.cost_bps - uncertaintyBufferBps;
+      const costAdjustedEdgePass = !settings.use_cost_adjusted_edge_gate || costAdjustedEdgeBps >= settings.min_net_edge_bps;
+      const entryAllowed = rawSide !== 0 && confidencePass && edgePass && costAdjustedEdgePass && sideAllowedByDaily && entryDirectionAllowed(dirMode, rawSide);
+      return { step, dCtx, dTrend, rawSide, dailyAllowsLong, dailyAllowsShort, sideAllowedByDaily, trendSign, confidencePass, edgePass, uncertaintyBufferBps, requiredEdgeBps, costAdjustedEdgeBps, costAdjustedEdgePass, entryAllowed };
     };
 
     for (let srcIdx = earliest; srcIdx < bars.length; srcIdx += 1) {
       const res = evalStep(srcIdx);
       if (!res) continue;
-      const { step, dCtx, dTrend, rawSide, dailyAllowsLong, dailyAllowsShort, sideAllowedByDaily, trendSign, confidencePass, edgePass, entryAllowed } = res;
+      const { step, dCtx, dTrend, rawSide, dailyAllowsLong, dailyAllowsShort, sideAllowedByDaily, trendSign, confidencePass, edgePass, uncertaintyBufferBps, requiredEdgeBps, costAdjustedEdgeBps, costAdjustedEdgePass, entryAllowed } = res;
       const bar = bars[srcIdx];
       const barTime = Math.floor(Number(bar.time));
       const barCloseTime = Math.floor(Number(bar.close_time ?? bar.time));
@@ -862,8 +872,15 @@
         qualified: Boolean(confidencePass),
         confidence_pass: Boolean(confidencePass),
         edge_pass: Boolean(edgePass),
+        cost_adjusted_edge_pass: Boolean(costAdjustedEdgePass),
         confidence_pct: Number(step.confidence) * 100.0,
         expected_bps: Number(step.expected_bps),
+        residual_sigma_bps: Number(step.residual_sigma_bps),
+        uncertainty_buffer_bps: Number(uncertaintyBufferBps),
+        required_edge_bps: Number(requiredEdgeBps),
+        cost_adjusted_edge_bps: Number(costAdjustedEdgeBps),
+        signal_to_noise: Math.abs(Number(step.expected_bps)) / Math.max(1e-9, Number(step.residual_sigma_bps)),
+        feature_metrics: { ...(step.feature_metrics || {}) },
         daily_trend: trendSign,
         daily_ma: dCtx ? dCtx.daily_ma : null,
         daily_close: dCtx ? dCtx.daily_close : null,
@@ -878,7 +895,7 @@
 
     const buildLatestEval = (idx, res) => {
       if (!res) return null;
-      const { step, dCtx, dTrend, rawSide, dailyAllowsLong, dailyAllowsShort, sideAllowedByDaily, confidencePass, edgePass, entryAllowed } = res;
+      const { step, dCtx, dTrend, rawSide, dailyAllowsLong, dailyAllowsShort, sideAllowedByDaily, confidencePass, edgePass, uncertaintyBufferBps, requiredEdgeBps, costAdjustedEdgeBps, costAdjustedEdgePass, entryAllowed } = res;
       const bar = bars[idx];
       const confPct = Number(step.confidence) * 100.0;
       return {
@@ -902,6 +919,14 @@
         use_expected_edge_gate: Boolean(settings.use_expected_edge_gate),
         min_expected_bps: Number(settings.min_expected_bps),
         edge_pass: Boolean(edgePass),
+        use_cost_adjusted_edge_gate: Boolean(settings.use_cost_adjusted_edge_gate),
+        uncertainty_buffer_sigma: Number(settings.uncertainty_buffer_sigma),
+        uncertainty_buffer_bps: Number(uncertaintyBufferBps),
+        min_net_edge_bps: Number(settings.min_net_edge_bps),
+        required_edge_bps: Number(requiredEdgeBps),
+        cost_adjusted_edge_bps: Number(costAdjustedEdgeBps),
+        cost_adjusted_edge_pass: Boolean(costAdjustedEdgePass),
+        signal_to_noise: Math.abs(Number(step.expected_bps)) / Math.max(1e-9, Number(step.residual_sigma_bps)),
         probabilities: step.probabilities,
         residual_sigma_bps: Number(step.residual_sigma_bps),
         train_samples: Number(step.train_samples),
@@ -1354,7 +1379,9 @@
             <div class="pfField"><label for="pfNeutralBps">Class Band ±bp</label><input id="pfNeutralBps" type="number" min="0" max="500" step="1" value="${s.neutral_bps}" style="width:64px;"></div>
             <div class="pfField"><label for="pfMinExpectedBps"><input id="pfUseExpectedEdgeGate" class="pfToggle" type="checkbox"${s.use_expected_edge_gate ? " checked" : ""}> Min Edge bp</label><input id="pfMinExpectedBps" type="number" min="0" max="500" step="1" value="${s.min_expected_bps}" style="width:64px;"></div>
             <div class="pfField"><label for="pfLambda">Ridge λ</label><input id="pfLambda" type="number" min="0.0001" max="10000" step="10" value="${s.ridge_lambda}" style="width:68px;"></div>
-            <div class="pfField"><label for="pfCostBps">Fee bp</label><input id="pfCostBps" type="number" min="0" max="500" step="1" value="${s.cost_bps}" style="width:56px;"></div>
+            <div class="pfField"><label for="pfCostBps">Round-trip Cost bp</label><input id="pfCostBps" type="number" min="0" max="500" step="1" value="${s.cost_bps}" style="width:64px;"></div>
+            <div class="pfField"><label for="pfUncertaintySigma"><input id="pfUseCostAdjustedEdgeGate" class="pfToggle" type="checkbox"${s.use_cost_adjusted_edge_gate ? " checked" : ""}> Cost + σ Gate</label><input id="pfUncertaintySigma" type="number" min="0" max="3" step="0.05" value="${s.uncertainty_buffer_sigma}" style="width:64px;"></div>
+            <div class="pfField"><label for="pfMinNetEdgeBps">Min Net Edge bp</label><input id="pfMinNetEdgeBps" type="number" min="0" max="500" step="1" value="${s.min_net_edge_bps}" style="width:64px;"></div>
             <div class="pfField">
               <label for="pfUseStopLoss"><input id="pfUseStopLoss" class="pfToggle" type="checkbox"${s.use_stop_loss ? " checked" : ""}> Stop %</label>
               <input id="pfStopLossPct" type="number" min="0.1" max="50" step="0.5" value="${s.stop_loss_pct}" style="width:58px;">
@@ -1392,6 +1419,10 @@
                 <div><strong>3. Expected Return Edge</strong><div id="pfCondEdgeDetail" style="color:#64748b;font-size:10px;">Optional |expected| minimum</div></div>
                 <span id="pfCondEdgeBadge" class="pfState off">WAITING</span>
               </div>
+              <div class="pfCondRow">
+                <div><strong>4. Cost + Residual Uncertainty</strong><div id="pfCondCostEdgeDetail" style="color:#64748b;font-size:10px;">|forecast| must cover round-trip cost, σ buffer, and minimum net edge</div></div>
+                <span id="pfCondCostEdgeBadge" class="pfState off">WAITING</span>
+              </div>
               <div style="font-size:10px;font-weight:900;color:#475569;margin-top:8px;">EXIT CONDITIONS</div>
               <div class="pfCondRow">
                 <div><strong>Minimum Hold + Signal Streak</strong><div id="pfCondHoldDetail" style="color:#64748b;font-size:10px;">Awaiting paper position</div></div>
@@ -1405,6 +1436,10 @@
               <div class="pfCondRow">
                 <div><strong>Account + Order Safety</strong><div id="pfCondGuardDetail" style="color:#64748b;font-size:10px;">Collision · Margin · Spread</div></div>
                 <span id="pfCondGuardBadge" class="pfState off">CHECKING</span>
+              </div>
+              <div class="pfCondRow">
+                <div><strong>Live Promotion Gate</strong><div id="pfCondPromotionDetail" style="color:#64748b;font-size:10px;">Requires five-year chronological and forward-paper validation</div></div>
+                <span id="pfCondPromotionBadge" class="pfState wait">WAITING</span>
               </div>
               <div id="pfEvalSource" class="pfStatusBar">Source: awaiting completed candle.</div>
             </section>
@@ -1618,7 +1653,8 @@
     bindControls() {
       const replayIds = [
         "pfConfidence", "pfUseConfidenceGate", "pfUseDailyFilter", "pfDailyMaPeriod", "pfHoldSameDirection",
-        "pfDirectionMode", "pfNeutralBps", "pfUseExpectedEdgeGate", "pfMinExpectedBps", "pfLambda", "pfCostBps", "pfUseStopLoss",
+        "pfDirectionMode", "pfNeutralBps", "pfUseExpectedEdgeGate", "pfMinExpectedBps", "pfLambda", "pfCostBps",
+        "pfUseCostAdjustedEdgeGate", "pfUncertaintySigma", "pfMinNetEdgeBps", "pfUseStopLoss",
         "pfStopLossPct", "pfHorizon", "pfMinHoldBars", "pfNotional", "pfLeverage",
         "pfMomentumLookback", "pfMacdFast", "pfMacdSlow", "pfMacdSignal", "pfRsiPeriod", "pfMaFast", "pfMaSlow", "pfMaSlope", "pfAtrPeriod",
       ];
@@ -1665,6 +1701,9 @@
         neutral_bps: val("pfNeutralBps", this.settings.neutral_bps),
         use_expected_edge_gate: chk("pfUseExpectedEdgeGate", this.settings.use_expected_edge_gate),
         min_expected_bps: val("pfMinExpectedBps", this.settings.min_expected_bps),
+        use_cost_adjusted_edge_gate: chk("pfUseCostAdjustedEdgeGate", this.settings.use_cost_adjusted_edge_gate),
+        uncertainty_buffer_sigma: val("pfUncertaintySigma", this.settings.uncertainty_buffer_sigma),
+        min_net_edge_bps: val("pfMinNetEdgeBps", this.settings.min_net_edge_bps),
         ridge_lambda: val("pfLambda", this.settings.ridge_lambda),
         cost_bps: val("pfCostBps", this.settings.cost_bps),
         use_stop_loss: chk("pfUseStopLoss", this.settings.use_stop_loss),
@@ -1904,26 +1943,28 @@
 
       const isEnabled = Boolean(bot.enabled);
       const blocked = Boolean(bot.execution_blocked || bot.recovery_required);
+      const liveEligible = bot.live_eligible === true;
       const badge = document.getElementById("pfLiveBadge");
       if (badge) {
-        badge.textContent = blocked ? "BLOCKED / RECONCILE" : isEnabled ? "LIVE · ARMED" : "PAUSED · PAPER ONLY";
-        badge.className = `pfState ${blocked ? "err" : isEnabled ? "" : "off"}`;
+        badge.textContent = blocked ? "BLOCKED / RECONCILE" : isEnabled ? "LIVE · ARMED" : liveEligible ? "PAUSED · PAPER ONLY" : "PAPER · NOT PROMOTED";
+        badge.className = `pfState ${blocked ? "err" : isEnabled ? "" : liveEligible ? "off" : "wait"}`;
       }
       const navPill = document.getElementById("navPillForecastTrader");
       if (navPill) {
-        navPill.textContent = isEnabled ? "LIVE" : "4H";
+        navPill.textContent = isEnabled ? "LIVE" : liveEligible ? "4H" : "PAPER";
         navPill.style.background = isEnabled ? "#16a34a" : "#0891b2";
       }
       const toggleBtn = document.getElementById("pfBtnToggleLive");
       if (toggleBtn) {
-        toggleBtn.textContent = isEnabled ? "⏸ Pause Live Bot" : "▶ Start Live Bot";
+        toggleBtn.textContent = isEnabled ? "⏸ Pause Live Bot" : liveEligible ? "▶ Start Live Bot" : "🔒 Live Blocked · Validation Failed";
         toggleBtn.className = `pfBtn ${isEnabled ? "pause" : "arm"} terminal-action-control`;
+        toggleBtn.title = liveEligible ? "" : (bot.promotion_reason || "Strategy has not passed the live promotion gate");
       }
       const venuePill = document.getElementById("pfVenuePill");
       if (venuePill) venuePill.textContent = `${acct?.venue_label || bot.venue} · ${bot.selected_symbol}`;
 
       const banner = document.getElementById("pfAlertBanner");
-      const warnText = data.conflict_message || bot.blocked_reason || (!acct?.authenticated && acct?.error) || bot.last_error;
+      const warnText = data.conflict_message || bot.blocked_reason || (!acct?.authenticated && acct?.error) || bot.last_error || bot.promotion_reason;
       if (banner) {
         if (warnText) {
           banner.style.display = "block";
@@ -2020,6 +2061,10 @@
       const holdDetail = document.getElementById("pfCondHoldDetail");
       const stopBadge = document.getElementById("pfCondStopBadge");
       const stopDetail = document.getElementById("pfCondStopDetail");
+      const costEdgeBadge = document.getElementById("pfCondCostEdgeBadge");
+      const costEdgeDetail = document.getElementById("pfCondCostEdgeDetail");
+      const promotionBadge = document.getElementById("pfCondPromotionBadge");
+      const promotionDetail = document.getElementById("pfCondPromotionDetail");
       const evalSource = document.getElementById("pfEvalSource");
 
       const dirLabel = ev.direction ? String(ev.direction).toUpperCase() : "NEUTRAL";
@@ -2062,6 +2107,31 @@
         edgeBadge.textContent = ev.edge_pass ? `PASS (${Number(ev.expected_bps) >= 0 ? "+" : ""}${Number(ev.expected_bps).toFixed(1)} bp)` : `WAITING (${Number(ev.expected_bps).toFixed(1)} bp)`;
         edgeBadge.className = `pfState ${ev.edge_pass ? "" : "wait"}`;
         edgeDetail.textContent = `|Expected| ${Math.abs(Number(ev.expected_bps)).toFixed(1)} bp vs min ${Number(ev.min_expected_bps).toFixed(1)} bp`;
+      }
+
+      const costEdgeGateOn = ev.use_cost_adjusted_edge_gate !== undefined ? Boolean(ev.use_cost_adjusted_edge_gate) : Boolean(this.settings.use_cost_adjusted_edge_gate);
+      if (costEdgeBadge && costEdgeDetail) {
+        const expectedAbs = Math.abs(Number(ev.expected_bps || 0));
+        const required = Number(ev.required_edge_bps || 0);
+        const net = Number(ev.cost_adjusted_edge_bps || 0);
+        const sigmaBp = Number(ev.uncertainty_buffer_bps || 0);
+        if (!costEdgeGateOn) {
+          costEdgeBadge.textContent = "OFF";
+          costEdgeBadge.className = "pfState off";
+          costEdgeDetail.textContent = `|Expected| ${expectedAbs.toFixed(1)} bp · residual σ ${Number(ev.residual_sigma_bps || 0).toFixed(1)} bp · informational`;
+        } else {
+          const pass = Boolean(ev.cost_adjusted_edge_pass);
+          costEdgeBadge.textContent = `${pass ? "PASS" : "WAITING"} (${net >= 0 ? "+" : ""}${net.toFixed(1)} bp net)`;
+          costEdgeBadge.className = `pfState ${pass ? "" : "wait"}`;
+          costEdgeDetail.textContent = `|Expected| ${expectedAbs.toFixed(1)} vs required ${required.toFixed(1)} bp = ${Number(this.settings.cost_bps).toFixed(1)} cost + ${sigmaBp.toFixed(1)} uncertainty (${Number(ev.uncertainty_buffer_sigma ?? this.settings.uncertainty_buffer_sigma).toFixed(2)}σ) + ${Number(ev.min_net_edge_bps ?? this.settings.min_net_edge_bps).toFixed(1)} min net`;
+        }
+      }
+
+      if (promotionBadge && promotionDetail) {
+        const eligible = this.botState?.live_eligible === true;
+        promotionBadge.textContent = eligible ? "PASS" : "WAITING";
+        promotionBadge.className = `pfState ${eligible ? "" : "wait"}`;
+        promotionDetail.textContent = eligible ? "Validated for authenticated live execution" : (this.botState?.promotion_reason || "Paper/replay only until the complete promotion gate passes");
       }
 
       const paperPos = this.replayPayload?.open_position;
@@ -2511,6 +2581,9 @@
         confidence_pct: s.confidence_pct,
         use_expected_edge_gate: s.use_expected_edge_gate,
         min_expected_bps: s.min_expected_bps,
+        use_cost_adjusted_edge_gate: s.use_cost_adjusted_edge_gate,
+        uncertainty_buffer_sigma: s.uncertainty_buffer_sigma,
+        min_net_edge_bps: s.min_net_edge_bps,
         ridge_lambda: s.ridge_lambda,
         train_window: s.train_window,
         min_train_samples: s.min_train_samples,
@@ -2549,6 +2622,10 @@
       if (!this.ensureUnlocked()) return false;
       const currentlyEnabled = Boolean(this.botState?.enabled);
       const next = !currentlyEnabled;
+      if (next && this.botState?.live_eligible !== true) {
+        window.alert(this.botState?.promotion_reason || "Live execution is unavailable until the strategy passes promotion validation.");
+        return false;
+      }
       try {
         if (next) {
           const cfg = this.buildBotConfigPayload();
@@ -2601,6 +2678,8 @@
       document.querySelectorAll("#tabContentPriceForecast .terminal-action-control").forEach((el) => {
         el.disabled = locked;
       });
+      const toggle = document.getElementById("pfBtnToggleLive");
+      if (toggle && !this.botState?.enabled) toggle.disabled = locked || this.botState?.live_eligible !== true;
     }
 
     setStatus(message, error = false) {
