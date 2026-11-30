@@ -304,7 +304,7 @@ async function run() {
       await new Promise(r => setTimeout(r, 200));
       await captureScreenshot(`/tmp/live_${t.name}.png`);
 
-      if (process.env.HYPERION_VERIFY_INTERACTION === "1" && t.name !== "backtest" && !t.micro && diag?.seriesVisible) {
+      if (process.env.HYPERION_VERIFY_INTERACTION === "1" && t.name !== "backtest" && !t.micro && !t.forecast && diag?.seriesVisible) {
         const state = () => evaluate(`(() => {
           const e=${t.engine},c=e.shortTermChart||e.chart,s=e.shortTermSeries||e.series,h=document.getElementById('${t.hostId}');
           const b=e.shortTermHistory?.bars||e.bars||[],r=h.getBoundingClientRect(),v=b.at(-1)?.value;

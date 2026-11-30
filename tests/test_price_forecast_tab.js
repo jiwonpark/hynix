@@ -232,6 +232,10 @@ assert.match(source, /No Tab 11 setup currently passes the five-year robustness 
   "the UI must disclose that current Tab 11 configurations are exploratory");
 assert.match(source, /Live Blocked · Validation Failed/,
   "failed promotion evidence must disable live entry rather than merely showing a warning");
+assert.match(source, /const API_TIMEOUT_MS = 25000/,
+  "Tab 11 reads must have a bounded request deadline instead of loading indefinitely");
+assert.match(source, /Request timed out after/,
+  "a timed-out Tab 11 read must surface a retryable user-facing error");
 assert.doesNotMatch(serverSource, /min_hold_bars:\s*int\s*=\s*3,[\s\S]{0,300}confidence_pct:\s*float\s*=\s*52\.0/,
   "the replay API must not retain the rejected three-year preset as hidden defaults");
 
@@ -240,5 +244,7 @@ assert.match(liveVerifier, /name:\s*"priceforecast"[\s\S]*?hostId:\s*"pfChartHos
   "the deployment verifier must inspect Tab 11's real chart canvases");
 assert.match(liveVerifier, /statusPayload\?\.account\?\.stale\s*!==\s*true/,
   "Tab 11 verification must reject stale account telemetry rather than treating it as fresh");
+assert.match(liveVerifier, /!t\.forecast && diag\?\.seriesVisible/,
+  "Tab 11 must not be routed through the unrelated MA-pivot hover verifier");
 
 console.log(`Causal price forecast tab tests passed (V8 360x1000 replay=${replayMs}ms)`);

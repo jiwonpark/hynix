@@ -8,6 +8,7 @@
   const STORAGE_KEY = "skhynix_price_forecast_settings_v4";
   const INTERVAL_SECONDS = { "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400 };
   const FEATURE_GROUPS = ["momentum", "macd", "rsi", "ma", "volatility"];
+  const API_TIMEOUT_MS = 25000;
 
   const DEFAULT_SETTINGS = Object.freeze({
     venue: "binance_futures",
@@ -1135,11 +1136,33 @@
   }
 
   async function apiGet(path, options = {}) {
-    const resp = await fetch(`${getApiPrefix()}${path}`, { signal: options.signal });
-    const payload = await resp.json().catch(() => null);
-    if (!resp.ok) throw new Error((payload && (payload.error || payload.detail)) || `HTTP ${resp.status}`);
-    if (!payload) throw new Error("Invalid API response");
-    return payload;
+    const timeoutMs = Math.max(1000, Number(options.timeoutMs) || API_TIMEOUT_MS);
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    let timer = null;
+    let forwardAbort = null;
+    if (controller) {
+      if (options.signal?.aborted) controller.abort();
+      else if (options.signal?.addEventListener) {
+        forwardAbort = () => controller.abort();
+        options.signal.addEventListener("abort", forwardAbort, { once: true });
+      }
+      timer = setTimeout(() => controller.abort(), timeoutMs);
+    }
+    try {
+      const resp = await fetch(`${getApiPrefix()}${path}`, { signal: controller?.signal || options.signal });
+      const payload = await resp.json().catch(() => null);
+      if (!resp.ok) throw new Error((payload && (payload.error || payload.detail)) || `HTTP ${resp.status}`);
+      if (!payload) throw new Error("Invalid API response");
+      return payload;
+    } catch (err) {
+      if (controller?.signal.aborted && !options.signal?.aborted) {
+        throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (forwardAbort) options.signal.removeEventListener?.("abort", forwardAbort);
+    }
   }
 
   async function apiPost(path, body) {
