@@ -560,10 +560,11 @@
       const trades = this.replay.trades;
       const end = trades[trades.length - 1]?.time || 0;
       const start = end - 10 * 60 * 1000;
+      const kstSecond = (time) => Math.floor(time / 1000) + 9 * 3600;
       const buckets = new Map();
       trades.forEach((trade) => {
         if (trade.time < start) return;
-        const second = Math.floor(trade.time / 1000);
+        const second = kstSecond(trade.time);
         const bar = buckets.get(second) || { time: second, open: trade.price, high: trade.price, low: trade.price, close: trade.price };
         bar.high = Math.max(bar.high, trade.price);
         bar.low = Math.min(bar.low, trade.price);
@@ -575,16 +576,16 @@
       const markers = [];
       this.replay.signals.forEach((signal) => {
         if (signal.time < start) return;
-        markers.push({ time: Math.floor(signal.time / 1000), position: signal.side === 1 ? "belowBar" : "aboveBar", color: signal.side === 1 ? "#86efac" : "#fecaca", shape: signal.side === 1 ? "arrowUp" : "arrowDown", text: "" });
+        markers.push({ time: kstSecond(signal.time), position: signal.side === 1 ? "belowBar" : "aboveBar", color: signal.side === 1 ? "#86efac" : "#fecaca", shape: signal.side === 1 ? "arrowUp" : "arrowDown", text: "" });
       });
       this.replay.fills.forEach((fill) => {
         if (fill.entryTime < start) return;
-        markers.push({ time: Math.floor(fill.entryTime / 1000), position: fill.side === 1 ? "belowBar" : "aboveBar", color: fill.side === 1 ? "#047857" : "#b91c1c", shape: fill.side === 1 ? "arrowUp" : "arrowDown", text: fill.side === 1 ? "FILL L" : "FILL S" });
+        markers.push({ time: kstSecond(fill.entryTime), position: fill.side === 1 ? "belowBar" : "aboveBar", color: fill.side === 1 ? "#047857" : "#b91c1c", shape: fill.side === 1 ? "arrowUp" : "arrowDown", text: fill.side === 1 ? "FILL L" : "FILL S" });
       });
       markers.sort((a, b) => a.time - b.time);
       this.priceSeries.setMarkers(markers);
-      const equity = [{ time: Math.floor((trades[0]?.time || end) / 1000), value: 100 }];
-      this.replay.fills.forEach((fill) => equity.push({ time: Math.floor(fill.exitTime / 1000), value: fill.equity * 100 }));
+      const equity = [{ time: kstSecond(trades[0]?.time || end), value: 100 }];
+      this.replay.fills.forEach((fill) => equity.push({ time: kstSecond(fill.exitTime), value: fill.equity * 100 }));
       const deduped = [];
       equity.forEach((point) => {
         if (deduped.length && deduped[deduped.length - 1].time === point.time) deduped[deduped.length - 1] = point;
@@ -592,7 +593,7 @@
       });
       this.equitySeries.setData(deduped);
       const caption = document.getElementById("lsChartCaption");
-      if (caption) caption.textContent = `${bars.length.toLocaleString()} one-second bars in the latest 10 minutes · ${this.replay.summary.entrySignals.toLocaleString()} signals on the full tape`;
+      if (caption) caption.textContent = `${bars.length.toLocaleString()} one-second bars in the latest 10 minutes, clock KST · ${this.replay.summary.entrySignals.toLocaleString()} signals on the full tape`;
       const equityCaption = document.getElementById("lsEquityCaption");
       if (equityCaption) equityCaption.textContent = `${this.settings.leverage.toFixed(2)}x · ${this.settings.queueMode}`;
       this.priceChart?.timeScale().fitContent();

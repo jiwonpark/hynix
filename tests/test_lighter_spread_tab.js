@@ -43,7 +43,7 @@ assert.ok(Math.abs(ceiling * 100 - artifact.ceiling.return_pct) < 1e-6);
 
 const index = fs.readFileSync(path.join(root, "index.html"), "utf8");
 assert.match(index, /Lighter Spread/);
-assert.match(index, /lighter-spread-tab\.js\?v=20261201_lighter_spread/);
+assert.match(index, /lighter-spread-tab\.js\?v=20261201_lighter_spread_kst/);
 assert.match(index, /lighterspread:/);
 const source = fs.readFileSync(path.join(root, "lighter-spread-tab.js"), "utf8");
 for (const control of ["lsAge", "lsCap", "lsRest", "lsScratch", "lsDelay", "lsQueue", "lsLong", "lsShort", "lsMaker", "lsTaker", "lsLeverage", "lsReset"]) {
