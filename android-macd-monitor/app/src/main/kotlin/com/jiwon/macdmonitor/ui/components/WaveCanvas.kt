@@ -94,13 +94,14 @@ fun WaveCanvas(
                 }
 
                 // State header (S1..S8)
+                val topPad = 6.dp.toPx()
                 val lblLayout = textMeasurer.measure(
                     text = "S${st.id}",
                     style = TextStyle(color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold),
                 )
                 drawText(
                     textLayoutResult = lblLayout,
-                    topLeft = Offset(x + (segW - lblLayout.size.width) / 2f, 8f),
+                    topLeft = Offset(x + (segW - lblLayout.size.width) / 2f, topPad),
                 )
 
                 // Sign code under S#
@@ -110,7 +111,7 @@ fun WaveCanvas(
                 )
                 drawText(
                     textLayoutResult = codeLayout,
-                    topLeft = Offset(x + (segW - codeLayout.size.width) / 2f, 24f),
+                    topLeft = Offset(x + (segW - codeLayout.size.width) / 2f, topPad + lblLayout.size.height + 1.dp.toPx()),
                 )
 
                 // Live TF pill at bottom
@@ -121,11 +122,11 @@ fun WaveCanvas(
                         text = pinText,
                         style = TextStyle(color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold),
                     )
-                    val padH = 6f
-                    val pillW = (pinLayout.size.width + padH * 2f).coerceAtMost(segW - 4f)
-                    val pillH = pinLayout.size.height + 6f
+                    val padH = 4.dp.toPx()
+                    val pillW = (pinLayout.size.width + padH * 2f).coerceAtMost(segW - 2.dp.toPx())
+                    val pillH = pinLayout.size.height + 4.dp.toPx()
                     val px = x + (segW - pillW) / 2f
-                    val py = h - pillH - 6f
+                    val py = h - pillH - 5.dp.toPx()
                     drawRoundRect(
                         color = badge,
                         topLeft = Offset(px, py),
