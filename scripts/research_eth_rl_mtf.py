@@ -3,9 +3,8 @@
 Locked before the holdout was scored. On each completed 5-minute bar the
 signal is long, short, or flat. The same signal repeated holds that position
 and pays nothing more. A change, including an exit to flat, pays 0.5 bp once.
-The state is the trailing 5-minute window plus the last completed 15-minute,
-1-hour, 4-hour, and daily bar. A higher-timeframe bar is used only after its
-close. Training and checkpoint selection use bars that open before 2026-06-01.
+The state uses the same 19 inputs on the 5-minute, 15-minute, 1-hour, 4-hour,
+and daily spans. A higher-timeframe bar is used only after its close. Training and checkpoint selection use bars that open before 2026-06-01.
 The later months are scored once.
 
 This script reads a saved public candle file. It has no order path.
@@ -15,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 
@@ -39,32 +39,28 @@ FIVE_MINUTES = 5 * 60
 CONTEXTS = (("15m", 15 * 60), ("1h", 60 * 60), ("4h", 4 * 60 * 60), ("1d", 24 * 60 * 60))
 
 
-def higher_context(decision_close_times: Sequence[int], bars: Sequence[Dict[str, Any]]) -> List[List[float]]:
-    """Last completed return and close-versus-MA20, both known at the decision close."""
-    rows = [[0.0, 0.0] for _ in decision_close_times]
+FEATURE_WIDTH = 19
+
+
+def span_features(decision_close_times: Sequence[int], bars: Sequence[Dict[str, Any]]) -> List[List[float]]:
+    """The same 19 inputs as the 5-minute bar, taken from the last closed bar of this span."""
+    computed = features_for(bars)
+    latest = [0.0] * FEATURE_WIDTH
+    rows: List[List[float]] = []
     cursor = 0
-    closes: List[float] = []
-    for index, decision in enumerate(decision_close_times):
+    for decision in decision_close_times:
         while cursor < len(bars) and int(bars[cursor]["close_time"]) <= int(decision):
-            closes.append(float(bars[cursor]["close"]))
+            if computed[cursor]:
+                latest = list(computed[cursor])
             cursor += 1
-        if len(closes) >= 2 and closes[-2] > 0:
-            last_return = closes[-1] / closes[-2] - 1.0
-        else:
-            last_return = 0.0
-        if len(closes) >= MA_PERIOD and closes[-1] > 0:
-            average = sum(closes[-MA_PERIOD:]) / MA_PERIOD
-            distance = closes[-1] / average - 1.0
-        else:
-            distance = 0.0
-        rows[index] = [last_return * 100.0, distance * 10.0]
+        rows.append(list(latest))
     return rows
 
 
 def build_frame(minute_bars: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[List[float]]]:
     bars = resample(minute_bars, FIVE_MINUTES)
     base = features_for(bars)
-    contexts = [higher_context([int(bar["close_time"]) for bar in bars], resample(minute_bars, seconds)) for _, seconds in CONTEXTS]
+    contexts = [span_features([int(bar["close_time"]) for bar in bars], resample(minute_bars, seconds)) for _, seconds in CONTEXTS]
     rows: List[List[float]] = []
     for index, base_row in enumerate(base):
         if not base_row:
@@ -75,6 +71,37 @@ def build_frame(minute_bars: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, A
             extra.extend(context[index])
         rows.append(list(base_row) + extra)
     return bars, rows
+
+
+def fit_normalization(rows: Sequence[Sequence[float]], train_indexes: Sequence[int]) -> Tuple[List[float], List[float]]:
+    """Training-set mean and spread. Later months reuse these frozen numbers."""
+    width = len(rows[train_indexes[0] - 1])
+    count = float(len(train_indexes))
+    total = [0.0] * width
+    for index in train_indexes:
+        for column, value in enumerate(rows[index - 1]):
+            total[column] += float(value)
+    mean = [value / count for value in total]
+    square = [0.0] * width
+    for index in train_indexes:
+        for column, value in enumerate(rows[index - 1]):
+            delta = float(value) - mean[column]
+            square[column] += delta * delta
+    spread = []
+    for value in square:
+        sigma = math.sqrt(value / count)
+        spread.append(1.0 if sigma < 1e-8 else sigma)
+    return mean, spread
+
+
+def apply_normalization(rows: Sequence[Sequence[float]], mean: Sequence[float], spread: Sequence[float]) -> List[List[float]]:
+    normalized: List[List[float]] = []
+    for row in rows:
+        if not row:
+            normalized.append([])
+            continue
+        normalized.append([(float(value) - center) / sigma for value, center, sigma in zip(row, mean, spread)])
+    return normalized
 
 
 def split_indexes(bars: Sequence[Dict[str, Any]]) -> Dict[str, List[int]]:
@@ -313,8 +340,10 @@ def evaluate(path: Path) -> Dict[str, Any]:
     print("loading candles", flush=True)
     minute_bars = parse_saved_klines(path)
     print(f"minutes={len(minute_bars)}", flush=True)
-    bars, rows = build_frame(minute_bars)
+    bars, raw_rows = build_frame(minute_bars)
     groups = split_indexes(bars)
+    mean, spread = fit_normalization(raw_rows, groups["train"])
+    rows = apply_normalization(raw_rows, mean, spread)
     print(
         f"bars_5m={len(bars)} train={len(groups['train'])} validation={len(groups['validation'])} holdout={len(groups['holdout'])}",
         flush=True,
@@ -337,7 +366,8 @@ def evaluate(path: Path) -> Dict[str, Any]:
         "epochs": EPOCHS,
         "flip_cost_bps": COST * 10_000.0,
         "holdout_start": HOLDOUT_START,
-        "rule": "Each 5m bar signals long, short, or flat. A repeated signal holds the position. A change pays 0.5 bp. Checkpoint chosen on the pre-June-2026 validation window. Holdout scored once.",
+        "rule": "Each 5m bar signals long, short, or flat. A repeated signal holds the position. A change pays 0.5 bp. The 5m, 15m, 1h, 4h, and 1d spans each contribute the same 19 inputs from their last closed bar. Those inputs are normalized with the training-set mean and spread, and those numbers are frozen. The held position stays -1, 0, or 1. Checkpoint chosen on the pre-June-2026 validation window. Holdout scored once.",
+        "normalization": {"mean": mean, "std": spread},
         "counts": {name: len(indexes) for name, indexes in groups.items()},
         "chosen_validation_return_pct": trained["chosen_validation_return_pct"],
         "history": trained["history"],

@@ -7,8 +7,11 @@ from research_eth_rl_mtf import (  # noqa: E402
     FLAT,
     LONG,
     SHORT,
-    higher_context,
+    apply_normalization,
+    fit_normalization,
+    FEATURE_WIDTH,
     simulate,
+    span_features,
     split_indexes,
 )
 from research_eth_rl_swing import HOLDOUT_START, MA_PERIOD  # noqa: E402
@@ -34,15 +37,36 @@ def test_flat_earns_nothing_and_reentry_pays_again():
     assert result["short_bars"] == 2
 
 
-def test_a_higher_timeframe_bar_is_invisible_until_it_closes():
-    bars = [
-        {"close_time": 100, "close": 100.0},
-        {"close_time": 200, "close": 110.0},
-    ]
-    before = higher_context([150], bars)
-    after = higher_context([200], bars)
-    assert before == [[0.0, 0.0]]
-    assert after[0][0] == (110.0 / 100.0 - 1.0) * 100.0
+def test_each_span_has_the_same_width_and_ignores_a_future_bar():
+    from research_eth_rl_swing import features_for
+
+    bars = []
+    price = 100.0
+    for index in range(22):
+        price *= 1.001
+        bars.append({
+            "time": index * 60,
+            "close_time": (index + 1) * 60 - 1,
+            "open": price / 1.001,
+            "high": price * 1.01,
+            "low": price * 0.99,
+            "close": price,
+        })
+    decision = bars[20]["close_time"]
+    seen = span_features([decision], bars)[0]
+    assert len(seen) == FEATURE_WIDTH == 19
+    assert seen == features_for(bars)[20]
+    bars[21]["close"] *= 5
+    assert span_features([decision], bars)[0] == seen
+    assert span_features([bars[21]["close_time"]], bars)[0] != seen
+
+
+def test_normalization_is_frozen_from_the_training_rows():
+    rows = [[], [0.0, 0.0], [2.0, 4.0], [100.0, 100.0]]
+    mean, spread = fit_normalization(rows, [2, 3])
+    assert mean == [1.0, 2.0]
+    assert spread == [1.0, 2.0]
+    assert apply_normalization(rows, mean, spread)[3] == [99.0, 49.0]
 
 
 def test_holdout_bars_are_not_training_bars():
