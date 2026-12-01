@@ -1,0 +1,325 @@
+{
+  "status": "RESEARCH_ONLY",
+  "symbol": "ETHUSDT",
+  "interval": "5m",
+  "contexts": [
+    "15m",
+    "1h",
+    "4h",
+    "1d"
+  ],
+  "venue": "Binance Futures public 1m candles. Higher timeframes are completed bars only.",
+  "seed": 7,
+  "epochs": 40,
+  "flip_cost_bps": 0.5,
+  "holdout_start": 1780272000,
+  "rule": "Each 5m bar signals long, short, or flat. A repeated signal holds the position. A change pays 0.5 bp. Checkpoint chosen on the pre-June-2026 validation window. Holdout scored once.",
+  "counts": {
+    "train": 306699,
+    "validation": 52416,
+    "holdout": 52532
+  },
+  "chosen_validation_return_pct": 25.134329942434764,
+  "history": [
+    {
+      "epoch": 1,
+      "validation_return_pct": 25.134329942434764,
+      "validation_mean_net_bps": 0.052141846626689685
+    },
+    {
+      "epoch": 2,
+      "validation_return_pct": 10.053787470949871,
+      "validation_mean_net_bps": 0.027549654725731627
+    },
+    {
+      "epoch": 3,
+      "validation_return_pct": -5.858884694844679,
+      "validation_mean_net_bps": -0.0022885508882307696
+    },
+    {
+      "epoch": 4,
+      "validation_return_pct": -18.215865963548474,
+      "validation_mean_net_bps": -0.029114723818602306
+    },
+    {
+      "epoch": 5,
+      "validation_return_pct": -29.98299867146208,
+      "validation_mean_net_bps": -0.05871039730813389
+    },
+    {
+      "epoch": 6,
+      "validation_return_pct": -21.802200914289916,
+      "validation_mean_net_bps": -0.037547164204774476
+    },
+    {
+      "epoch": 7,
+      "validation_return_pct": -18.609224329765482,
+      "validation_mean_net_bps": -0.030062165620071083
+    },
+    {
+      "epoch": 8,
+      "validation_return_pct": -24.390659585477405,
+      "validation_mean_net_bps": -0.044032779301072994
+    },
+    {
+      "epoch": 9,
+      "validation_return_pct": -31.618073766848365,
+      "validation_mean_net_bps": -0.06272255717994465
+    },
+    {
+      "epoch": 10,
+      "validation_return_pct": -34.40516862355516,
+      "validation_mean_net_bps": -0.07053483368784028
+    },
+    {
+      "epoch": 11,
+      "validation_return_pct": -38.175504771004086,
+      "validation_mean_net_bps": -0.08177201748505206
+    },
+    {
+      "epoch": 12,
+      "validation_return_pct": -40.986276513584215,
+      "validation_mean_net_bps": -0.09057406079051705
+    },
+    {
+      "epoch": 13,
+      "validation_return_pct": -41.10360499642249,
+      "validation_mean_net_bps": -0.09099040499585108
+    },
+    {
+      "epoch": 14,
+      "validation_return_pct": -42.13392630651897,
+      "validation_mean_net_bps": -0.09382969134599557
+    },
+    {
+      "epoch": 15,
+      "validation_return_pct": -44.175425700629845,
+      "validation_mean_net_bps": -0.10051338372268956
+    },
+    {
+      "epoch": 16,
+      "validation_return_pct": -46.13937810693158,
+      "validation_mean_net_bps": -0.10714116729884823
+    },
+    {
+      "epoch": 17,
+      "validation_return_pct": -46.61686287849328,
+      "validation_mean_net_bps": -0.10833570513397711
+    },
+    {
+      "epoch": 18,
+      "validation_return_pct": -53.853416323998324,
+      "validation_mean_net_bps": -0.13577294136275034
+    },
+    {
+      "epoch": 19,
+      "validation_return_pct": -51.13891933720696,
+      "validation_mean_net_bps": -0.12493992797221555
+    },
+    {
+      "epoch": 20,
+      "validation_return_pct": -58.25999923269723,
+      "validation_mean_net_bps": -0.1549987395100321
+    },
+    {
+      "epoch": 21,
+      "validation_return_pct": -52.7966498615291,
+      "validation_mean_net_bps": -0.13098543571153867
+    },
+    {
+      "epoch": 22,
+      "validation_return_pct": -60.40447875926659,
+      "validation_mean_net_bps": -0.16427525883789243
+    },
+    {
+      "epoch": 23,
+      "validation_return_pct": -56.35184285585566,
+      "validation_mean_net_bps": -0.14566205932913087
+    },
+    {
+      "epoch": 24,
+      "validation_return_pct": -66.58523919789073,
+      "validation_mean_net_bps": -0.19614769009631194
+    },
+    {
+      "epoch": 25,
+      "validation_return_pct": -65.44923096892387,
+      "validation_mean_net_bps": -0.18902532599267974
+    },
+    {
+      "epoch": 26,
+      "validation_return_pct": -57.645648282086256,
+      "validation_mean_net_bps": -0.150120426332907
+    },
+    {
+      "epoch": 27,
+      "validation_return_pct": -61.77010441881523,
+      "validation_mean_net_bps": -0.17037540226393236
+    },
+    {
+      "epoch": 28,
+      "validation_return_pct": -63.287044463011966,
+      "validation_mean_net_bps": -0.17834588475192392
+    },
+    {
+      "epoch": 29,
+      "validation_return_pct": -66.9317795664472,
+      "validation_mean_net_bps": -0.19861685116083272
+    },
+    {
+      "epoch": 30,
+      "validation_return_pct": -60.70551406499938,
+      "validation_mean_net_bps": -0.16520683280299733
+    },
+    {
+      "epoch": 31,
+      "validation_return_pct": -55.386050424899146,
+      "validation_mean_net_bps": -0.14013291201808858
+    },
+    {
+      "epoch": 32,
+      "validation_return_pct": -62.6092268509707,
+      "validation_mean_net_bps": -0.174059731077571
+    },
+    {
+      "epoch": 33,
+      "validation_return_pct": -63.681098965714334,
+      "validation_mean_net_bps": -0.17989438905852698
+    },
+    {
+      "epoch": 34,
+      "validation_return_pct": -60.19268116126042,
+      "validation_mean_net_bps": -0.16173301310401514
+    },
+    {
+      "epoch": 35,
+      "validation_return_pct": -58.7728856462847,
+      "validation_mean_net_bps": -0.1547092153591172
+    },
+    {
+      "epoch": 36,
+      "validation_return_pct": -54.597689494571625,
+      "validation_mean_net_bps": -0.13657267701908588
+    },
+    {
+      "epoch": 37,
+      "validation_return_pct": -49.430518902597576,
+      "validation_mean_net_bps": -0.11551688670287868
+    },
+    {
+      "epoch": 38,
+      "validation_return_pct": -54.80110123143932,
+      "validation_mean_net_bps": -0.13749898325383333
+    },
+    {
+      "epoch": 39,
+      "validation_return_pct": -64.0831319442834,
+      "validation_mean_net_bps": -0.18213025602477956
+    },
+    {
+      "epoch": 40,
+      "validation_return_pct": -64.55369545071004,
+      "validation_mean_net_bps": -0.18431024162544804
+    }
+  ],
+  "development": {
+    "bars": 359115,
+    "changes": 39265,
+    "held": 319850,
+    "flat_bars": 137908,
+    "long_bars": 89439,
+    "short_bars": 131768,
+    "mean_net_bps": -0.06723489364446177,
+    "mean_gross_bps": -0.01256577650928187,
+    "return_pct": -93.74810966507383,
+    "gross_return_pct": -55.46968552265851,
+    "max_drawdown_pct": 95.98463239756383,
+    "days": 1246.923611111111
+  },
+  "validation": {
+    "bars": 52416,
+    "changes": 5544,
+    "held": 46872,
+    "flat_bars": 21485,
+    "long_bars": 13445,
+    "short_bars": 17486,
+    "mean_net_bps": 0.052141846626689685,
+    "mean_gross_bps": 0.10502646201130231,
+    "return_pct": 25.134329942434764,
+    "gross_return_pct": 65.10519435959756,
+    "max_drawdown_pct": 21.017317846041237,
+    "days": 181.99652777777777
+  },
+  "holdout": {
+    "bars": 52532,
+    "changes": 6280,
+    "held": 46252,
+    "flat_bars": 20133,
+    "long_bars": 14920,
+    "short_bars": 17479,
+    "mean_net_bps": -0.0680537211129433,
+    "mean_gross_bps": -0.008280630425365825,
+    "return_pct": -33.07795686676385,
+    "gross_return_pct": -8.391087092286742,
+    "max_drawdown_pct": 41.646443565227905,
+    "days": 182.39930555555554
+  },
+  "benchmarks": {
+    "holdout_long": {
+      "bars": 52532,
+      "changes": 1,
+      "held": 52531,
+      "flat_bars": 0,
+      "long_bars": 52532,
+      "short_bars": 0,
+      "mean_net_bps": -0.022072688150414046,
+      "mean_gross_bps": -0.02206317014234278,
+      "return_pct": -17.6060711713781,
+      "gross_return_pct": -17.60196579790779,
+      "max_drawdown_pct": 44.95712288111381,
+      "days": 182.39930555555554
+    },
+    "holdout_short": {
+      "bars": 52532,
+      "changes": 1,
+      "held": 52531,
+      "flat_bars": 0,
+      "long_bars": 0,
+      "short_bars": 52532,
+      "mean_net_bps": 0.02205365213427151,
+      "mean_gross_bps": 0.02206317014234278,
+      "return_pct": 3.8737975910955846,
+      "gross_return_pct": 3.8790099874054684,
+      "max_drawdown_pct": 50.22160281941035,
+      "days": 182.39930555555554
+    },
+    "holdout_flat": {
+      "bars": 52532,
+      "changes": 0,
+      "held": 52532,
+      "flat_bars": 52532,
+      "long_bars": 0,
+      "short_bars": 0,
+      "mean_net_bps": 0.0,
+      "mean_gross_bps": 0.0,
+      "return_pct": 0.0,
+      "gross_return_pct": 0.0,
+      "max_drawdown_pct": 0.0,
+      "days": 182.39930555555554
+    },
+    "development_long": {
+      "bars": 359115,
+      "changes": 1,
+      "held": 359114,
+      "flat_bars": 0,
+      "long_bars": 359115,
+      "short_bars": 0,
+      "mean_net_bps": 0.03350945851417029,
+      "mean_gross_bps": 0.033510850825825333,
+      "return_pct": 67.89771194249761,
+      "gross_return_pct": 67.90610092895064,
+      "max_drawdown_pct": 65.90684982328587,
+      "days": 1246.923611111111
+    }
+  }
+}
