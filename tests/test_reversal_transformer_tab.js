@@ -73,10 +73,6 @@ assert.notEqual(takerOff.summary.returnPct, audited.summary.returnPct, "taker fe
 const makerMode = tab.runReplay(artifact, { ...shipped, feeMode: "maker" });
 assert.notEqual(makerMode.summary.trades, audited.summary.trades, "maker schedule must change which signals fill");
 
-const index = fs.readFileSync(path.join(root, "index.html"), "utf8");
-assert.match(index, /ETH 1m Skim/);
-assert.match(index, /reversal-transformer-tab\.js\?v=20261130_eth_1m_skim/);
-assert.match(index, /Price \+ body charts/);
 const source = fs.readFileSync(path.join(root, "reversal-transformer-tab.js"), "utf8");
 for (const control of ["rtUseLong", "rtUseShort", "rtUseStretch", "rtStretch", "rtUseShock", "rtShock", "rtUseLocation", "rtLocation", "rtFeeMode", "rtTaker", "rtMaker", "rtImprove", "rtRest", "rtUseTarget", "rtTarget", "rtUseStop", "rtStop", "rtUseTime", "rtHold"]) {
   assert.match(source, new RegExp(`id="${control}"`), `${control} must remain a real replay control`);

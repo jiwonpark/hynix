@@ -789,36 +789,46 @@ streak timing is enabled. PASS/WAITING/OFF and the completed candle time must
 appear for paper and live status. This is a historical exhaustion estimate, not
 a guaranteed reversal countdown.
 
-## ETH 1-minute fade skim research tab
+## ETH 5m / 1h / 1D alignment research tab
 
-The ETH 1m Skim tab is a research visualization, not a live trading terminal and
-not part of the Tabs 2–5 venue-parity contract. It must say `RESEARCH ONLY`
+The ETH Alignment tab is a research visualization, not a live trading terminal
+and not part of the Tabs 2–5 venue-parity contract. It must say `RESEARCH ONLY`
 prominently and must not show an account, live-status badge, or order control.
-The loaded tape is the latest 14 days of completed public ETHUSDT 1-minute
-candles. Half-year folds describe the longer tape scored once, with the rule
-fixed before that run.
+The loaded tape is public ETHUSDT 5-minute candles, with completed 1-hour and
+1-day candles, covering 45 days of warmup plus the latest 30 days. Half-year
+folds and the holdout from 2026-06-01 describe the longer tape scored once.
+The rule was fixed before that run. Control edits recompute only the loaded
+window.
 
-The full strategy structure remains expanded near the top. A completed minute
-emits a long signal when its body is at or below the stretch, still above the
-shock cap, and its close sits in the lower location band. The short signal is
-the mirror. Each side and each predicate has a real switch. Turning every
-predicate off emits no signals. There is no fitted model.
+The full strategy structure remains expanded near the top. Direction on each
+timeframe is the completed close versus an SMA of that timeframe's completed
+closes, including the current bar. The shipped length is 20. A 5-minute bar
+emits a long signal only when every enabled timeframe is up, and a short signal
+only when every enabled timeframe is down. A flat or mixed set emits nothing.
+The 1-hour and 1-day signs use a source bar only after its close time is at or
+before the 5-minute decision close. Each timeframe, each side, the 5-minute
+exit, the MA length, and the round-trip cost are real controls. Turning every
+timeframe off, or both sides off, emits no signals. There is no fitted model.
 
-Taker mode enters at the next minute's open and pays the taker fee on both
-sides. Maker mode rests a limit beyond the signal close, fills only if a later
-bar inside the rest window trades through it, pays the maker fee on a target
-exit, and pays the taker fee on a stop or time exit. Target and stop are checked
-on the entry minute for taker fills and from the next minute for maker fills.
-When one minute trades both barriers, the stop is assumed first. The time stop
-exits at the open of the bar `max hold` minutes after entry.
+The paper fill is the next 5-minute open. The exit is the next 5-minute open
+after the completed 5-minute sign disagrees with the open position, including a
+flat sign. The daily sign blocks the opposite entry and does not itself close
+the trade. One fill is open at a time. A flip that is also the opposite signal
+reverses at the same next open. The shipped cost is 0.5 bp round trip.
 
 Controls recompute the loaded tape's independent entry stream, fills, exits,
-equity, markers, and metrics. They do not rewrite the frozen fold table. Show
-PAPER PASS/WAITING/OFF/UNAVAILABLE for each latest entry predicate with the
-completed minute's body or close location. Position-dependent exits show N/A
-without an open paper position.
+equity, markers, and metrics. They do not rewrite the frozen fold table or the
+holdout row. Show PAPER PASS/WAITING/OFF/UNAVAILABLE for the latest 5-minute,
+1-hour, and 1-day close-versus-MA states and for the aligned entry, with the
+completed source time. The 5-minute exit shows N/A without an open paper
+position and ACTIVE while one is open.
 
 Entry arrows come from `entry_signals`. An open simulated fill may suppress
-another fill and must not suppress a signal. The disclosure states the full-tape
-trade count, trades per day, mean basis points per fill, and how many folds were
-positive. It must not present the skim as live-eligible. Funding is not modeled.
+another fill and must not suppress a signal. The disclosure states the
+development fill count, fills per week, mean net basis points, how many
+development folds were positive, and the untouched holdout mean. It must not
+present the alignment as live-eligible. The loaded 30-day window sits inside
+the holdout and is not a second confirmation. Funding is not modeled.
+
+The earlier 1-minute fade remains in the repository as research history. It is
+no longer the Tab 12 screen.
