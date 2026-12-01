@@ -1,7 +1,11 @@
 package com.jiwon.macdmonitor.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -23,14 +27,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jiwon.macdmonitor.ui.screens.AlertsScreen
 import com.jiwon.macdmonitor.ui.screens.DashboardScreen
 import com.jiwon.macdmonitor.ui.screens.GuideScreen
 import com.jiwon.macdmonitor.ui.screens.HistoryScreen
+import com.jiwon.macdmonitor.ui.theme.HtmlSansFont
 import com.jiwon.macdmonitor.ui.theme.TerminalAccent
 import com.jiwon.macdmonitor.ui.theme.TerminalBg
+import com.jiwon.macdmonitor.ui.theme.TerminalBorder
 import com.jiwon.macdmonitor.ui.theme.TerminalCard
 import com.jiwon.macdmonitor.ui.theme.TerminalMuted
 import com.jiwon.macdmonitor.ui.theme.TerminalSurface
@@ -50,28 +57,37 @@ fun MacdApp(viewModel: MacdViewModel = viewModel()) {
     Scaffold(
         containerColor = TerminalBg,
         bottomBar = {
-            NavigationBar(containerColor = TerminalCard) {
-                AppTab.entries.forEach { tab ->
-                    val selected = tab == activeTab
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = { activeTab = tab },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = {
-                            Text(
-                                text = tab.label,
-                                fontSize = 11.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = TerminalAccent,
-                            selectedTextColor = TerminalAccent,
-                            indicatorColor = TerminalSurface,
-                            unselectedIconColor = TerminalMuted,
-                            unselectedTextColor = TerminalMuted,
-                        ),
-                    )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(TerminalBorder),
+                )
+                NavigationBar(containerColor = TerminalCard) {
+                    AppTab.entries.forEach { tab ->
+                        val selected = tab == activeTab
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { activeTab = tab },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = {
+                                Text(
+                                    text = tab.label,
+                                    fontFamily = HtmlSansFont,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = TerminalAccent,
+                                selectedTextColor = TerminalAccent,
+                                indicatorColor = TerminalSurface,
+                                unselectedIconColor = TerminalMuted,
+                                unselectedTextColor = TerminalMuted,
+                            ),
+                        )
+                    }
                 }
             }
         },

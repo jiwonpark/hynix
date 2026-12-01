@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,9 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -43,7 +41,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.jiwon.macdmonitor.ui.MacdUiState
+import com.jiwon.macdmonitor.ui.components.HtmlAccentCard
+import com.jiwon.macdmonitor.ui.components.HtmlButton
 import com.jiwon.macdmonitor.ui.theme.BullGreen
+import com.jiwon.macdmonitor.ui.theme.HtmlSansFont
 import com.jiwon.macdmonitor.ui.theme.TerminalAccent
 import com.jiwon.macdmonitor.ui.theme.TerminalBg
 import com.jiwon.macdmonitor.ui.theme.TerminalBorder
@@ -51,6 +52,7 @@ import com.jiwon.macdmonitor.ui.theme.TerminalCard
 import com.jiwon.macdmonitor.ui.theme.TerminalMuted
 import com.jiwon.macdmonitor.ui.theme.TerminalSurface
 import com.jiwon.macdmonitor.ui.theme.TerminalText
+import com.jiwon.macdmonitor.ui.theme.WarnAmber
 
 @Composable
 fun AlertsScreen(
@@ -94,161 +96,207 @@ fun AlertsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(TerminalBg),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
     ) {
         item {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(TerminalCard)
-                    .border(1.dp, TerminalBorder, RoundedCornerShape(10.dp))
-                    .padding(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "5-Minute Background Monitor",
-                            color = TerminalText,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "Polls ${uiState.config.symbol} on every 5m Binance close (:00, :05, :10...) and fires high-priority alerts for ${uiState.config.positionSide.label} (${uiState.config.engineMode.label}).",
-                            color = TerminalMuted,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    Switch(
-                        checked = uiState.config.backgroundEnabled,
-                        onCheckedChange = { requestOrToggle(it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = BullGreen,
-                            uncheckedTrackColor = TerminalSurface,
-                        ),
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            onSendTestAlert()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Send Test Signal Notification", color = TerminalAccent, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(TerminalCard)
-                    .border(1.dp, TerminalBorder, RoundedCornerShape(10.dp))
-                    .padding(14.dp),
+                    .border(1.dp, TerminalBorder, RoundedCornerShape(14.dp))
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = "Optional Price Guardrails (${uiState.config.symbol})",
-                    color = TerminalText,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = "Leave blank to rely purely on MACD signals. Set either level to trigger immediate stop/invalidation banners & push alerts.",
-                    color = TerminalMuted,
-                    fontSize = 12.sp,
-                )
-                val fieldColors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = TerminalAccent,
-                    unfocusedBorderColor = TerminalBorder,
-                    focusedTextColor = TerminalText,
-                    unfocusedTextColor = TerminalText,
-                    focusedLabelColor = TerminalAccent,
-                    unfocusedLabelColor = TerminalMuted,
-                )
-                OutlinedTextField(
-                    value = invInput,
-                    onValueChange = { invInput = it; savedBanner = null },
-                    label = { Text("Short Invalidation / Resistance High ($)") },
-                    placeholder = { Text("e.g. 61300", color = TerminalMuted) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = supInput,
-                    onValueChange = { supInput = it; savedBanner = null },
-                    label = { Text("Long Stop / Support Low ($)") },
-                    placeholder = { Text("e.g. 60244", color = TerminalMuted) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = {
-                            onSavePriceLevels(invInput.toDoubleOrNull(), supInput.toDoubleOrNull())
-                            savedBanner = "Price guardrails saved"
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = TerminalAccent, contentColor = TerminalBg),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Save Levels", fontWeight = FontWeight.Bold)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            invInput = ""
-                            supInput = ""
-                            onSavePriceLevels(null, null)
-                            savedBanner = "Cleared price guardrails"
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Clear", color = TerminalMuted)
-                    }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Background Alerts & Price Guardrails",
+                        fontFamily = HtmlSansFont,
+                        color = TerminalText,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "5-minute close monitor · Read-only Binance public klines · Zero API keys",
+                        fontFamily = HtmlSansFont,
+                        color = TerminalMuted,
+                        fontSize = 11.5.sp,
+                    )
                 }
-                if (savedBanner != null) {
-                    Text(savedBanner!!, color = TerminalAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(TerminalBorder))
 
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(TerminalSurface)
-                    .border(1.dp, TerminalBorder, RoundedCornerShape(10.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text("Last Alert Status", color = TerminalMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Text(uiState.config.lastAlertSummary, color = TerminalText, fontSize = 12.sp)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Read-only mode: uses Binance public klines only. Never stores API keys or places orders.",
-                    color = TerminalMuted,
-                    fontSize = 11.sp,
-                )
+                HtmlAccentCard(
+                    accentColor = TerminalAccent,
+                    backgroundColor = TerminalSurface,
+                    cornerRadius = 10.dp,
+                    contentPaddingHorizontal = 12.dp,
+                    contentPaddingVertical = 10.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "5-Minute Background Monitor",
+                                fontFamily = HtmlSansFont,
+                                color = TerminalText,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Polls ${uiState.config.symbol} on every 5m close (:00, :05, :10...) and fires alerts for ${uiState.config.positionSide.label} (${uiState.config.engineMode.label}).",
+                                fontFamily = HtmlSansFont,
+                                color = TerminalMuted,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.5.sp,
+                            )
+                        }
+                        Switch(
+                            checked = uiState.config.backgroundEnabled,
+                            onCheckedChange = { requestOrToggle(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = BullGreen,
+                                uncheckedTrackColor = TerminalCard,
+                            ),
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    HtmlButton(
+                        label = "Send Test Signal Notification",
+                        textColor = TerminalAccent,
+                        backgroundColor = TerminalCard,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                onSendTestAlert()
+                            }
+                        },
+                    )
+                }
+
+                HtmlAccentCard(
+                    accentColor = WarnAmber,
+                    backgroundColor = TerminalSurface,
+                    cornerRadius = 10.dp,
+                    contentPaddingHorizontal = 12.dp,
+                    contentPaddingVertical = 10.dp,
+                ) {
+                    Text(
+                        text = "Optional Price Guardrails (${uiState.config.symbol})",
+                        fontFamily = HtmlSansFont,
+                        color = TerminalText,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Leave blank to rely purely on MACD signals. Set either level to trigger immediate stop/invalidation banners & push alerts.",
+                        fontFamily = HtmlSansFont,
+                        color = TerminalMuted,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.5.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val fieldColors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = TerminalAccent,
+                        unfocusedBorderColor = TerminalBorder,
+                        focusedTextColor = TerminalText,
+                        unfocusedTextColor = TerminalText,
+                        focusedLabelColor = TerminalAccent,
+                        unfocusedLabelColor = TerminalMuted,
+                        focusedContainerColor = TerminalCard,
+                        unfocusedContainerColor = TerminalCard,
+                    )
+                    OutlinedTextField(
+                        value = invInput,
+                        onValueChange = { invInput = it; savedBanner = null },
+                        label = { Text("Short Invalidation / Resistance High ($)", fontFamily = HtmlSansFont, fontSize = 12.sp) },
+                        placeholder = { Text("e.g. 61300", fontFamily = HtmlSansFont, color = TerminalMuted) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = supInput,
+                        onValueChange = { supInput = it; savedBanner = null },
+                        label = { Text("Long Stop / Support Low ($)", fontFamily = HtmlSansFont, fontSize = 12.sp) },
+                        placeholder = { Text("e.g. 60244", fontFamily = HtmlSansFont, color = TerminalMuted) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        HtmlButton(
+                            label = "Save Levels",
+                            backgroundColor = TerminalAccent,
+                            textColor = TerminalCard,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                onSavePriceLevels(invInput.toDoubleOrNull(), supInput.toDoubleOrNull())
+                                savedBanner = "Price guardrails saved"
+                            },
+                        )
+                        HtmlButton(
+                            label = "Clear",
+                            backgroundColor = TerminalCard,
+                            textColor = TerminalMuted,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                invInput = ""
+                                supInput = ""
+                                onSavePriceLevels(null, null)
+                                savedBanner = "Cleared price guardrails"
+                            },
+                        )
+                    }
+                    if (savedBanner != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = savedBanner!!,
+                            fontFamily = HtmlSansFont,
+                            color = TerminalAccent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(TerminalSurface)
+                        .border(1.dp, TerminalBorder, RoundedCornerShape(9.dp))
+                        .padding(11.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "Last Alert Status",
+                        fontFamily = HtmlSansFont,
+                        color = TerminalMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = uiState.config.lastAlertSummary,
+                        fontFamily = HtmlSansFont,
+                        color = TerminalText,
+                        fontSize = 12.sp,
+                    )
+                }
             }
         }
     }

@@ -7,9 +7,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,22 +21,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jiwon.macdmonitor.engine.ActionDecision
@@ -42,24 +45,34 @@ import com.jiwon.macdmonitor.engine.EngineMode
 import com.jiwon.macdmonitor.engine.MacdState
 import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.PositionSide
+import com.jiwon.macdmonitor.engine.MacroRegime
 import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.TimeframeSnapshot
 import com.jiwon.macdmonitor.engine.TradeAction
 import com.jiwon.macdmonitor.ui.MacdUiState
 import com.jiwon.macdmonitor.ui.SortOrder
+import com.jiwon.macdmonitor.ui.components.HtmlAccentCard
+import com.jiwon.macdmonitor.ui.components.HtmlButton
+import com.jiwon.macdmonitor.ui.components.HtmlDetailsDrawer
+import com.jiwon.macdmonitor.ui.components.HtmlPill
+import com.jiwon.macdmonitor.ui.components.HtmlSignChip
+import com.jiwon.macdmonitor.ui.components.HtmlToggleGroup
 import com.jiwon.macdmonitor.ui.components.WaveCanvas
 import com.jiwon.macdmonitor.ui.theme.BearBright
 import com.jiwon.macdmonitor.ui.theme.BearRed
 import com.jiwon.macdmonitor.ui.theme.BullBright
 import com.jiwon.macdmonitor.ui.theme.BullGreen
+import com.jiwon.macdmonitor.ui.theme.HtmlSansFont
 import com.jiwon.macdmonitor.ui.theme.TerminalAccent
 import com.jiwon.macdmonitor.ui.theme.TerminalBg
 import com.jiwon.macdmonitor.ui.theme.TerminalBorder
 import com.jiwon.macdmonitor.ui.theme.TerminalCard
 import com.jiwon.macdmonitor.ui.theme.TerminalMuted
+import com.jiwon.macdmonitor.ui.theme.TerminalRowDivider
 import com.jiwon.macdmonitor.ui.theme.TerminalSurface
 import com.jiwon.macdmonitor.ui.theme.TerminalText
 import com.jiwon.macdmonitor.ui.theme.WarnAmber
+import com.jiwon.macdmonitor.ui.theme.WarnGold
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -67,6 +80,11 @@ import java.time.format.DateTimeFormatter
 private val KST_ZONE: ZoneId = ZoneId.of("Asia/Seoul")
 private val KST_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(KST_ZONE)
 private val PRESET_SYMBOLS = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT")
+
+private enum class DashboardSubView(val label: String) {
+    STATES("8 States"),
+    PLAYBOOK("Long / Short Rules"),
+}
 
 @Composable
 fun DashboardScreen(
@@ -78,6 +96,10 @@ fun DashboardScreen(
     onSelectState: (MacdState) -> Unit,
     onSelectSort: (SortOrder) -> Unit,
 ) {
+    var subView by remember { mutableStateOf(DashboardSubView.STATES) }
+    var mathDrawerOpen by remember { mutableStateOf(false) }
+    var playbookDrawerOpen by remember { mutableStateOf(false) }
+
     val orderedStates = when (uiState.sortOrder) {
         SortOrder.CYCLE -> MacdState.entries.sortedBy { it.id }
         SortOrder.STRENGTH -> MacdState.entries.sortedBy { it.bullRank }
@@ -90,277 +112,198 @@ fun DashboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(TerminalBg),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
     ) {
-        // 1. Header: Symbol chips + live price + KST fetch status
         item {
-            HeaderCard(
-                uiState = uiState,
-                onRefresh = onRefresh,
-                onSelectSymbol = onSelectSymbol,
-            )
-        }
-
-        // 2. Error banner (never hide failures as zeros)
-        if (uiState.errorMessage != null) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(BearRed.copy(alpha = 0.22f))
-                        .border(1.dp, BearBright, RoundedCornerShape(10.dp))
-                        .padding(12.dp),
-                ) {
-                    Text(
-                        text = "Data fetch failed: ${uiState.errorMessage} · Tap Refresh to retry",
-                        color = BearBright,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        }
-
-        // 3. Position & Engine Selector
-        item {
-            ControlStrip(
-                positionSide = uiState.config.positionSide,
-                engineMode = uiState.config.engineMode,
-                onSelectPosition = onSelectPosition,
-                onSelectEngine = onSelectEngine,
-            )
-        }
-
-        // 4. Action Verdict Banner (Closed signal + Forming preview)
-        item {
-            ActionVerdictCard(
-                closedDecision = uiState.closedDecision,
-                formingDecision = uiState.formingDecision,
-                isLoading = uiState.isLoading,
-            )
-        }
-
-        // 5. 5-Timeframe Live Grid (1D, 4H, 1H, 15m, 5m)
-        item {
-            Text(
-                text = "5-TIMEFRAME LIVE MACD(12, 26, 9)",
-                color = TerminalMuted,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp,
-            )
-            Spacer(Modifier.height(6.dp))
-            val snapshots = uiState.bundle?.snapshots
-            if (snapshots == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(84.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(TerminalCard)
-                        .border(1.dp, TerminalBorder, RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (uiState.isLoading) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp), color = TerminalAccent, strokeWidth = 2.dp)
-                    } else {
-                        Text("No market data loaded", color = TerminalMuted, fontSize = 12.sp)
-                    }
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        TimeframeCard(snapshots.getValue(Timeframe.D1), Modifier.weight(1f))
-                        TimeframeCard(snapshots.getValue(Timeframe.H4), Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        TimeframeCard(snapshots.getValue(Timeframe.H1), Modifier.weight(1f))
-                        TimeframeCard(snapshots.getValue(Timeframe.M15), Modifier.weight(1f))
-                    }
-                    TimeframeCard(snapshots.getValue(Timeframe.M5), Modifier.fillMaxWidth())
-                }
-            }
-        }
-
-        // 6. Interactive 8-State Wave Canvas + Sort Toggle + Color-Coded Table
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "8-STATE CYCLE (ΔS ≡ 0.25·H)",
-                    color = TerminalMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    MiniTogglePill("Cycle 1→8", uiState.sortOrder == SortOrder.CYCLE) { onSelectSort(SortOrder.CYCLE) }
-                    MiniTogglePill("Bull → Bear", uiState.sortOrder == SortOrder.STRENGTH) { onSelectSort(SortOrder.STRENGTH) }
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            WaveCanvas(
-                orderedStates = orderedStates,
-                selectedState = uiState.selectedState,
-                livePinsByState = livePinsByState,
-                onSelectState = onSelectState,
-            )
-            Spacer(Modifier.height(8.dp))
+            // Single cohesive .card wrapper matching macd_8_states.html
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .border(1.dp, TerminalBorder, RoundedCornerShape(10.dp)),
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(TerminalCard)
+                    .border(1.dp, TerminalBorder, RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                orderedStates.forEach { st ->
-                    StateRowItem(
-                        state = st,
-                        selected = st == uiState.selectedState,
-                        livePins = livePinsByState[st].orEmpty(),
-                        onClick = { onSelectState(st) },
+                // 1. HTML .header (title, live KST subtitle, segmented controls, refresh button)
+                HtmlHeaderSection(
+                    uiState = uiState,
+                    subView = subView,
+                    onSelectSubView = { subView = it },
+                    onSelectSort = onSelectSort,
+                    onSelectSymbol = onSelectSymbol,
+                    onSelectPosition = onSelectPosition,
+                    onSelectEngine = onSelectEngine,
+                    onRefresh = onRefresh,
+                )
+
+                // 2. Explicit fetch error banner (never mask failures as zeros)
+                if (uiState.errorMessage != null) {
+                    HtmlAccentCard(
+                        accentColor = BearBright,
+                        backgroundColor = BearRed.copy(alpha = 0.20f),
+                        cornerRadius = 9.dp,
+                    ) {
+                        Text(
+                            text = "Data fetch failed: ${uiState.errorMessage} · Tap ↻ Refresh to retry",
+                            fontFamily = HtmlSansFont,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BearBright,
+                        )
+                    }
+                }
+
+                // 3. HTML .tf-grid (5-TF cards right under header, with 4dp left accent bar)
+                val snapshots = uiState.bundle?.snapshots
+                if (snapshots == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(78.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(TerminalSurface)
+                            .border(1.dp, TerminalBorder, RoundedCornerShape(9.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (uiState.isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = TerminalAccent,
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Text(
+                                text = "No market data loaded",
+                                fontFamily = HtmlSansFont,
+                                fontSize = 12.sp,
+                                color = TerminalMuted,
+                            )
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                            HtmlTfCard(snapshots.getValue(Timeframe.D1), Modifier.weight(1f))
+                            HtmlTfCard(snapshots.getValue(Timeframe.H4), Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                            HtmlTfCard(snapshots.getValue(Timeframe.H1), Modifier.weight(1f))
+                            HtmlTfCard(snapshots.getValue(Timeframe.M15), Modifier.weight(1f))
+                        }
+                        HtmlTfCard(snapshots.getValue(Timeframe.M5), Modifier.fillMaxWidth())
+                    }
+                }
+
+                // 4. HTML .verdict bar (REGIME + action verdict + BTC/USDT live price)
+                HtmlVerdictBar(
+                    symbol = uiState.config.symbol,
+                    livePrice = uiState.bundle?.livePrice,
+                    closedDecision = uiState.closedDecision,
+                    formingDecision = uiState.formingDecision,
+                    isLoading = uiState.isLoading,
+                )
+
+                // 5. Main view: 8 States (Wave Canvas + Color-Coded Table + Footer) OR Long / Short Rules
+                if (subView == DashboardSubView.STATES) {
+                    WaveCanvas(
+                        orderedStates = orderedStates,
+                        selectedState = uiState.selectedState,
+                        livePinsByState = livePinsByState,
+                        onSelectState = onSelectState,
                     )
+
+                    // Exact HTML <table> with thead + 8 color-coded rows with 4dp left stripe + selected cyan outline
+                    HtmlEightStateTable(
+                        orderedStates = orderedStates,
+                        selectedState = uiState.selectedState,
+                        livePinsByState = livePinsByState,
+                        onSelectState = onSelectState,
+                    )
+
+                    // Exact HTML .footer bar
+                    HtmlStateFooter(
+                        state = uiState.selectedState,
+                        livePins = livePinsByState[uiState.selectedState].orEmpty(),
+                    )
+                } else {
+                    HtmlPlaybookContent()
+                }
+
+                // 6. Collapsible HTML <details class="guide"> drawers at bottom of card
+                HtmlDetailsDrawer(
+                    title = "Framework Explanation: Math of S, H, ΔS, ΔH & Practical Takeaways",
+                    hint = "Tap to expand",
+                    expanded = mathDrawerOpen,
+                    onToggle = { mathDrawerOpen = !mathDrawerOpen },
+                ) {
+                    HtmlFrameworkMathContent()
+                }
+
+                if (subView == DashboardSubView.STATES) {
+                    HtmlDetailsDrawer(
+                        title = "Enter / Increase / Decrease / Exit Algorithm (Layer 0 + LONG & SHORT)",
+                        hint = "Tap to expand",
+                        expanded = playbookDrawerOpen,
+                        onToggle = { playbookDrawerOpen = !playbookDrawerOpen },
+                    ) {
+                        HtmlPlaybookContent()
+                    }
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            SelectedStateDetailCard(
-                state = uiState.selectedState,
-                livePins = livePinsByState[uiState.selectedState].orEmpty(),
-            )
         }
     }
 }
 
 @Composable
-private fun HeaderCard(
+private fun HtmlHeaderSection(
     uiState: MacdUiState,
-    onRefresh: () -> Unit,
+    subView: DashboardSubView,
+    onSelectSubView: (DashboardSubView) -> Unit,
+    onSelectSort: (SortOrder) -> Unit,
     onSelectSymbol: (String) -> Unit,
+    onSelectPosition: (PositionSide) -> Unit,
+    onSelectEngine: (EngineMode) -> Unit,
+    onRefresh: () -> Unit,
 ) {
     val bundle = uiState.bundle
     val kstStr = bundle?.let { KST_TIME_FMT.format(Instant.ofEpochMilli(it.fetchedAtMs)) } ?: "--:--:--"
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(TerminalCard)
-            .border(1.dp, TerminalBorder, RoundedCornerShape(12.dp))
-            .padding(12.dp),
-    ) {
+    val baseSym = uiState.config.symbol.removeSuffix("USDT")
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Title + Refresh .btn
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${uiState.config.symbol} · Binance Spot",
-                    color = TerminalMuted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = bundle?.let { PlaybookRouter.formatPrice(it.livePrice) } ?: "Loading...",
+                    text = "$baseSym/USDT MACD(12, 26, 9)",
+                    fontFamily = HtmlSansFont,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
                     color = TerminalText,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontFamily = FontFamily.Monospace,
                 )
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "Updated $kstStr KST" +
-                        (uiState.lastFetchDurationMs?.let { " (${it}ms)" } ?: "") +
-                        (bundle?.let { " · ${it.sourceHost}" } ?: ""),
-                    color = TerminalMuted,
+                    text = "ΔS ≡ 0.25·H · Δ²S ≡ 0.25·ΔH · $kstStr KST" +
+                        (uiState.lastFetchDurationMs?.let { " (${it}ms)" } ?: ""),
+                    fontFamily = HtmlSansFont,
                     fontSize = 11.sp,
+                    color = TerminalMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = onRefresh) {
-                if (uiState.isLoading) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), color = TerminalAccent, strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = TerminalAccent)
-                }
-            }
+            Spacer(Modifier.width(8.dp))
+            HtmlButton(
+                label = if (uiState.isLoading) "↻ ..." else "↻ Refresh",
+                onClick = onRefresh,
+            )
         }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            PRESET_SYMBOLS.forEach { sym ->
-                val active = sym == uiState.config.symbol
-                FilterChip(
-                    selected = active,
-                    onClick = { onSelectSymbol(sym) },
-                    label = {
-                        Text(
-                            text = sym.removeSuffix("USDT"),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = TerminalSurface,
-                        labelColor = TerminalMuted,
-                        selectedContainerColor = TerminalAccent,
-                        selectedLabelColor = TerminalBg,
-                    ),
-                )
-            }
-        }
-    }
-}
 
-@Composable
-private fun ControlStrip(
-    positionSide: PositionSide,
-    engineMode: EngineMode,
-    onSelectPosition: (PositionSide) -> Unit,
-    onSelectEngine: (EngineMode) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(TerminalCard)
-            .border(1.dp, TerminalBorder, RoundedCornerShape(10.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("My Position", color = TerminalMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                PositionSide.entries.forEach { side ->
-                    val active = side == positionSide
-                    val bg = when {
-                        !active -> TerminalSurface
-                        side == PositionSide.LONG -> BullGreen
-                        side == PositionSide.SHORT -> BearRed
-                        else -> TerminalAccent
-                    }
-                    val fg = if (active && side == PositionSide.FLAT) TerminalBg else Color.White
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(bg)
-                            .clickable { onSelectPosition(side) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(side.label, color = if (active) fg else TerminalMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
+        // Row 1 of HTML .controls: [8 States | Long / Short Rules] + [Cycle 1→8 | Bull → Bear]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -368,99 +311,78 @@ private fun ControlStrip(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Engine:", color = TerminalMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            EngineMode.entries.forEach { mode ->
-                MiniTogglePill(mode.label, mode == engineMode) { onSelectEngine(mode) }
+            HtmlToggleGroup(
+                options = DashboardSubView.entries,
+                selected = subView,
+                labelOf = { it.label },
+                onSelect = onSelectSubView,
+            )
+            if (subView == DashboardSubView.STATES) {
+                HtmlToggleGroup(
+                    options = SortOrder.entries,
+                    selected = uiState.sortOrder,
+                    labelOf = { if (it == SortOrder.CYCLE) "Cycle 1→8" else "Bull → Bear" },
+                    onSelect = onSelectSort,
+                )
             }
         }
-        Text(engineMode.subtitle, color = TerminalMuted, fontSize = 11.sp)
-    }
-}
 
-@Composable
-private fun ActionVerdictCard(
-    closedDecision: ActionDecision?,
-    formingDecision: ActionDecision?,
-    isLoading: Boolean,
-) {
-    if (closedDecision == null) {
+        // Row 2 of compact HTML .toggle controls: Symbol + Position + Engine
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HtmlToggleGroup(
+                options = PRESET_SYMBOLS,
+                selected = uiState.config.symbol,
+                labelOf = { it.removeSuffix("USDT") },
+                onSelect = onSelectSymbol,
+            )
+            HtmlToggleGroup(
+                options = PositionSide.entries,
+                selected = uiState.config.positionSide,
+                labelOf = { it.label },
+                onSelect = onSelectPosition,
+                activeContainerColor = { side ->
+                    when (side) {
+                        PositionSide.LONG -> BullGreen
+                        PositionSide.SHORT -> BearRed
+                        PositionSide.FLAT -> TerminalAccent
+                    }
+                },
+                activeContentColor = { side ->
+                    if (side == PositionSide.FLAT) TerminalCard else Color.White
+                },
+            )
+            HtmlToggleGroup(
+                options = EngineMode.entries,
+                selected = uiState.config.engineMode,
+                labelOf = {
+                    when (it) {
+                        EngineMode.PLAYBOOK_5TF -> "5-TF"
+                        EngineMode.SWING_1H_CROSS -> "1H Cross"
+                        EngineMode.SWING_1H_PULLBACK -> "1H Pull"
+                    }
+                },
+                onSelect = onSelectEngine,
+            )
+        }
+
+        // .header bottom divider
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(TerminalSurface)
-                .border(1.dp, TerminalBorder, RoundedCornerShape(10.dp))
-                .padding(12.dp),
-        ) {
-            Text(
-                text = if (isLoading) "Evaluating completed candles..." else "Awaiting market snapshot",
-                color = TerminalMuted,
-                fontSize = 12.sp,
-            )
-        }
-        return
-    }
-
-    val accent = when (closedDecision.action) {
-        TradeAction.LONG_ENTER, TradeAction.LONG_INCREASE -> BullBright
-        TradeAction.SHORT_EXIT, TradeAction.LONG_EXIT -> BearBright
-        TradeAction.LONG_DECREASE, TradeAction.SHORT_DECREASE -> WarnAmber
-        TradeAction.SHORT_ENTER, TradeAction.SHORT_INCREASE -> BearBright
-        else -> TerminalAccent
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(accent.copy(alpha = 0.14f))
-            .border(1.5.dp, accent, RoundedCornerShape(10.dp))
-            .padding(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = closedDecision.headline,
-                color = accent,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(TerminalCard)
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
-            ) {
-                Text("1D ${closedDecision.regime.label}", color = TerminalText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(text = "Closed bar: ${closedDecision.detail}", color = TerminalText, fontSize = 12.sp)
-        if (formingDecision != null && formingDecision.action != closedDecision.action) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Forming bar preview: ${formingDecision.headline}",
-                color = WarnAmber,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-        if (closedDecision.priceAlerts.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Price alert: ${closedDecision.priceAlerts.joinToString(" · ")}",
-                color = BearBright,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-            )
-        }
+                .height(1.dp)
+                .background(TerminalBorder),
+        )
     }
 }
 
 @Composable
-private fun TimeframeCard(
+private fun HtmlTfCard(
     snapshot: TimeframeSnapshot,
     modifier: Modifier = Modifier,
 ) {
@@ -468,12 +390,15 @@ private fun TimeframeCard(
     val closed = snapshot.closed
     val st = forming.state
     val accent = Color(st.accentHex)
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(9.dp))
-            .background(Color(st.tintHex))
-            .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+
+    HtmlAccentCard(
+        accentColor = accent,
+        backgroundColor = Color(st.tintHex),
+        modifier = modifier,
+        accentWidth = 4.dp,
+        cornerRadius = 9.dp,
+        contentPaddingHorizontal = 9.dp,
+        contentPaddingVertical = 8.dp,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -482,33 +407,35 @@ private fun TimeframeCard(
         ) {
             Text(
                 text = "${snapshot.tf.label} ${snapshot.tf.role}",
-                color = TerminalText,
-                fontSize = 13.sp,
+                fontFamily = HtmlSansFont,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.Bold,
+                color = TerminalText,
+                maxLines = 1,
             )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(Color(st.badgeHex))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            ) {
-                Text("${st.name} ${st.code}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            }
+            Text(
+                text = "S${st.id} (${st.code})",
+                fontFamily = HtmlSansFont,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                maxLines = 1,
+            )
         }
         Spacer(Modifier.height(3.dp))
         Text(
-            text = "Now: S ${String.format("%.1f", forming.signal)} · H ${PlaybookRouter.formatSigned(forming.hist)} · ΔH ${PlaybookRouter.formatSigned(forming.deltaHist)}",
-            color = TerminalText,
+            text = "S ${String.format("%.1f", forming.signal)} · H ${PlaybookRouter.formatSigned(forming.hist)} · ΔH ${PlaybookRouter.formatSigned(forming.deltaHist)}",
+            fontFamily = HtmlSansFont,
             fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
+            color = TerminalMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = "Closed: ${closed.state.name} · H ${PlaybookRouter.formatSigned(closed.hist)} · ΔH ${PlaybookRouter.formatSigned(closed.deltaHist)}",
-            color = TerminalMuted,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
+            text = "Closed ${closed.state.name} · H ${PlaybookRouter.formatSigned(closed.hist)} · ΔH ${PlaybookRouter.formatSigned(closed.deltaHist)}",
+            fontFamily = HtmlSansFont,
+            fontSize = 10.sp,
+            color = TerminalMuted.copy(alpha = 0.78f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -516,89 +443,53 @@ private fun TimeframeCard(
 }
 
 @Composable
-private fun StateRowItem(
-    state: MacdState,
-    selected: Boolean,
-    livePins: List<Timeframe>,
-    onClick: () -> Unit,
+private fun HtmlVerdictBar(
+    symbol: String,
+    livePrice: Double?,
+    closedDecision: ActionDecision?,
+    formingDecision: ActionDecision?,
+    isLoading: Boolean,
 ) {
-    val accent = Color(state.accentHex)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(if (selected) accent.copy(alpha = 0.24f) else Color(state.tintHex))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    val baseSym = symbol.removeSuffix("USDT")
+    if (closedDecision == null) {
         Box(
             modifier = Modifier
-                .width(34.dp)
-                .clip(RoundedCornerShape(5.dp))
-                .background(Color(state.badgeHex))
-                .padding(vertical = 3.dp),
-            contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(9.dp))
+                .background(TerminalSurface)
+                .border(1.dp, TerminalBorder, RoundedCornerShape(9.dp))
+                .padding(horizontal = 11.dp, vertical = 9.dp),
         ) {
-            Text("S${state.id}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = if (isLoading) "Evaluating completed candles..." else "Awaiting market snapshot",
+                fontFamily = HtmlSansFont,
+                fontSize = 12.sp,
+                color = TerminalMuted,
+            )
         }
-        Spacer(Modifier.width(6.dp))
-        SignChip(state.sSign)
-        Spacer(Modifier.width(3.dp))
-        SignChip(state.hSign)
-        Spacer(Modifier.width(3.dp))
-        SignChip(state.dhSign)
-        Spacer(Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(state.title, color = TerminalText, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(state.description, color = TerminalMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Spacer(Modifier.width(6.dp))
-        if (livePins.isNotEmpty()) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(Color(state.badgeHex))
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-            ) {
-                Text(
-                    text = livePins.joinToString("·") { it.label },
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        } else {
-            Text(state.biasLabel, color = accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        }
+        return
     }
-}
 
-@Composable
-private fun SignChip(sign: String) {
-    Box(
-        modifier = Modifier
-            .size(width = 20.dp, height = 20.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(if (sign == "+") BullGreen else BearRed),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(sign, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+    val regimeColor = when (closedDecision.regime) {
+        MacroRegime.LONG_ONLY -> BullBright
+        MacroRegime.SHORT_ONLY -> BearBright
+        MacroRegime.TRANSITION -> WarnGold
     }
-}
+    val actionAccent = when (closedDecision.action) {
+        TradeAction.LONG_ENTER, TradeAction.LONG_INCREASE -> BullBright
+        TradeAction.SHORT_EXIT, TradeAction.LONG_EXIT,
+        TradeAction.SHORT_ENTER, TradeAction.SHORT_INCREASE -> BearBright
+        TradeAction.LONG_DECREASE, TradeAction.SHORT_DECREASE -> WarnAmber
+        else -> TerminalAccent
+    }
 
-@Composable
-private fun SelectedStateDetailCard(
-    state: MacdState,
-    livePins: List<Timeframe>,
-) {
-    val accent = Color(state.accentHex)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(9.dp))
-            .background(TerminalSurface)
-            .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
-            .padding(10.dp),
+    HtmlAccentCard(
+        accentColor = actionAccent,
+        backgroundColor = TerminalSurface,
+        accentWidth = 4.dp,
+        cornerRadius = 9.dp,
+        contentPaddingHorizontal = 10.dp,
+        contentPaddingVertical = 9.dp,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -606,43 +497,286 @@ private fun SelectedStateDetailCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "S${state.id} (${state.code}) · ${state.title}",
-                color = accent,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = regimeColor, fontWeight = FontWeight.Bold)) {
+                        append("REGIME: ${closedDecision.regime.label}")
+                    }
+                    append("  ·  ")
+                    withStyle(SpanStyle(color = actionAccent, fontWeight = FontWeight.Bold)) {
+                        append(closedDecision.headline)
+                    }
+                },
+                fontFamily = HtmlSansFont,
+                fontSize = 12.sp,
+                modifier = Modifier.weight(1f),
             )
-            if (livePins.isNotEmpty()) {
+            if (livePrice != null) {
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "LIVE: ${livePins.joinToString(", ") { it.label }}",
-                    color = Color.White,
-                    fontSize = 11.sp,
+                    text = "$baseSym/USDT ${PlaybookRouter.formatPrice(livePrice)}",
+                    fontFamily = HtmlSansFont,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color(state.badgeHex))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    color = TerminalText,
                 )
             }
         }
-        Spacer(Modifier.height(4.dp))
-        Text(state.actionGuidance, color = TerminalText, fontSize = 12.sp)
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = "Closed: ${closedDecision.detail}",
+            fontFamily = HtmlSansFont,
+            fontSize = 11.5.sp,
+            color = TerminalMuted,
+        )
+        if (formingDecision != null && formingDecision.action != closedDecision.action) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Forming bar preview: ${formingDecision.headline}",
+                fontFamily = HtmlSansFont,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = WarnGold,
+            )
+        }
+        if (closedDecision.priceAlerts.isNotEmpty()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Price alert: ${closedDecision.priceAlerts.joinToString(" · ")}",
+                fontFamily = HtmlSansFont,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = BearBright,
+            )
+        }
     }
 }
 
 @Composable
-fun MiniTogglePill(label: String, active: Boolean, onClick: () -> Unit) {
-    Box(
+private fun HtmlEightStateTable(
+    orderedStates: List<MacdState>,
+    selectedState: MacdState,
+    livePinsByState: Map<MacdState, List<Timeframe>>,
+    onSelectState: (MacdState) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // Exact HTML <thead> row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 8.dp, top = 2.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "State",
+                fontFamily = HtmlSansFont,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TerminalMuted,
+                modifier = Modifier.width(34.dp),
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = "S",
+                fontFamily = HtmlSansFont,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TerminalMuted,
+                modifier = Modifier.width(21.dp),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.width(3.dp))
+            Text(
+                text = "H",
+                fontFamily = HtmlSansFont,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TerminalMuted,
+                modifier = Modifier.width(21.dp),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.width(3.dp))
+            Text(
+                text = "ΔH",
+                fontFamily = HtmlSansFont,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TerminalMuted,
+                modifier = Modifier.width(21.dp),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Trend / Cycle Meaning",
+                fontFamily = HtmlSansFont,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TerminalMuted,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "Live / Bias",
+                fontFamily = HtmlSansFont,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TerminalMuted,
+                textAlign = TextAlign.End,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(TerminalBorder),
+        )
+
+        // Exact HTML <tbody> rows with 4dp left accent bar & selected #38bdf8 outline
+        Column(modifier = Modifier.fillMaxWidth()) {
+            orderedStates.forEachIndexed { idx, st ->
+                HtmlStateRow(
+                    state = st,
+                    selected = st == selectedState,
+                    livePins = livePinsByState[st].orEmpty(),
+                    onClick = { onSelectState(st) },
+                )
+                if (idx < orderedStates.lastIndex) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(TerminalRowDivider),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HtmlStateRow(
+    state: MacdState,
+    selected: Boolean,
+    livePins: List<Timeframe>,
+    onClick: () -> Unit,
+) {
+    val accent = Color(state.accentHex)
+    val rowBg = if (selected) accent.copy(alpha = 0.24f) else Color(state.tintHex)
+    val rowModifier = Modifier
+        .fillMaxWidth()
+        .height(IntrinsicSize.Min)
+        .background(rowBg)
+        .then(if (selected) Modifier.border(2.dp, TerminalAccent) else Modifier)
+        .clickable(onClick = onClick)
+
+    Row(modifier = rowModifier) {
+        // 4dp colored left stripe (border-left: 4px solid st.accent)
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(4.dp)
+                .background(accent),
+        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 6.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(32.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color(state.badgeHex))
+                    .padding(vertical = 2.5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "S${state.id}",
+                    fontFamily = HtmlSansFont,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
+            Spacer(Modifier.width(5.dp))
+            HtmlSignChip(state.sSign)
+            Spacer(Modifier.width(3.dp))
+            HtmlSignChip(state.hSign)
+            Spacer(Modifier.width(3.dp))
+            HtmlSignChip(state.dhSign)
+            Spacer(Modifier.width(7.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = state.title,
+                    fontFamily = HtmlSansFont,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TerminalText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = state.description,
+                    fontFamily = HtmlSansFont,
+                    fontSize = 10.5.sp,
+                    color = TerminalMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            if (livePins.isNotEmpty()) {
+                HtmlPill(
+                    text = "LIVE: ${livePins.joinToString("·") { it.label }}",
+                    backgroundColor = Color(state.badgeHex),
+                )
+            } else {
+                Text(
+                    text = state.biasLabel,
+                    fontFamily = HtmlSansFont,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HtmlStateFooter(
+    state: MacdState,
+    livePins: List<Timeframe>,
+) {
+    val accent = Color(state.accentHex)
+    Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (active) TerminalAccent else TerminalSurface)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 5.dp),
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(TerminalSurface)
+            .border(1.dp, TerminalBorder, RoundedCornerShape(9.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = label,
-            color = if (active) TerminalBg else TerminalMuted,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
+            text = buildAnnotatedString {
+                withStyle(SpanStyle(color = accent, fontWeight = FontWeight.Bold)) {
+                    append("S${state.id} (${state.code}) · ${state.title}: ")
+                }
+                withStyle(SpanStyle(color = TerminalText)) {
+                    append(state.actionGuidance)
+                }
+            },
+            fontFamily = HtmlSansFont,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        HtmlPill(
+            text = if (livePins.isNotEmpty()) "LIVE: ${livePins.joinToString(", ") { it.label }}" else state.biasLabel,
+            backgroundColor = Color(state.badgeHex),
         )
     }
 }
