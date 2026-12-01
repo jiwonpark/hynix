@@ -1,0 +1,335 @@
+package com.jiwon.macdmonitor.engine
+
+enum class MacroRegime(val label: String) {
+    LONG_ONLY("LONG-ONLY"),
+    SHORT_ONLY("SHORT-ONLY"),
+    TRANSITION("TRANSITION"),
+}
+
+enum class PositionSide(val label: String) {
+    FLAT("FLAT"),
+    LONG("LONG"),
+    SHORT("SHORT"),
+}
+
+enum class EngineMode(val label: String, val subtitle: String) {
+    PLAYBOOK_5TF(
+        label = "5-TF Playbook",
+        subtitle = "1D regime · 4H swing · 1H trend · 15m wave · 5m trigger",
+    ),
+    SWING_1H_CROSS(
+        label = "1H Cross",
+        subtitle = "Backtest #1 (365d +26.6% @ 4bps): 1D H bias + 1H H cross in/out",
+    ),
+    SWING_1H_PULLBACK(
+        label = "1H Pullback",
+        subtitle = "Backtest #1 (90d +27.5% @ 4bps): 1D H bias + 1H S1/S6 turn → 1H cross out",
+    ),
+}
+
+enum class TradeAction(val shortCode: String, val isAlertWorthy: Boolean) {
+    WAIT("WAIT", false),
+    HOLD("HOLD", false),
+    LONG_ENTER("LONG_ENTER", true),
+    LONG_INCREASE("LONG_INCREASE", true),
+    LONG_DECREASE("LONG_DECREASE", true),
+    LONG_EXIT("LONG_EXIT", true),
+    SHORT_ENTER("SHORT_ENTER", true),
+    SHORT_INCREASE("SHORT_INCREASE", true),
+    SHORT_DECREASE("SHORT_DECREASE", true),
+    SHORT_EXIT("SHORT_EXIT", true),
+}
+
+data class EntrySignals(
+    val regime: MacroRegime,
+    val longEnter: Boolean,
+    val shortEnter: Boolean,
+)
+
+data class ActionDecision(
+    val action: TradeAction,
+    val headline: String,
+    val detail: String,
+    val regime: MacroRegime,
+    val entrySignals: EntrySignals,
+    val priceAlerts: List<String> = emptyList(),
+)
+
+object PlaybookRouter {
+
+    fun getMacroRegime(d1: MacdPoint): MacroRegime = when {
+        d1.hist > 0.0 && d1.deltaHist > 0.0 -> MacroRegime.LONG_ONLY
+        d1.hist < 0.0 && d1.deltaHist < 0.0 -> MacroRegime.SHORT_ONLY
+        else -> MacroRegime.TRANSITION
+    }
+
+    /**
+     * Pure entry-signal evaluation (strictly independent of open position state).
+     */
+    fun evaluateEntrySignals(
+        d1: MacdPoint,
+        h1: MacdPoint,
+        m15: MacdPoint,
+        m5: MacdPoint,
+        engineMode: EngineMode,
+    ): EntrySignals {
+        val regime = getMacroRegime(d1)
+        return when (engineMode) {
+            EngineMode.PLAYBOOK_5TF -> {
+                val longGate = regime == MacroRegime.LONG_ONLY || (regime == MacroRegime.TRANSITION && h1.hist > 0.0)
+                val shortGate = regime == MacroRegime.SHORT_ONLY || (regime == MacroRegime.TRANSITION && h1.hist < 0.0)
+                EntrySignals(
+                    regime = regime,
+                    longEnter = longGate && (h1.hist > 0.0 || h1.deltaHist > 0.0) && m15.deltaHist > 0.0 && m5.histCrossUp,
+                    shortEnter = shortGate && (h1.hist < 0.0 || h1.deltaHist < 0.0) && m15.deltaHist < 0.0 && m5.histCrossDown,
+                )
+            }
+            EngineMode.SWING_1H_CROSS -> EntrySignals(
+                regime = regime,
+                longEnter = d1.hist > 0.0 && h1.histCrossUp,
+                shortEnter = d1.hist < 0.0 && h1.histCrossDown,
+            )
+            EngineMode.SWING_1H_PULLBACK -> EntrySignals(
+                regime = regime,
+                longEnter = d1.hist > 0.0 && h1.pullbackTurnUp,
+                shortEnter = d1.hist < 0.0 && h1.bounceTurnDown,
+            )
+        }
+    }
+
+    fun evaluatePositionAction(
+        d1: MacdPoint,
+        h4: MacdPoint,
+        h1: MacdPoint,
+        m15: MacdPoint,
+        m5: MacdPoint,
+        side: PositionSide,
+        livePrice: Double,
+        engineMode: EngineMode,
+        invalidationHigh: Double? = null,
+        supportLow: Double? = null,
+    ): ActionDecision {
+        val regime = getMacroRegime(d1)
+        val signals = evaluateEntrySignals(d1, h1, m15, m5, engineMode)
+        val alerts = mutableListOf<String>()
+        if (invalidationHigh != null && livePrice >= invalidationHigh) {
+            alerts.add("INVALIDATION >= ${formatPrice(invalidationHigh)}")
+        }
+        if (supportLow != null && livePrice <= supportLow) {
+            alerts.add("SUPPORT <= ${formatPrice(supportLow)}")
+        }
+
+        // Swing 1D + 1H Engine modes
+        if (engineMode != EngineMode.PLAYBOOK_5TF) {
+            return evaluateSwing1h(d1, h4, h1, side, livePrice, engineMode, regime, signals, alerts, invalidationHigh, supportLow)
+        }
+
+        // --- 5-TF PLAYBOOK MODE ---
+        return when (side) {
+            PositionSide.FLAT -> when {
+                signals.longEnter -> ActionDecision(
+                    action = TradeAction.LONG_ENTER,
+                    headline = "LONG ENTER CONFIRMED",
+                    detail = "1D ${d1.state.name} (${regime.label}) · 4H ${h4.state.name} · 15m ΔH > 0 & 5m closed H > 0",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                signals.shortEnter -> ActionDecision(
+                    action = TradeAction.SHORT_ENTER,
+                    headline = "SHORT ENTER CONFIRMED",
+                    detail = "1D ${d1.state.name} (${regime.label}) · 4H ${h4.state.name} · 15m ΔH < 0 & 5m closed H < 0",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                else -> ActionDecision(
+                    action = TradeAction.WAIT,
+                    headline = "WAIT — NO ENTRY TRIGGER",
+                    detail = "1D ${regime.label} · 4H ${h4.state.name} · 15m ${m15.state.name} · 5m ${m5.state.name}",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+            }
+
+            PositionSide.LONG -> when {
+                supportLow != null && livePrice <= supportLow -> ActionDecision(
+                    action = TradeAction.LONG_EXIT,
+                    headline = "LONG EXIT — STOP HIT",
+                    detail = "Live price ${formatPrice(livePrice)} <= stop ${formatPrice(supportLow)}",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                h1.histCrossDown || (h1.hist < 0.0 && h1.deltaHist < 0.0) -> ActionDecision(
+                    action = TradeAction.LONG_EXIT,
+                    headline = "LONG EXIT — 1H BREAKDOWN",
+                    detail = "1H flipped bearish (${h1.state.name}, H ${formatSigned(h1.hist)})",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                regime == MacroRegime.SHORT_ONLY && m15.deltaHist < 0.0 && m5.hist < 0.0 -> ActionDecision(
+                    action = TradeAction.LONG_EXIT,
+                    headline = "LONG EXIT (COUNTER-TREND)",
+                    detail = "1D SHORT-ONLY + 15m ΔH < 0 & 5m H < 0",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                m15.hist < 0.0 && m15.deltaHist < 0.0 && m5.hist < 0.0 -> ActionDecision(
+                    action = TradeAction.LONG_EXIT,
+                    headline = "LONG EXIT — WAVE REVERSED",
+                    detail = "15m ${m15.state.name} (H < 0, ΔH < 0) + 5m H < 0",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                (regime == MacroRegime.SHORT_ONLY && m15.deltaHist < 0.0 && m5.deltaHist < 0.0) ||
+                    (m15.hist > 0.0 && m15.deltaHist < 0.0 && m5.histCrossDown) -> ActionDecision(
+                    action = TradeAction.LONG_DECREASE,
+                    headline = "LONG DECREASE — TRIM PROFIT",
+                    detail = "15m cooling (${m15.state.name}) + 5m crossed H < 0",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                regime == MacroRegime.LONG_ONLY && h1.hist > 0.0 && m15.deltaHist > 0.0 && (
+                    (m15.histCrossUp && m5.hist > 0.0 && m5.deltaHist > 0.0) ||
+                        (m15.hist > 0.0 && m5.histCrossUp)
+                    ) -> ActionDecision(
+                    action = TradeAction.LONG_INCREASE,
+                    headline = "LONG INCREASE CONFIRMED",
+                    detail = "1D LONG-ONLY + 1H bullish + 15m/5m S3 breakout confirm",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                else -> ActionDecision(
+                    action = TradeAction.HOLD,
+                    headline = "HOLD LONG",
+                    detail = "1D ${d1.state.name} · 4H ${h4.state.name} · 1H ${h1.state.name} · 15m ${m15.state.name} · 5m ${m5.state.name}",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+            }
+
+            PositionSide.SHORT -> when {
+                invalidationHigh != null && livePrice >= invalidationHigh -> ActionDecision(
+                    action = TradeAction.SHORT_EXIT,
+                    headline = "SHORT EXIT — INVALIDATION HIT",
+                    detail = "Live price ${formatPrice(livePrice)} >= invalidation ${formatPrice(invalidationHigh)}",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                h1.histCrossUp || (h1.hist > 0.0 && h1.deltaHist > 0.0) -> ActionDecision(
+                    action = TradeAction.SHORT_EXIT,
+                    headline = "SHORT EXIT — 1H BREAKOUT",
+                    detail = "1H flipped bullish (${h1.state.name}, H ${formatSigned(h1.hist)})",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                regime == MacroRegime.LONG_ONLY && m15.deltaHist > 0.0 && m5.hist > 0.0 -> ActionDecision(
+                    action = TradeAction.SHORT_EXIT,
+                    headline = "SHORT EXIT CONFIRMED (CT)",
+                    detail = "1D LONG-ONLY + 15m ΔH > 0 (${m15.state.name}) & 5m closed H > 0",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                m15.hist > 0.0 && m15.deltaHist > 0.0 && m5.hist > 0.0 -> ActionDecision(
+                    action = TradeAction.SHORT_EXIT,
+                    headline = "SHORT EXIT — WAVE REVERSED",
+                    detail = "15m ${m15.state.name} (H > 0, ΔH > 0) + 5m H > 0",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                (regime == MacroRegime.LONG_ONLY && m15.deltaHist > 0.0 && m5.deltaHist > 0.0) ||
+                    (m15.hist < 0.0 && m15.deltaHist > 0.0 && m5.histCrossUp) -> ActionDecision(
+                    action = TradeAction.SHORT_DECREASE,
+                    headline = "SHORT DECREASE — TRIM RISK",
+                    detail = "15m exhausting (${m15.state.name}) + 5m turning up",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                regime == MacroRegime.SHORT_ONLY && h1.hist < 0.0 && m15.deltaHist < 0.0 && (
+                    (m15.histCrossDown && m5.hist < 0.0 && m5.deltaHist < 0.0) ||
+                        (m15.hist < 0.0 && m5.histCrossDown)
+                    ) -> ActionDecision(
+                    action = TradeAction.SHORT_INCREASE,
+                    headline = "SHORT INCREASE CONFIRMED",
+                    detail = "1D SHORT-ONLY + 1H bearish + 15m/5m breakdown confirm",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                else -> ActionDecision(
+                    action = TradeAction.HOLD,
+                    headline = if (regime == MacroRegime.LONG_ONLY) "HOLD SHORT (COUNTER-TREND — NO ADDS)" else "HOLD SHORT",
+                    detail = "1D ${d1.state.name} · 4H ${h4.state.name} · 1H ${h1.state.name} · 15m ${m15.state.name} · 5m ${m5.state.name}",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+            }
+        }
+    }
+
+    private fun evaluateSwing1h(
+        d1: MacdPoint,
+        h4: MacdPoint,
+        h1: MacdPoint,
+        side: PositionSide,
+        livePrice: Double,
+        engineMode: EngineMode,
+        regime: MacroRegime,
+        signals: EntrySignals,
+        alerts: List<String>,
+        invalidationHigh: Double?,
+        supportLow: Double?,
+    ): ActionDecision {
+        val d1Bias = if (d1.hist > 0.0) "1D H > 0 (LONG bias)" else "1D H < 0 (SHORT bias)"
+        return when (side) {
+            PositionSide.FLAT -> when {
+                signals.longEnter -> ActionDecision(
+                    action = TradeAction.LONG_ENTER,
+                    headline = "1H LONG ENTER (${engineMode.label})",
+                    detail = "$d1Bias · 4H ${h4.state.name} · 1H ${h1.state.name} (H ${formatSigned(h1.hist)})",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                signals.shortEnter -> ActionDecision(
+                    action = TradeAction.SHORT_ENTER,
+                    headline = "1H SHORT ENTER (${engineMode.label})",
+                    detail = "$d1Bias · 4H ${h4.state.name} · 1H ${h1.state.name} (H ${formatSigned(h1.hist)})",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                else -> ActionDecision(
+                    action = TradeAction.WAIT,
+                    headline = "WAIT (${engineMode.label})",
+                    detail = "$d1Bias · 4H ${h4.state.name} · 1H ${h1.state.name} (H ${formatSigned(h1.hist)}, ΔH ${formatSigned(h1.deltaHist)})",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+            }
+            PositionSide.LONG -> when {
+                supportLow != null && livePrice <= supportLow -> ActionDecision(
+                    action = TradeAction.LONG_EXIT,
+                    headline = "LONG EXIT — STOP HIT",
+                    detail = "Live price ${formatPrice(livePrice)} <= stop ${formatPrice(supportLow)}",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                h1.histCrossDown || h1.hist < 0.0 -> ActionDecision(
+                    action = TradeAction.LONG_EXIT,
+                    headline = "1H LONG EXIT — 1H H < 0",
+                    detail = "1H histogram turned negative (${h1.state.name}, H ${formatSigned(h1.hist)})",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                else -> ActionDecision(
+                    action = TradeAction.HOLD,
+                    headline = "HOLD LONG (RIDE 1H WAVE)",
+                    detail = "$d1Bias · 4H ${h4.state.name} · 1H H ${formatSigned(h1.hist)} (exit only when 1H H < 0)",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+            }
+            PositionSide.SHORT -> when {
+                invalidationHigh != null && livePrice >= invalidationHigh -> ActionDecision(
+                    action = TradeAction.SHORT_EXIT,
+                    headline = "SHORT EXIT — INVALIDATION HIT",
+                    detail = "Live price ${formatPrice(livePrice)} >= invalidation ${formatPrice(invalidationHigh)}",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                h1.histCrossUp || h1.hist > 0.0 -> ActionDecision(
+                    action = TradeAction.SHORT_EXIT,
+                    headline = "1H SHORT EXIT — 1H H > 0",
+                    detail = "1H histogram turned positive (${h1.state.name}, H ${formatSigned(h1.hist)})",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+                else -> ActionDecision(
+                    action = TradeAction.HOLD,
+                    headline = "HOLD SHORT (RIDE 1H WAVE)",
+                    detail = "$d1Bias · 4H ${h4.state.name} · 1H H ${formatSigned(h1.hist)} (exit only when 1H H > 0)",
+                    regime = regime, entrySignals = signals, priceAlerts = alerts,
+                )
+            }
+        }
+    }
+
+    fun formatSigned(value: Double, decimals: Int = 1): String =
+        (if (value >= 0.0) "+" else "") + String.format("%.${decimals}f", value)
+
+    fun formatPrice(value: Double): String =
+        if (value >= 1000.0) String.format("$%,.1f", value)
+        else if (value >= 1.0) String.format("$%.3f", value)
+        else String.format("$%.5f", value)
+}

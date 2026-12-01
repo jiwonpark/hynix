@@ -1,0 +1,105 @@
+package com.jiwon.macdmonitor.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.jiwon.macdmonitor.ui.screens.AlertsScreen
+import com.jiwon.macdmonitor.ui.screens.DashboardScreen
+import com.jiwon.macdmonitor.ui.screens.GuideScreen
+import com.jiwon.macdmonitor.ui.screens.HistoryScreen
+import com.jiwon.macdmonitor.ui.theme.TerminalAccent
+import com.jiwon.macdmonitor.ui.theme.TerminalBg
+import com.jiwon.macdmonitor.ui.theme.TerminalCard
+import com.jiwon.macdmonitor.ui.theme.TerminalMuted
+import com.jiwon.macdmonitor.ui.theme.TerminalSurface
+
+private enum class AppTab(val label: String, val icon: ImageVector) {
+    LIVE("Live", Icons.AutoMirrored.Filled.ShowChart),
+    HISTORY("5m Log", Icons.AutoMirrored.Filled.ViewList),
+    GUIDE("Playbook", Icons.AutoMirrored.Filled.MenuBook),
+    ALERTS("Alerts", Icons.Default.Notifications),
+}
+
+@Composable
+fun MacdApp(viewModel: MacdViewModel = viewModel()) {
+    val uiState by viewModel.uiState.collectAsState()
+    var activeTab by rememberSaveable { mutableStateOf(AppTab.LIVE) }
+
+    Scaffold(
+        containerColor = TerminalBg,
+        bottomBar = {
+            NavigationBar(containerColor = TerminalCard) {
+                AppTab.entries.forEach { tab ->
+                    val selected = tab == activeTab
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = { activeTab = tab },
+                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                        label = {
+                            Text(
+                                text = tab.label,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = TerminalAccent,
+                            selectedTextColor = TerminalAccent,
+                            indicatorColor = TerminalSurface,
+                            unselectedIconColor = TerminalMuted,
+                            unselectedTextColor = TerminalMuted,
+                        ),
+                    )
+                }
+            }
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            when (activeTab) {
+                AppTab.LIVE -> DashboardScreen(
+                    uiState = uiState,
+                    onRefresh = { viewModel.refresh() },
+                    onSelectSymbol = viewModel::setSymbol,
+                    onSelectPosition = viewModel::setPositionSide,
+                    onSelectEngine = viewModel::setEngineMode,
+                    onSelectState = viewModel::selectState,
+                    onSelectSort = viewModel::setSortOrder,
+                )
+                AppTab.HISTORY -> HistoryScreen(uiState = uiState)
+                AppTab.GUIDE -> GuideScreen()
+                AppTab.ALERTS -> AlertsScreen(
+                    uiState = uiState,
+                    onToggleBackground = viewModel::setBackgroundMonitor,
+                    onSavePriceLevels = viewModel::setPriceLevels,
+                    onSendTestAlert = viewModel::sendTestNotification,
+                )
+            }
+        }
+    }
+}

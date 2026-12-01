@@ -1,0 +1,114 @@
+package com.jiwon.macdmonitor.data
+
+import com.jiwon.macdmonitor.engine.Candle
+import com.jiwon.macdmonitor.engine.MacdEngine
+import com.jiwon.macdmonitor.engine.MacdPoint
+import com.jiwon.macdmonitor.engine.Timeframe
+import com.jiwon.macdmonitor.engine.TimeframeSnapshot
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class MarketBundle(
+    val symbol: String,
+    val fetchedAtMs: Long,
+    val sourceHost: String,
+    val livePrice: Double,
+    val snapshots: Map<Timeframe, TimeframeSnapshot>,
+    val seriesByTf: Map<Timeframe, List<MacdPoint>>,
+)
+
+class BinanceRepository {
+    private val hosts = listOf(
+        "https://api.binance.com",
+        "https://data-api.binance.vision",
+    )
+
+    suspend fun fetchAllTimeframes(symbol: String, limit: Int = 250): MarketBundle = coroutineScope {
+        val cleanSymbol = symbol.trim().uppercase()
+        val deferreds = Timeframe.entries.map { tf ->
+            async(Dispatchers.IO) {
+                val (candles, host) = fetchKlines(cleanSymbol, tf.binanceInterval, limit)
+                val series = MacdEngine.computeSeries(candles)
+                require(series.size >= 2) { "Insufficient MACD points for $cleanSymbol ${tf.label}" }
+                Triple(
+                    tf,
+                    TimeframeSnapshot(tf = tf, closed = series[series.size - 2], forming = series[series.size - 1]),
+                    Pair(series, host),
+                )
+            }
+        }
+        val results = deferreds.awaitAll()
+        val snapshots = LinkedHashMap<Timeframe, TimeframeSnapshot>()
+        val seriesByTf = LinkedHashMap<Timeframe, List<MacdPoint>>()
+        var hostUsed = hosts.first()
+        for ((tf, snap, pair) in results) {
+            snapshots[tf] = snap
+            seriesByTf[tf] = pair.first
+            hostUsed = pair.second
+        }
+        val livePrice = snapshots[Timeframe.M5]?.forming?.candle?.close
+            ?: error("Missing 5m price for $cleanSymbol")
+
+        MarketBundle(
+            symbol = cleanSymbol,
+            fetchedAtMs = System.currentTimeMillis(),
+            sourceHost = hostUsed.removePrefix("https://"),
+            livePrice = livePrice,
+            snapshots = snapshots,
+            seriesByTf = seriesByTf,
+        )
+    }
+
+    private suspend fun fetchKlines(symbol: String, interval: String, limit: Int): Pair<List<Candle>, String> =
+        withContext(Dispatchers.IO) {
+            var lastError: Exception? = null
+            for (host in hosts) {
+                val endpoint = "$host/api/v3/klines?symbol=$symbol&interval=$interval&limit=$limit"
+                try {
+                    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 8000
+                        readTimeout = 8000
+                        setRequestProperty("User-Agent", "MACD8StateAndroid/1.0")
+                    }
+                    try {
+                        val code = conn.responseCode
+                        if (code !in 200..299) {
+                            throw IllegalStateException("Binance HTTP $code ($symbol $interval)")
+                        }
+                        val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                        val arr = JSONArray(body)
+                        val candles = ArrayList<Candle>(arr.length())
+                        for (i in 0 until arr.length()) {
+                            val row = arr.getJSONArray(i)
+                            candles.add(
+                                Candle(
+                                    openTimeMs = row.getLong(0),
+                                    open = row.getString(1).toDouble(),
+                                    high = row.getString(2).toDouble(),
+                                    low = row.getString(3).toDouble(),
+                                    close = row.getString(4).toDouble(),
+                                    volume = row.getString(5).toDouble(),
+                                    closeTimeMs = row.getLong(6),
+                                ),
+                            )
+                        }
+                        return@withContext Pair(candles, host)
+                    } finally {
+                        conn.disconnect()
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                }
+            }
+            throw lastError ?: IllegalStateException("Unable to fetch klines for $symbol $interval")
+        }
+}
