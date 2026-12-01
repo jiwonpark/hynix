@@ -3124,6 +3124,14 @@
         </div>
         <span class="navLivePill" style="background:#7c3aed;color:#fff;">RESEARCH</span>
       </button>
+      <button id="navTabLighterSpread" class="mainNavBtn" type="button">
+        <span class="navBtnIcon">∿</span>
+        <div class="navBtnText">
+          <strong>Lighter Spread</strong>
+          <small>ETH touch · research only</small>
+        </div>
+        <span class="navLivePill" style="background:#7c3aed;color:#fff;">RESEARCH</span>
+      </button>
     </nav>
 
     <!-- ======================================================= -->
@@ -5391,6 +5399,11 @@
     <!-- ======================================================= -->
     <div id="tabContentReversalTransformer" class="mainTabLoading" data-loading-message="Loading the alignment tape and replay…" aria-busy="true" style="display:none;"></div>
 
+    <!-- ======================================================= -->
+    <!-- TAB 13: LIGHTER ETH SPREAD SKIM RESEARCH               -->
+    <!-- ======================================================= -->
+    <div id="tabContentLighterSpread" class="mainTabLoading" data-loading-message="Loading the Lighter ETH trade tape and replay…" aria-busy="true" style="display:none;"></div>
+
     <footer style="margin-top: 24px; padding: 14px 8px 0; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); flex-wrap: wrap; gap: 8px;">
       <span id="footerTitle">HYPERION &middot; Quantitative Trading System &middot; Dual-Leg Parity Engine</span>
       <span>Build: <strong id="footerVersion">v1.7.1+local</strong> &middot; <span id="footerDeploy">Development build</span></span>
@@ -5478,6 +5491,7 @@
   <script src="multi-span-tab.js?v=20261124_rsi_strategy"></script>
   <script src="price-forecast-tab.js?v=20261127_4h_quant_trader_v1"></script>
   <script src="mtf-alignment-tab.js?v=20261201_mtf_alignment"></script>
+  <script src="lighter-spread-tab.js?v=20261201_lighter_spread"></script>
   <script>
     // scripts/deploy_frontend.sh stamps these two fields in the deployed copy.
     // Keep one metadata source so the header, footer, and translations cannot drift.
@@ -11360,6 +11374,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       multispan: { id: "tabContentMultiSpan", ready: () => Boolean(window.multiSpanTab?.loaded) },
       priceforecast: { id: "tabContentPriceForecast", title: "4h Quant Trader", parts: () => [progressPart("Chart + 1d MA", window.priceForecastTab?.bars?.length, `${window.priceForecastTab?.bars?.length || 0} bars`, Boolean(window.priceForecastTab?.errors?.chart)), progressPart("Account + positions", window.priceForecastTab?.statusPayload?.success === true, window.priceForecastTab?.errors?.status || window.priceForecastTab?.statusPayload?.error || "", Boolean(window.priceForecastTab?.errors?.status)), progressPart("Replay + signals", Boolean(window.priceForecastTab?.replayPayload?.success), window.priceForecastTab?.errors?.replay || "", Boolean(window.priceForecastTab?.errors?.replay))] },
       reversaltransformer: { id: "tabContentReversalTransformer", title: "ETH Alignment Research", parts: () => [progressPart("5m alignment tape", window.reversalTransformerTab?.artifact?.bars_5m?.length, `${window.reversalTransformerTab?.artifact?.bars_5m?.length || 0} bars`, Boolean(window.reversalTransformerTab?.errors?.artifact)), progressPart("Price + sign charts", Boolean(window.reversalTransformerTab?.priceSeries && window.reversalTransformerTab?.sign5Series && window.reversalTransformerTab?.equitySeries)), progressPart("Replay + signals", Boolean(window.reversalTransformerTab?.replay), window.reversalTransformerTab?.errors?.artifact || "", Boolean(window.reversalTransformerTab?.errors?.artifact))] },
+      lighterspread: { id: "tabContentLighterSpread", title: "Lighter Spread Research", parts: () => [progressPart("Lighter ETH tape", window.lighterSpreadTab?.artifact?.prints?.length, `${window.lighterSpreadTab?.artifact?.prints?.length || 0} prints`, Boolean(window.lighterSpreadTab?.errors?.artifact)), progressPart("Price + equity charts", Boolean(window.lighterSpreadTab?.priceSeries && window.lighterSpreadTab?.equitySeries)), progressPart("Replay + signals", Boolean(window.lighterSpreadTab?.replay), window.lighterSpreadTab?.errors?.artifact || "", Boolean(window.lighterSpreadTab?.errors?.artifact))] },
     };
 
     function renderMainTabProgress(container, config) {
@@ -11456,6 +11471,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       const isMultiSpan = normalized === "multispan";
       const isPriceForecast = normalized === "priceforecast";
       const isReversalTransformer = normalized === "reversaltransformer";
+      const isLighterSpread = normalized === "lighterspread";
       if ($("navTabBacktest")) $("navTabBacktest").classList.toggle("active", isBacktest);
       if ($("navTabTrading")) $("navTabTrading").classList.toggle("active", isTrading);
       if ($("navTabLighter")) $("navTabLighter").classList.toggle("active", isLighter);
@@ -11469,6 +11485,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       if ($("navTabMultiSpan")) $("navTabMultiSpan").classList.toggle("active", isMultiSpan);
       if ($("navTabPriceForecast")) $("navTabPriceForecast").classList.toggle("active", isPriceForecast);
       if ($("navTabReversalTransformer")) $("navTabReversalTransformer").classList.toggle("active", isReversalTransformer);
+      if ($("navTabLighterSpread")) $("navTabLighterSpread").classList.toggle("active", isLighterSpread);
       if ($("tabContentBacktest")) $("tabContentBacktest").style.display = isBacktest ? "block" : "none";
       if ($("tabContentTrading")) $("tabContentTrading").style.display = isTrading ? "block" : "none";
       if ($("tabContentLighter")) $("tabContentLighter").style.display = isLighter ? "block" : "none";
@@ -11482,6 +11499,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       if ($("tabContentMultiSpan")) $("tabContentMultiSpan").style.display = isMultiSpan ? "block" : "none";
       if ($("tabContentPriceForecast")) $("tabContentPriceForecast").style.display = isPriceForecast ? "block" : "none";
       if ($("tabContentReversalTransformer")) $("tabContentReversalTransformer").style.display = isReversalTransformer ? "block" : "none";
+      if ($("tabContentLighterSpread")) $("tabContentLighterSpread").style.display = isLighterSpread ? "block" : "none";
       const activeNav = isBacktest ? $("navTabBacktest")
         : isTrading ? $("navTabTrading")
         : isLighter ? $("navTabLighter")
@@ -11494,6 +11512,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
         : isMultiSpan ? $("navTabMultiSpan")
         : isPriceForecast ? $("navTabPriceForecast")
         : isReversalTransformer ? $("navTabReversalTransformer")
+        : isLighterSpread ? $("navTabLighterSpread")
         : $("navTabUpbitScanner");
       if (activeNav && window.matchMedia("(max-width: 1024px)").matches) {
         // Center the tab only inside the horizontal navigation strip. Native
@@ -11578,6 +11597,10 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
         if (!isReversalTransformer && window.reversalTransformerTab) {
           window.reversalTransformerTab.onTabDeactivated();
         }
+        activateEngineWhenReady(() => window.lighterSpreadTab, isLighterSpread, "tabContentLighterSpread");
+        if (!isLighterSpread && window.lighterSpreadTab) {
+          window.lighterSpreadTab.onTabDeactivated();
+        }
       }, 60);
     }
     window.switchMainTab = switchMainTab;
@@ -11595,11 +11618,12 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
     if ($("navTabMultiSpan")) $("navTabMultiSpan").addEventListener("click", () => switchMainTab("multiSpan"));
     if ($("navTabPriceForecast")) $("navTabPriceForecast").addEventListener("click", () => switchMainTab("priceForecast"));
     if ($("navTabReversalTransformer")) $("navTabReversalTransformer").addEventListener("click", () => switchMainTab("reversalTransformer"));
+    if ($("navTabLighterSpread")) $("navTabLighterSpread").addEventListener("click", () => switchMainTab("lighterSpread"));
 
     // Restore saved tab on load
     try {
       const savedTab = localStorage.getItem("skhynix_active_tab");
-      if (savedTab === "trading" || savedTab === "lighter" || savedTab === "crypto" || savedTab === "lighterCrypto" || savedTab === "lighterMicro" || savedTab === "backtest" || savedTab === "pairs" || savedTab === "compound" || savedTab === "strategyLab" || savedTab === "upbitScanner" || savedTab === "multiSpan" || savedTab === "priceForecast" || savedTab === "reversalTransformer") {
+      if (savedTab === "trading" || savedTab === "lighter" || savedTab === "crypto" || savedTab === "lighterCrypto" || savedTab === "lighterMicro" || savedTab === "backtest" || savedTab === "pairs" || savedTab === "compound" || savedTab === "strategyLab" || savedTab === "upbitScanner" || savedTab === "multiSpan" || savedTab === "priceForecast" || savedTab === "reversalTransformer" || savedTab === "lighterSpread") {
         switchMainTab(savedTab);
       }
     } catch (e) {}

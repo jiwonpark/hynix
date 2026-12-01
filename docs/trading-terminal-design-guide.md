@@ -832,3 +832,28 @@ the holdout and is not a second confirmation. Funding is not modeled.
 
 The earlier 1-minute fade remains in the repository as research history. It is
 no longer the Tab 12 screen.
+
+## Lighter ETH spread skim research tab
+
+The Lighter Spread tab is a research visualization for the Lighter ETH
+perpetual, not a live trading terminal and not part of the Tabs 2–5
+venue-parity contract. It must say `RESEARCH ONLY` prominently and must not
+show an account, live-status badge, or order control.
+
+The loaded tape is public Lighter ETH trade prints. A print emits a long
+signal when it is a sell, the latest buy print is inside the age limit, and
+the implied spread is inside the quiet-book cap. A buy print emits the short
+signal on the same terms. The paper order joins that fresh price. The shipped
+queue fills only when a later print trades through the quote. The maker target
+is the other touch from the signal. A scratch takes the next print after the
+scratch time plus the taker delay. Each of those controls, both sides, both
+fees, and replay leverage are real switches and recompute the loaded tape.
+Turning both sides off emits no signals. There is no fitted model.
+
+The perfect-fill ceiling is a separate arithmetic panel. Its inputs do not
+change the replay and must not be labeled as the scored result. The hour table
+is frozen from the downloaded window. This window is not a six-month holdout.
+Entry arrows on the latest ten minutes come from `entry_signals`. An open fill
+may suppress another fill and must not suppress a signal. Funding and queue
+size ahead of the quote are not in the public print, so the through-fill is
+the queue handicap the replay can actually apply.
