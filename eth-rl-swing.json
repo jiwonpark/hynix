@@ -1,0 +1,291 @@
+{
+  "status": "RESEARCH_ONLY",
+  "symbol": "ETHUSDT",
+  "interval": "4h",
+  "venue": "Binance Futures public candles, resampled to completed 4h bars",
+  "seed": 7,
+  "epochs": 40,
+  "flip_cost_bps": 0.5,
+  "holdout_start": 1780272000,
+  "rule": "Long or short on every completed 4h candle. Checkpoint chosen by validation return before 2026-06-01. Holdout scored once.",
+  "counts": {
+    "train": 6369,
+    "validation": 1092,
+    "holdout": 1094
+  },
+  "chosen_validation_return_pct": 64.66813386006169,
+  "history": [
+    {
+      "epoch": 1,
+      "validation_return_pct": 30.049386189644277,
+      "validation_mean_net_bps": 3.2281745989483097
+    },
+    {
+      "epoch": 2,
+      "validation_return_pct": 46.810652988326765,
+      "validation_mean_net_bps": 4.337281920308555
+    },
+    {
+      "epoch": 3,
+      "validation_return_pct": 50.844474179960656,
+      "validation_mean_net_bps": 4.585480957853386
+    },
+    {
+      "epoch": 4,
+      "validation_return_pct": 41.242940057931875,
+      "validation_mean_net_bps": 3.9835460449912095
+    },
+    {
+      "epoch": 5,
+      "validation_return_pct": 44.82340167149334,
+      "validation_mean_net_bps": 4.212786119430662
+    },
+    {
+      "epoch": 6,
+      "validation_return_pct": 53.11117367094342,
+      "validation_mean_net_bps": 4.722040080579673
+    },
+    {
+      "epoch": 7,
+      "validation_return_pct": 61.40387171495092,
+      "validation_mean_net_bps": 5.204993627611571
+    },
+    {
+      "epoch": 8,
+      "validation_return_pct": 37.682677818397934,
+      "validation_mean_net_bps": 3.749817961642105
+    },
+    {
+      "epoch": 9,
+      "validation_return_pct": 57.970800201317154,
+      "validation_mean_net_bps": 5.00814570083492
+    },
+    {
+      "epoch": 10,
+      "validation_return_pct": 56.198441021298116,
+      "validation_mean_net_bps": 4.904789915662874
+    },
+    {
+      "epoch": 11,
+      "validation_return_pct": 63.241807146437104,
+      "validation_mean_net_bps": 5.308693681357692
+    },
+    {
+      "epoch": 12,
+      "validation_return_pct": 63.10396433297613,
+      "validation_mean_net_bps": 5.30094595659203
+    },
+    {
+      "epoch": 13,
+      "validation_return_pct": 49.98076381129051,
+      "validation_mean_net_bps": 4.532849063037118
+    },
+    {
+      "epoch": 14,
+      "validation_return_pct": 64.66813386006169,
+      "validation_mean_net_bps": 5.388352247779831
+    },
+    {
+      "epoch": 15,
+      "validation_return_pct": 30.58772820783753,
+      "validation_mean_net_bps": 3.266001836216402
+    },
+    {
+      "epoch": 16,
+      "validation_return_pct": 7.126627382258244,
+      "validation_mean_net_bps": 1.4528794959181919
+    },
+    {
+      "epoch": 17,
+      "validation_return_pct": 3.7063713139746213,
+      "validation_mean_net_bps": 1.155806541837057
+    },
+    {
+      "epoch": 18,
+      "validation_return_pct": 16.884734744220474,
+      "validation_mean_net_bps": 2.250157646028712
+    },
+    {
+      "epoch": 19,
+      "validation_return_pct": 1.4023197539916321,
+      "validation_mean_net_bps": 0.9502778679842103
+    },
+    {
+      "epoch": 20,
+      "validation_return_pct": -2.0490800128448727,
+      "validation_mean_net_bps": 0.6333069783501866
+    },
+    {
+      "epoch": 21,
+      "validation_return_pct": -6.9602948166643035,
+      "validation_mean_net_bps": 0.16220562826762536
+    },
+    {
+      "epoch": 22,
+      "validation_return_pct": 4.629407225461568,
+      "validation_mean_net_bps": 1.2373504628820315
+    },
+    {
+      "epoch": 23,
+      "validation_return_pct": 5.8804780445755656,
+      "validation_mean_net_bps": 1.3462112733507396
+    },
+    {
+      "epoch": 24,
+      "validation_return_pct": 4.0802142373020045,
+      "validation_mean_net_bps": 1.1891675614745547
+    },
+    {
+      "epoch": 25,
+      "validation_return_pct": 4.806609704716558,
+      "validation_mean_net_bps": 1.2528432625412556
+    },
+    {
+      "epoch": 26,
+      "validation_return_pct": 10.670397709651724,
+      "validation_mean_net_bps": 1.7512664989729574
+    },
+    {
+      "epoch": 27,
+      "validation_return_pct": 5.179190407792622,
+      "validation_mean_net_bps": 1.2851954698444397
+    },
+    {
+      "epoch": 28,
+      "validation_return_pct": 3.7668177659293978,
+      "validation_mean_net_bps": 1.1614109233917655
+    },
+    {
+      "epoch": 29,
+      "validation_return_pct": 4.880621658300988,
+      "validation_mean_net_bps": 1.2592100047144397
+    },
+    {
+      "epoch": 30,
+      "validation_return_pct": 9.414853948216129,
+      "validation_mean_net_bps": 1.6467563116049462
+    },
+    {
+      "epoch": 31,
+      "validation_return_pct": -2.2938091299966157,
+      "validation_mean_net_bps": 0.6104649569072051
+    },
+    {
+      "epoch": 32,
+      "validation_return_pct": 2.608439180121813,
+      "validation_mean_net_bps": 1.0586913875180097
+    },
+    {
+      "epoch": 33,
+      "validation_return_pct": 5.802210470442404,
+      "validation_mean_net_bps": 1.339379044432493
+    },
+    {
+      "epoch": 34,
+      "validation_return_pct": 2.9671263374586143,
+      "validation_mean_net_bps": 1.0906682429942078
+    },
+    {
+      "epoch": 35,
+      "validation_return_pct": -8.75570458283641,
+      "validation_mean_net_bps": -0.01599114444323656
+    },
+    {
+      "epoch": 36,
+      "validation_return_pct": -9.030112957825676,
+      "validation_mean_net_bps": -0.04357480479815904
+    },
+    {
+      "epoch": 37,
+      "validation_return_pct": -4.940064803955724,
+      "validation_mean_net_bps": 0.3591318624999057
+    },
+    {
+      "epoch": 38,
+      "validation_return_pct": -5.667200577224207,
+      "validation_mean_net_bps": 0.28881621597242507
+    },
+    {
+      "epoch": 39,
+      "validation_return_pct": -13.920753386821627,
+      "validation_mean_net_bps": -0.5493274180296233
+    },
+    {
+      "epoch": 40,
+      "validation_return_pct": -20.18966579659418,
+      "validation_mean_net_bps": -1.2416973810386178
+    }
+  ],
+  "development": {
+    "bars": 7461,
+    "flips": 3787,
+    "mean_net_bps": 1.8095057795093739,
+    "mean_gross_bps": 2.0632921352257663,
+    "return_pct": 103.06033053533876,
+    "gross_return_pct": 145.40140771337545,
+    "max_drawdown_pct": 76.71174271777728,
+    "days": 1243.3333333333333
+  },
+  "validation": {
+    "bars": 1092,
+    "flips": 546,
+    "mean_net_bps": 5.388352247779831,
+    "mean_gross_bps": 5.638352247779832,
+    "return_pct": 64.66813386006169,
+    "gross_return_pct": 69.22478579969524,
+    "max_drawdown_pct": 36.53331411818452,
+    "days": 181.83333333333334
+  },
+  "holdout": {
+    "bars": 1094,
+    "flips": 594,
+    "mean_net_bps": 0.6624114572776963,
+    "mean_gross_bps": 0.9338922616652648,
+    "return_pct": -0.04619156260105006,
+    "gross_return_pct": 2.9678990678124517,
+    "max_drawdown_pct": 36.47334414514208,
+    "days": 182.16666666666666
+  },
+  "benchmarks": {
+    "development_long": {
+      "bars": 7461,
+      "flips": 1,
+      "mean_net_bps": 1.4957438409025299,
+      "mean_gross_bps": 1.495810856047953,
+      "return_pct": 60.348002102797274,
+      "gross_return_pct": 60.35598964161335,
+      "max_drawdown_pct": 65.16924588553172,
+      "days": 1243.3333333333333
+    },
+    "holdout_long": {
+      "bars": 1094,
+      "flips": 1,
+      "mean_net_bps": -1.0474812651000107,
+      "mean_gross_bps": -1.0470242267087857,
+      "return_pct": -17.08226015057298,
+      "gross_return_pct": -17.07811853601856,
+      "max_drawdown_pct": 43.36637231933675,
+      "days": 182.16666666666666
+    },
+    "development_short": {
+      "bars": 7461,
+      "flips": 1,
+      "mean_net_bps": -1.4958778711933758,
+      "mean_gross_bps": -1.495810856047953,
+      "return_pct": -82.75921197891506,
+      "gross_return_pct": -82.75834661783901,
+      "max_drawdown_pct": 90.4993464556981,
+      "days": 1243.3333333333333
+    },
+    "holdout_short": {
+      "bars": 1094,
+      "flips": 1,
+      "mean_net_bps": 1.0465671883175611,
+      "mean_gross_bps": 1.0470242267087857,
+      "return_pct": 4.2372376370748865,
+      "gross_return_pct": 4.242455403316403,
+      "max_drawdown_pct": 48.19463194608894,
+      "days": 182.16666666666666
+    }
+  }
+}
