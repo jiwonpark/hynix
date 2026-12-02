@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jiwon.macdmonitor.engine.ActionDecision
 import com.jiwon.macdmonitor.engine.EngineMode
+import com.jiwon.macdmonitor.engine.FourTfAlignmentStatus
 import com.jiwon.macdmonitor.engine.MacdState
 import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.PositionSide
@@ -49,6 +50,7 @@ import com.jiwon.macdmonitor.engine.MacroRegime
 import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.TimeframeSnapshot
 import com.jiwon.macdmonitor.engine.TradeAction
+import com.jiwon.macdmonitor.engine.UnanimousAlignment
 import com.jiwon.macdmonitor.ui.MacdUiState
 import com.jiwon.macdmonitor.ui.SortOrder
 import com.jiwon.macdmonitor.ui.components.HtmlAccentCard
@@ -197,12 +199,14 @@ fun DashboardScreen(
                     }
                 }
 
-                // 4. HTML .verdict bar (REGIME + action verdict + BTC/USDT live price)
+                // 4. HTML .verdict bar (REGIME + action verdict + 4-TF alignment + live price)
                 HtmlVerdictBar(
                     symbol = uiState.config.symbol,
                     livePrice = uiState.bundle?.livePrice,
                     closedDecision = uiState.closedDecision,
                     formingDecision = uiState.formingDecision,
+                    closedAlignment = uiState.closedAlignment,
+                    formingAlignment = uiState.formingAlignment,
                     isLoading = uiState.isLoading,
                 )
 
@@ -450,6 +454,8 @@ private fun HtmlVerdictBar(
     livePrice: Double?,
     closedDecision: ActionDecision?,
     formingDecision: ActionDecision?,
+    closedAlignment: FourTfAlignmentStatus?,
+    formingAlignment: FourTfAlignmentStatus?,
     isLoading: Boolean,
 ) {
     val baseSym = symbol.removeSuffix("USDT")
@@ -477,11 +483,15 @@ private fun HtmlVerdictBar(
         MacroRegime.SHORT_ONLY -> BearBright
         MacroRegime.TRANSITION -> WarnGold
     }
-    val actionAccent = when (closedDecision.action) {
-        TradeAction.LONG_ENTER, TradeAction.LONG_INCREASE -> BullBright
-        TradeAction.SHORT_EXIT, TradeAction.LONG_EXIT,
-        TradeAction.SHORT_ENTER, TradeAction.SHORT_INCREASE -> BearBright
-        TradeAction.LONG_DECREASE, TradeAction.SHORT_DECREASE -> WarnAmber
+    val actionAccent = when {
+        closedAlignment?.alignment == UnanimousAlignment.ALL_BUY -> BullBright
+        closedAlignment?.alignment == UnanimousAlignment.ALL_SELL -> BearBright
+        closedDecision.action in setOf(TradeAction.LONG_ENTER, TradeAction.LONG_INCREASE) -> BullBright
+        closedDecision.action in setOf(
+            TradeAction.SHORT_EXIT, TradeAction.LONG_EXIT,
+            TradeAction.SHORT_ENTER, TradeAction.SHORT_INCREASE,
+        ) -> BearBright
+        closedDecision.action in setOf(TradeAction.LONG_DECREASE, TradeAction.SHORT_DECREASE) -> WarnAmber
         else -> TerminalAccent
     }
 
@@ -530,6 +540,39 @@ private fun HtmlVerdictBar(
             fontSize = 11.5.sp,
             color = TerminalMuted,
         )
+        if (closedAlignment != null) {
+            Spacer(Modifier.height(3.dp))
+            val alignText = when (closedAlignment.alignment) {
+                UnanimousAlignment.ALL_BUY -> "4-TF ALIGNMENT: ALL-4 BUY (${closedAlignment.summaryLine})"
+                UnanimousAlignment.ALL_SELL -> "4-TF ALIGNMENT: ALL-4 SELL (${closedAlignment.summaryLine})"
+                UnanimousAlignment.NONE -> {
+                    val formingNote = when (formingAlignment?.alignment) {
+                        UnanimousAlignment.ALL_BUY -> " · Forming ALL-4 BUY!"
+                        UnanimousAlignment.ALL_SELL -> " · Forming ALL-4 SELL!"
+                        else -> ""
+                    }
+                    "4-TF Alignment: ${closedAlignment.buyCount}/4 BUY · ${closedAlignment.sellCount}/4 SELL (${closedAlignment.summaryLine})$formingNote"
+                }
+            }
+            val alignColor = when {
+                closedAlignment.alignment == UnanimousAlignment.ALL_BUY -> BullBright
+                closedAlignment.alignment == UnanimousAlignment.ALL_SELL -> BearBright
+                formingAlignment?.alignment == UnanimousAlignment.ALL_BUY -> BullBright
+                formingAlignment?.alignment == UnanimousAlignment.ALL_SELL -> BearBright
+                else -> TerminalMuted
+            }
+            Text(
+                text = alignText,
+                fontFamily = HtmlSansFont,
+                fontSize = 11.sp,
+                fontWeight = if (closedAlignment.alignment != UnanimousAlignment.NONE || formingAlignment?.alignment != UnanimousAlignment.NONE) {
+                    FontWeight.Bold
+                } else {
+                    FontWeight.Medium
+                },
+                color = alignColor,
+            )
+        }
         if (formingDecision != null && formingDecision.action != closedDecision.action) {
             Spacer(Modifier.height(2.dp))
             Text(

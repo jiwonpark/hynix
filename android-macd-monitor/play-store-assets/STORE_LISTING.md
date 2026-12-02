@@ -26,6 +26,7 @@ KEY FEATURES
 • Interactive 8-State Wave & Matrix: Visualize where every timeframe sits along the full S1 → S8 cycle, or rank states from strongest bullish to strongest bearish.
 • Strictly Causal Completed-Candle Log: Inspect the last 2 hours of closed 5-minute bars with synchronized multi-timeframe states and zero look-ahead bias.
 • Structured Multi-Timeframe Playbook: Built-in reference tables for Layer 0 Macro Regime filtering (1D), 4H momentum conviction, 1H swing setups, and 15m/5m execution timing.
+• 4-TF Unanimous Buy / Sell Ringtone Alerts: Plays a distinct ascending bullish chime when 4H, 1H, 15m, and 5m all close in BUY states (S2/S3/S6), or a descending warning chime when all 4 close in SELL states (S5/S7/S8).
 • Battery-Friendly Background Alerts: Optional WorkManager checks (every 15m or 1H) notify you on completed-candle transitions or custom price guardrail breaches — with zero persistent background notification drain.
 • Private & Read-Only by Design: Connects directly to public crypto spot market-data endpoints over HTTPS. No login, no exchange API keys, no ads, no analytics trackers, and zero personal data collected.
 

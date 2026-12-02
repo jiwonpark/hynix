@@ -55,7 +55,57 @@ data class ActionDecision(
     val priceAlerts: List<String> = emptyList(),
 )
 
+enum class UnanimousAlignment(val label: String) {
+    ALL_BUY("ALL-4 BUY"),
+    ALL_SELL("ALL-4 SELL"),
+    NONE("MIXED"),
+}
+
+data class FourTfAlignmentStatus(
+    val alignment: UnanimousAlignment,
+    val buyCount: Int,
+    val sellCount: Int,
+    val h4: MacdState,
+    val h1: MacdState,
+    val m15: MacdState,
+    val m5: MacdState,
+) {
+    val summaryLine: String
+        get() = "4H:${h4.name} · 1H:${h1.name} · 15m:${m15.name} · 5m:${m5.name}"
+}
+
 object PlaybookRouter {
+
+    /** Bullish action states: Early Bullish Reversal (S2), Strong Uptrend (S3), Pullback Exhausting Dip-Buy (S6). */
+    val BUY_STATES: Set<MacdState> = setOf(MacdState.S2, MacdState.S3, MacdState.S6)
+
+    /** Bearish action states: Pullback Rollover (S5), Strong Downtrend (S7), Fading Bounce / Fade Short (S8). */
+    val SELL_STATES: Set<MacdState> = setOf(MacdState.S5, MacdState.S7, MacdState.S8)
+
+    fun evaluateFourTfAlignment(
+        h4: MacdState,
+        h1: MacdState,
+        m15: MacdState,
+        m5: MacdState,
+    ): FourTfAlignmentStatus {
+        val states = listOf(h4, h1, m15, m5)
+        val buys = states.count { it in BUY_STATES }
+        val sells = states.count { it in SELL_STATES }
+        val alignment = when {
+            buys == 4 -> UnanimousAlignment.ALL_BUY
+            sells == 4 -> UnanimousAlignment.ALL_SELL
+            else -> UnanimousAlignment.NONE
+        }
+        return FourTfAlignmentStatus(
+            alignment = alignment,
+            buyCount = buys,
+            sellCount = sells,
+            h4 = h4,
+            h1 = h1,
+            m15 = m15,
+            m5 = m5,
+        )
+    }
 
     fun getMacroRegime(d1: MacdPoint): MacroRegime = when {
         d1.hist > 0.0 && d1.deltaHist > 0.0 -> MacroRegime.LONG_ONLY

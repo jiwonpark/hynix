@@ -111,6 +111,8 @@ fun MacdApp(viewModel: MacdViewModel = viewModel()) {
                 AppTab.GUIDE -> GuideScreen()
                 AppTab.ALERTS -> AlertsScreen(
                     uiState = uiState,
+                    onToggleUnanimous = viewModel::setUnanimousAlertEnabled,
+                    onTestAlignmentTone = viewModel::sendTestAlignmentRingtone,
                     onToggleBackground = viewModel::setBackgroundMonitor,
                     onSelectInterval = viewModel::setBackgroundInterval,
                     onSavePriceLevels = viewModel::setPriceLevels,

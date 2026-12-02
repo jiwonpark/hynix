@@ -12,6 +12,8 @@ data class MonitorConfig(
     val supportLow: Double? = null,
     val backgroundEnabled: Boolean = false,
     val backgroundIntervalMinutes: Int = 15,
+    val unanimousAlertEnabled: Boolean = true,
+    val lastUnanimousAlignment: String = "NONE",
     val lastAlertedCandleMs: Long = 0L,
     val lastAlertSummary: String = "No alerts sent yet",
 )
@@ -31,6 +33,8 @@ class MonitorPrefs(context: Context) {
         supportLow = prefs.getString("support_low", null)?.toDoubleOrNull(),
         backgroundEnabled = prefs.getBoolean("bg_enabled", false),
         backgroundIntervalMinutes = prefs.getInt("bg_interval_min", 15).let { if (it >= 60) 60 else 15 },
+        unanimousAlertEnabled = prefs.getBoolean("unanimous_alert_enabled", true),
+        lastUnanimousAlignment = prefs.getString("last_unanimous_align", "NONE") ?: "NONE",
         lastAlertedCandleMs = prefs.getLong("last_alert_ms", 0L),
         lastAlertSummary = prefs.getString("last_alert_summary", "No alerts sent yet") ?: "No alerts sent yet",
     )
@@ -44,6 +48,8 @@ class MonitorPrefs(context: Context) {
             .putString("support_low", config.supportLow?.toString())
             .putBoolean("bg_enabled", config.backgroundEnabled)
             .putInt("bg_interval_min", config.backgroundIntervalMinutes)
+            .putBoolean("unanimous_alert_enabled", config.unanimousAlertEnabled)
+            .putString("last_unanimous_align", config.lastUnanimousAlignment)
             .putLong("last_alert_ms", config.lastAlertedCandleMs)
             .putString("last_alert_summary", config.lastAlertSummary)
             .apply()

@@ -43,11 +43,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.jiwon.macdmonitor.BuildConfig
+import com.jiwon.macdmonitor.engine.UnanimousAlignment
 import com.jiwon.macdmonitor.ui.MacdUiState
 import com.jiwon.macdmonitor.ui.components.HtmlAccentCard
 import com.jiwon.macdmonitor.ui.components.HtmlButton
 import com.jiwon.macdmonitor.ui.components.HtmlToggleGroup
+import com.jiwon.macdmonitor.ui.theme.BearBright
+import com.jiwon.macdmonitor.ui.theme.BearRed
+import com.jiwon.macdmonitor.ui.theme.BullBright
 import com.jiwon.macdmonitor.ui.theme.BullGreen
+import com.jiwon.macdmonitor.ui.theme.HtmlMonoFont
 import com.jiwon.macdmonitor.ui.theme.HtmlSansFont
 import com.jiwon.macdmonitor.ui.theme.TerminalAccent
 import com.jiwon.macdmonitor.ui.theme.TerminalBg
@@ -63,6 +68,8 @@ private const val PRIVACY_POLICY_URL = "https://control.jiwonova.com/macd-8-stat
 @Composable
 fun AlertsScreen(
     uiState: MacdUiState,
+    onToggleUnanimous: (Boolean) -> Unit,
+    onTestAlignmentTone: (Boolean) -> Unit,
     onToggleBackground: (Boolean) -> Unit,
     onSelectInterval: (Int) -> Unit,
     onSavePriceLevels: (Double?, Double?) -> Unit,
@@ -76,11 +83,28 @@ fun AlertsScreen(
         mutableStateOf(uiState.config.supportLow?.toString() ?: "")
     }
     var savedBanner by remember { mutableStateOf<String?>(null) }
+    var pendingPermAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) onToggleBackground(true)
+        if (granted) {
+            pendingPermAction?.invoke()
+        }
+        pendingPermAction = null
+    }
+
+    fun runWithNotifPermission(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val ok = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!ok) {
+                pendingPermAction = action
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        action()
     }
 
     fun requestOrToggle(enable: Boolean) {
@@ -88,18 +112,11 @@ fun AlertsScreen(
             onToggleBackground(false)
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val ok = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-            if (!ok) {
-                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                return
-            }
-        }
-        onToggleBackground(true)
+        runWithNotifPermission { onToggleBackground(true) }
     }
 
     val intervalLabel = if (uiState.config.backgroundIntervalMinutes >= 60) "1H" else "15m"
+    val closedAlign = uiState.closedAlignment
 
     LazyColumn(
         modifier = Modifier
@@ -135,6 +152,96 @@ fun AlertsScreen(
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(TerminalBorder))
 
+                // 4-TF Unanimous Buy / Sell Alignment Ringtone Card
+                val alignAccent = when (closedAlign?.alignment) {
+                    UnanimousAlignment.ALL_BUY -> BullBright
+                    UnanimousAlignment.ALL_SELL -> BearBright
+                    else -> BullGreen
+                }
+                HtmlAccentCard(
+                    accentColor = alignAccent,
+                    backgroundColor = TerminalSurface,
+                    cornerRadius = 10.dp,
+                    contentPaddingHorizontal = 12.dp,
+                    contentPaddingVertical = 10.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "4-TF Unanimous Buy / Sell Ringtone",
+                                fontFamily = HtmlSansFont,
+                                color = TerminalText,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Plays ascending BUY chime when 4H·1H·15m·5m all close in S2/S3/S6, or descending SELL chime when all 4 close in S5/S7/S8.",
+                                fontFamily = HtmlSansFont,
+                                color = TerminalMuted,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.5.sp,
+                            )
+                        }
+                        Switch(
+                            checked = uiState.config.unanimousAlertEnabled,
+                            onCheckedChange = { enable ->
+                                if (enable) {
+                                    runWithNotifPermission { onToggleUnanimous(true) }
+                                } else {
+                                    onToggleUnanimous(false)
+                                }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = BullGreen,
+                                uncheckedTrackColor = TerminalCard,
+                            ),
+                        )
+                    }
+                    if (closedAlign != null) {
+                        Spacer(Modifier.height(6.dp))
+                        val statusText = when (closedAlign.alignment) {
+                            UnanimousAlignment.ALL_BUY -> "ACTIVE: ALL-4 BUY · ${closedAlign.summaryLine}"
+                            UnanimousAlignment.ALL_SELL -> "ACTIVE: ALL-4 SELL · ${closedAlign.summaryLine}"
+                            UnanimousAlignment.NONE -> "${closedAlign.buyCount}/4 BUY · ${closedAlign.sellCount}/4 SELL  (${closedAlign.summaryLine})"
+                        }
+                        val statusColor = when (closedAlign.alignment) {
+                            UnanimousAlignment.ALL_BUY -> BullBright
+                            UnanimousAlignment.ALL_SELL -> BearBright
+                            UnanimousAlignment.NONE -> TerminalAccent
+                        }
+                        Text(
+                            text = statusText,
+                            fontFamily = HtmlMonoFont,
+                            color = statusColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        HtmlButton(
+                            label = "♪ Test BUY Tone",
+                            textColor = BullBright,
+                            backgroundColor = BullGreen.copy(alpha = 0.18f),
+                            modifier = Modifier.weight(1f),
+                            onClick = { runWithNotifPermission { onTestAlignmentTone(true) } },
+                        )
+                        HtmlButton(
+                            label = "♪ Test SELL Tone",
+                            textColor = BearBright,
+                            backgroundColor = BearRed.copy(alpha = 0.18f),
+                            modifier = Modifier.weight(1f),
+                            onClick = { runWithNotifPermission { onTestAlignmentTone(false) } },
+                        )
+                    }
+                }
+
                 HtmlAccentCard(
                     accentColor = TerminalAccent,
                     backgroundColor = TerminalSurface,
@@ -157,7 +264,7 @@ fun AlertsScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Checks ${uiState.config.symbol} every $intervalLabel on completed candles and notifies on ${uiState.config.positionSide.label} (${uiState.config.engineMode.label}) signals.",
+                                text = "Checks ${uiState.config.symbol} every $intervalLabel on completed candles and notifies on ${uiState.config.positionSide.label} (${uiState.config.engineMode.label}) & 4-TF alignment.",
                                 fontFamily = HtmlSansFont,
                                 color = TerminalMuted,
                                 fontSize = 11.5.sp,

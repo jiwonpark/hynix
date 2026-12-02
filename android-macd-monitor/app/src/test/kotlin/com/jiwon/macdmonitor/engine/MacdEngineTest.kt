@@ -130,4 +130,49 @@ class MacdEngineTest {
         )
         assertEquals(TradeAction.LONG_EXIT, exitDec.action)
     }
+
+    @Test
+    fun unanimousFourTfAlignmentDetectsAllBuyAllSellAndMixed() {
+        val allBuy = PlaybookRouter.evaluateFourTfAlignment(
+            h4 = MacdState.S2,
+            h1 = MacdState.S6,
+            m15 = MacdState.S3,
+            m5 = MacdState.S2,
+        )
+        assertEquals(UnanimousAlignment.ALL_BUY, allBuy.alignment)
+        assertEquals(4, allBuy.buyCount)
+        assertEquals(0, allBuy.sellCount)
+
+        val allSell = PlaybookRouter.evaluateFourTfAlignment(
+            h4 = MacdState.S8,
+            h1 = MacdState.S5,
+            m15 = MacdState.S7,
+            m5 = MacdState.S5,
+        )
+        assertEquals(UnanimousAlignment.ALL_SELL, allSell.alignment)
+        assertEquals(0, allSell.buyCount)
+        assertEquals(4, allSell.sellCount)
+
+        // Hold/cooling state S4 breaks unanimous buy
+        val mixedBuy = PlaybookRouter.evaluateFourTfAlignment(
+            h4 = MacdState.S4,
+            h1 = MacdState.S6,
+            m15 = MacdState.S2,
+            m5 = MacdState.S3,
+        )
+        assertEquals(UnanimousAlignment.NONE, mixedBuy.alignment)
+        assertEquals(3, mixedBuy.buyCount)
+        assertEquals(0, mixedBuy.sellCount)
+
+        // Early bottoming state S1 breaks unanimous sell
+        val mixedSell = PlaybookRouter.evaluateFourTfAlignment(
+            h4 = MacdState.S8,
+            h1 = MacdState.S5,
+            m15 = MacdState.S7,
+            m5 = MacdState.S1,
+        )
+        assertEquals(UnanimousAlignment.NONE, mixedSell.alignment)
+        assertEquals(0, mixedSell.buyCount)
+        assertEquals(3, mixedSell.sellCount)
+    }
 }

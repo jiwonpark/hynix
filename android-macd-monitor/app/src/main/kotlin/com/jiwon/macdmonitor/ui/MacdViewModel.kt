@@ -9,12 +9,14 @@ import com.jiwon.macdmonitor.data.MonitorConfig
 import com.jiwon.macdmonitor.data.MonitorPrefs
 import com.jiwon.macdmonitor.engine.ActionDecision
 import com.jiwon.macdmonitor.engine.EngineMode
+import com.jiwon.macdmonitor.engine.FourTfAlignmentStatus
 import com.jiwon.macdmonitor.engine.MacdEngine
 import com.jiwon.macdmonitor.engine.MacdState
 import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.PositionSide
 import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.TurnHistoryRow
+import com.jiwon.macdmonitor.engine.UnanimousAlignment
 import com.jiwon.macdmonitor.monitor.SignalCheckWorker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +33,8 @@ data class MacdUiState(
     val bundle: MarketBundle? = null,
     val closedDecision: ActionDecision? = null,
     val formingDecision: ActionDecision? = null,
+    val closedAlignment: FourTfAlignmentStatus? = null,
+    val formingAlignment: FourTfAlignmentStatus? = null,
     val historyRows: List<TurnHistoryRow> = emptyList(),
     val selectedState: MacdState = MacdState.S2,
     val sortOrder: SortOrder = SortOrder.CYCLE,
@@ -47,6 +51,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MacdUiState> = _uiState.asStateFlow()
 
     init {
+        SignalCheckWorker.ensureAlertChannels(application)
         refresh()
         viewModelScope.launch {
             while (isActive) {
@@ -66,9 +71,16 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val bundle = repo.fetchAllTimeframes(cfg.symbol, limit = 250)
                 val elapsed = System.currentTimeMillis() - startMs
+                val updatedCfg = SignalCheckWorker.evaluateAndNotifyUnanimous(
+                    context = getApplication(),
+                    prefs = prefs,
+                    cfg = cfg,
+                    bundle = bundle,
+                )
                 _uiState.update { cur ->
                     recomputeDecisions(
                         cur.copy(
+                            config = updatedCfg,
                             bundle = bundle,
                             isLoading = false,
                             errorMessage = null,
@@ -90,7 +102,11 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
     fun setSymbol(symbol: String) {
         val clean = symbol.trim().uppercase()
         if (clean.isEmpty() || clean == _uiState.value.config.symbol) return
-        val next = _uiState.value.config.copy(symbol = clean, lastAlertedCandleMs = 0L)
+        val next = _uiState.value.config.copy(
+            symbol = clean,
+            lastAlertedCandleMs = 0L,
+            lastUnanimousAlignment = UnanimousAlignment.NONE.name,
+        )
         prefs.save(next)
         _uiState.update { it.copy(config = next, bundle = null, isLoading = true, errorMessage = null) }
         refresh()
@@ -115,6 +131,56 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         )
         prefs.save(next)
         _uiState.update { recomputeDecisions(it.copy(config = next)) }
+    }
+
+    fun setUnanimousAlertEnabled(enabled: Boolean) {
+        val next = _uiState.value.config.copy(
+            unanimousAlertEnabled = enabled,
+            lastUnanimousAlignment = if (enabled) UnanimousAlignment.NONE.name else _uiState.value.config.lastUnanimousAlignment,
+        )
+        prefs.save(next)
+        _uiState.update { it.copy(config = next) }
+        if (enabled) {
+            SignalCheckWorker.ensureAlertChannels(getApplication())
+        }
+    }
+
+    fun sendTestAlignmentRingtone(isBuy: Boolean) {
+        val app = getApplication<Application>()
+        val st = _uiState.value
+        val px = st.bundle?.livePrice ?: 60000.0
+        val sampleStatus = if (isBuy) {
+            FourTfAlignmentStatus(
+                alignment = UnanimousAlignment.ALL_BUY,
+                buyCount = 4,
+                sellCount = 0,
+                h4 = MacdState.S2,
+                h1 = MacdState.S6,
+                m15 = MacdState.S2,
+                m5 = MacdState.S3,
+            )
+        } else {
+            FourTfAlignmentStatus(
+                alignment = UnanimousAlignment.ALL_SELL,
+                buyCount = 0,
+                sellCount = 4,
+                h4 = MacdState.S8,
+                h1 = MacdState.S5,
+                m15 = MacdState.S7,
+                m5 = MacdState.S7,
+            )
+        }
+        SignalCheckWorker.postUnanimousAlert(
+            context = app,
+            symbol = st.config.symbol,
+            livePrice = px,
+            status = sampleStatus,
+            isTest = true,
+        )
+        val label = if (isBuy) "ALL-4 BUY ringtone" else "ALL-4 SELL ringtone"
+        val next = st.config.copy(lastAlertSummary = "Test $label played for ${st.config.symbol}")
+        prefs.save(next)
+        _uiState.update { it.copy(config = next) }
     }
 
     fun setBackgroundMonitor(enabled: Boolean) {
@@ -193,10 +259,24 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
             invalidationHigh = cfg.invalidationHigh,
             supportLow = cfg.supportLow,
         )
+        val closedAlignment = PlaybookRouter.evaluateFourTfAlignment(
+            h4 = h4c.state,
+            h1 = h1c.state,
+            m15 = m15c.state,
+            m5 = m5c.state,
+        )
+        val formingAlignment = PlaybookRouter.evaluateFourTfAlignment(
+            h4 = h4f.state,
+            h1 = h1f.state,
+            m15 = m15f.state,
+            m5 = m5f.state,
+        )
         val history = MacdEngine.buildCausal5mHistory(bundle.seriesByTf, cfg.engineMode, maxRows = 24)
         return state.copy(
             closedDecision = closedDecision,
             formingDecision = formingDecision,
+            closedAlignment = closedAlignment,
+            formingAlignment = formingAlignment,
             historyRows = history,
         )
     }
