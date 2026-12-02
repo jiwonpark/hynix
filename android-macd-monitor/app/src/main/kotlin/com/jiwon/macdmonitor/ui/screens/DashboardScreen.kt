@@ -77,8 +77,10 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-private val KST_ZONE: ZoneId = ZoneId.of("Asia/Seoul")
-private val KST_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(KST_ZONE)
+private fun formatLocalTime(epochMs: Long): String =
+    DateTimeFormatter.ofPattern("HH:mm:ss z")
+        .withZone(ZoneId.systemDefault())
+        .format(Instant.ofEpochMilli(epochMs))
 private val PRESET_SYMBOLS = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT")
 
 private enum class DashboardSubView(val label: String) {
@@ -267,7 +269,7 @@ private fun HtmlHeaderSection(
     onRefresh: () -> Unit,
 ) {
     val bundle = uiState.bundle
-    val kstStr = bundle?.let { KST_TIME_FMT.format(Instant.ofEpochMilli(it.fetchedAtMs)) } ?: "--:--:--"
+    val timeStr = bundle?.let { formatLocalTime(it.fetchedAtMs) } ?: "--:--:--"
     val baseSym = uiState.config.symbol.removeSuffix("USDT")
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -287,7 +289,7 @@ private fun HtmlHeaderSection(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "ΔS ≡ 0.25·H · Δ²S ≡ 0.25·ΔH · $kstStr KST" +
+                    text = "ΔS ≡ 0.25·H · Δ²S ≡ 0.25·ΔH · $timeStr" +
                         (uiState.lastFetchDurationMs?.let { " (${it}ms)" } ?: ""),
                     fontFamily = HtmlSansFont,
                     fontSize = 11.sp,

@@ -1,7 +1,9 @@
 package com.jiwon.macdmonitor.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,9 +42,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.jiwon.macdmonitor.BuildConfig
 import com.jiwon.macdmonitor.ui.MacdUiState
 import com.jiwon.macdmonitor.ui.components.HtmlAccentCard
 import com.jiwon.macdmonitor.ui.components.HtmlButton
+import com.jiwon.macdmonitor.ui.components.HtmlToggleGroup
 import com.jiwon.macdmonitor.ui.theme.BullGreen
 import com.jiwon.macdmonitor.ui.theme.HtmlSansFont
 import com.jiwon.macdmonitor.ui.theme.TerminalAccent
@@ -54,10 +58,13 @@ import com.jiwon.macdmonitor.ui.theme.TerminalSurface
 import com.jiwon.macdmonitor.ui.theme.TerminalText
 import com.jiwon.macdmonitor.ui.theme.WarnAmber
 
+private const val PRIVACY_POLICY_URL = "https://control.jiwonova.com/macd-8-state/privacy.html"
+
 @Composable
 fun AlertsScreen(
     uiState: MacdUiState,
     onToggleBackground: (Boolean) -> Unit,
+    onSelectInterval: (Int) -> Unit,
     onSavePriceLevels: (Double?, Double?) -> Unit,
     onSendTestAlert: () -> Unit,
 ) {
@@ -92,6 +99,8 @@ fun AlertsScreen(
         onToggleBackground(true)
     }
 
+    val intervalLabel = if (uiState.config.backgroundIntervalMinutes >= 60) "1H" else "15m"
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -118,7 +127,7 @@ fun AlertsScreen(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "5-minute close monitor · Read-only Binance public klines · Zero API keys",
+                        text = "Battery-friendly WorkManager checks · Read-only public market data · Zero API keys",
                         fontFamily = HtmlSansFont,
                         color = TerminalMuted,
                         fontSize = 11.5.sp,
@@ -140,7 +149,7 @@ fun AlertsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "5-Minute Background Monitor",
+                                text = "Background Signal Monitor",
                                 fontFamily = HtmlSansFont,
                                 color = TerminalText,
                                 fontSize = 13.5.sp,
@@ -148,7 +157,7 @@ fun AlertsScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Polls ${uiState.config.symbol} on every 5m close (:00, :05, :10...) and fires alerts for ${uiState.config.positionSide.label} (${uiState.config.engineMode.label}).",
+                                text = "Checks ${uiState.config.symbol} every $intervalLabel on completed candles and notifies on ${uiState.config.positionSide.label} (${uiState.config.engineMode.label}) signals.",
                                 fontFamily = HtmlSansFont,
                                 color = TerminalMuted,
                                 fontSize = 11.5.sp,
@@ -163,6 +172,26 @@ fun AlertsScreen(
                                 checkedTrackColor = BullGreen,
                                 uncheckedTrackColor = TerminalCard,
                             ),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Check Frequency",
+                            fontFamily = HtmlSansFont,
+                            color = TerminalMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        HtmlToggleGroup(
+                            options = listOf(15, 60),
+                            selected = if (uiState.config.backgroundIntervalMinutes >= 60) 60 else 15,
+                            labelOf = { if (it >= 60) "Every 1H" else "Every 15m" },
+                            onSelect = onSelectInterval,
                         )
                     }
                     Spacer(Modifier.height(10.dp))
@@ -295,6 +324,42 @@ fun AlertsScreen(
                         fontFamily = HtmlSansFont,
                         color = TerminalText,
                         fontSize = 12.sp,
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(TerminalSurface)
+                        .border(1.dp, TerminalBorder, RoundedCornerShape(9.dp))
+                        .padding(11.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "About & Disclaimer · v${BuildConfig.VERSION_NAME}",
+                        fontFamily = HtmlSansFont,
+                        color = TerminalText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Educational & informational technical analysis tool only — not financial or investment advice. Uses read-only public crypto spot market data with zero brokerage, custody, account login, or personal data collection.",
+                        fontFamily = HtmlSansFont,
+                        color = TerminalMuted,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    )
+                    HtmlButton(
+                        label = "View Privacy Policy",
+                        textColor = TerminalAccent,
+                        backgroundColor = TerminalCard,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL)))
+                            }
+                        },
                     )
                 }
             }

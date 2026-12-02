@@ -15,7 +15,7 @@ import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.PositionSide
 import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.TurnHistoryRow
-import com.jiwon.macdmonitor.monitor.SignalMonitorService
+import com.jiwon.macdmonitor.monitor.SignalCheckWorker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -80,7 +80,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = e.message ?: "Network error fetching Binance data",
+                        errorMessage = e.message ?: "Network error fetching market data",
                     )
                 }
             }
@@ -123,9 +123,19 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(config = next) }
         val app = getApplication<Application>()
         if (enabled) {
-            SignalMonitorService.start(app)
+            SignalCheckWorker.schedule(app, next.backgroundIntervalMinutes)
         } else {
-            SignalMonitorService.stop(app)
+            SignalCheckWorker.cancel(app)
+        }
+    }
+
+    fun setBackgroundInterval(minutes: Int) {
+        val bounded = if (minutes >= 60) 60 else 15
+        val next = _uiState.value.config.copy(backgroundIntervalMinutes = bounded)
+        prefs.save(next)
+        _uiState.update { it.copy(config = next) }
+        if (next.backgroundEnabled) {
+            SignalCheckWorker.schedule(getApplication(), bounded)
         }
     }
 
@@ -134,7 +144,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         val st = _uiState.value
         val px = st.bundle?.livePrice?.let { PlaybookRouter.formatPrice(it) } ?: "Live"
         val headline = st.closedDecision?.headline ?: "MACD 8-State Monitor Ready"
-        SignalMonitorService.postSignalAlert(
+        SignalCheckWorker.postSignalAlert(
             context = app,
             title = "Test Alert · ${st.config.symbol} ($px)",
             body = "$headline · ${st.config.engineMode.label}",

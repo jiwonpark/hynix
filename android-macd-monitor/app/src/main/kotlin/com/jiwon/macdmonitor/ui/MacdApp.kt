@@ -112,6 +112,7 @@ fun MacdApp(viewModel: MacdViewModel = viewModel()) {
                 AppTab.ALERTS -> AlertsScreen(
                     uiState = uiState,
                     onToggleBackground = viewModel::setBackgroundMonitor,
+                    onSelectInterval = viewModel::setBackgroundInterval,
                     onSavePriceLevels = viewModel::setPriceLevels,
                     onSendTestAlert = viewModel::sendTestNotification,
                 )

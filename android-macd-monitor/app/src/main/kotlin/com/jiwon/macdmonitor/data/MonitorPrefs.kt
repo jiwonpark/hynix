@@ -11,6 +11,7 @@ data class MonitorConfig(
     val invalidationHigh: Double? = null,
     val supportLow: Double? = null,
     val backgroundEnabled: Boolean = false,
+    val backgroundIntervalMinutes: Int = 15,
     val lastAlertedCandleMs: Long = 0L,
     val lastAlertSummary: String = "No alerts sent yet",
 )
@@ -29,6 +30,7 @@ class MonitorPrefs(context: Context) {
         invalidationHigh = prefs.getString("invalidation_high", null)?.toDoubleOrNull(),
         supportLow = prefs.getString("support_low", null)?.toDoubleOrNull(),
         backgroundEnabled = prefs.getBoolean("bg_enabled", false),
+        backgroundIntervalMinutes = prefs.getInt("bg_interval_min", 15).let { if (it >= 60) 60 else 15 },
         lastAlertedCandleMs = prefs.getLong("last_alert_ms", 0L),
         lastAlertSummary = prefs.getString("last_alert_summary", "No alerts sent yet") ?: "No alerts sent yet",
     )
@@ -41,6 +43,7 @@ class MonitorPrefs(context: Context) {
             .putString("invalidation_high", config.invalidationHigh?.toString())
             .putString("support_low", config.supportLow?.toString())
             .putBoolean("bg_enabled", config.backgroundEnabled)
+            .putInt("bg_interval_min", config.backgroundIntervalMinutes)
             .putLong("last_alert_ms", config.lastAlertedCandleMs)
             .putString("last_alert_summary", config.lastAlertSummary)
             .apply()

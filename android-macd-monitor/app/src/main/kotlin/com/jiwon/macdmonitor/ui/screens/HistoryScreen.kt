@@ -46,7 +46,10 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-private val KST_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.of("Asia/Seoul"))
+private fun formatLocalHm(epochMs: Long): String =
+    DateTimeFormatter.ofPattern("HH:mm z")
+        .withZone(ZoneId.systemDefault())
+        .format(Instant.ofEpochMilli(epochMs))
 
 @Composable
 fun HistoryScreen(uiState: MacdUiState) {
@@ -77,7 +80,7 @@ fun HistoryScreen(uiState: MacdUiState) {
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "Strictly causal · Engine: ${uiState.config.engineMode.label} · Closed candles only (KST)",
+                    text = "Strictly causal · Engine: ${uiState.config.engineMode.label} · Closed candles only (local time)",
                     fontFamily = HtmlSansFont,
                     color = TerminalMuted,
                     fontSize = 11.5.sp,
@@ -114,7 +117,7 @@ fun HistoryScreen(uiState: MacdUiState) {
 
 @Composable
 private fun HistoryRowCard(row: TurnHistoryRow) {
-    val timeStr = KST_HM.format(Instant.ofEpochMilli(row.closeTimeMs))
+    val timeStr = formatLocalHm(row.closeTimeMs)
     val hasEntry = row.entryLabel != "—"
     val accent = when (row.entryLabel) {
         "LONG_ENTER" -> BullBright
@@ -141,7 +144,7 @@ private fun HistoryRowCard(row: TurnHistoryRow) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "$timeStr KST  ·  ${PlaybookRouter.formatPrice(row.closePrice)}",
+                text = "$timeStr  ·  ${PlaybookRouter.formatPrice(row.closePrice)}",
                 fontFamily = HtmlMonoFont,
                 color = TerminalText,
                 fontSize = 12.5.sp,

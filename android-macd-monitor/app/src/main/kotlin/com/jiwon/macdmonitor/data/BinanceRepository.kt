@@ -27,8 +27,8 @@ data class MarketBundle(
 
 class BinanceRepository {
     private val hosts = listOf(
-        "https://api.binance.com",
         "https://data-api.binance.vision",
+        "https://api.binance.com",
     )
 
     suspend fun fetchAllTimeframes(symbol: String, limit: Int = 250): MarketBundle = coroutineScope {

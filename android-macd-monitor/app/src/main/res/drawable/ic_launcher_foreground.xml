@@ -1,30 +1,58 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:pathData="M31,63.928c0,0 6.4,-11 12.1,-13.1c7.2,-2.6 26,-1.4 26,-1.4l38.1,38.1L107,108.928l-32,-1L31,63.928z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="85.84757"
-                android:endY="92.4963"
-                android:startX="42.9492"
-                android:startY="49.59793"
-                android:type="linear">
-                <item
-                    android:color="#44000000"
-                    android:offset="0.0" />
-                <item
-                    android:color="#00000000"
-                    android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
+    <!-- MACD Histogram bars centered inside 66dp adaptive safe zone (x: 24..84, y: 24..84) -->
+    <!-- Negative bearish bars on left (S1/S7) -->
     <path
-        android:fillColor="#FFFFFF"
-        android:fillType="nonZero"
-        android:pathData="M65.3,45.828l3.8,-6.6c0.2,-0.4 0.1,-0.9 -0.3,-1.1c-0.4,-0.2 -0.9,-0.1 -1.1,0.3l-3.9,6.7c-6.3,-2.8 -13.4,-2.8 -19.7,0l-3.9,-6.7c-0.2,-0.4 -0.7,-0.5 -1.1,-0.3C38.8,38.328 38.7,38.828 38.9,39.228l3.8,6.6C36.2,49.428 31.7,56.028 31,63.928h46C76.3,56.028 71.8,49.428 65.3,45.828zM43.4,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2c-0.3,-0.7 -0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C45.3,56.528 44.5,57.328 43.4,57.328L43.4,57.328zM64.6,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2s-0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C66.5,56.528 65.6,57.328 64.6,57.328L64.6,57.328z"
-        android:strokeWidth="1"
-        android:strokeColor="#00000000" />
+        android:fillColor="#FB7185"
+        android:fillAlpha="0.55"
+        android:pathData="M29,54 h5 v11 a2,2 0 0,1 -2,2 h-1 a2,2 0 0,1 -2,-2 z" />
+    <path
+        android:fillColor="#FB7185"
+        android:fillAlpha="0.38"
+        android:pathData="M36.5,54 h5 v6 a2,2 0 0,1 -2,2 h-1 a2,2 0 0,1 -2,-2 z" />
+    <!-- Positive bullish bars in center-left (S2/S3) -->
+    <path
+        android:fillColor="#10B981"
+        android:fillAlpha="0.65"
+        android:pathData="M44,44 a2,2 0 0,1 2,-2 h1 a2,2 0 0,1 2,2 v10 h-5 z" />
+    <path
+        android:fillColor="#34D399"
+        android:fillAlpha="0.92"
+        android:pathData="M51.5,35 a2,2 0 0,1 2,-2 h1 a2,2 0 0,1 2,2 v19 h-5 z" />
+    <path
+        android:fillColor="#FBBF24"
+        android:fillAlpha="0.80"
+        android:pathData="M59,41 a2,2 0 0,1 2,-2 h1 a2,2 0 0,1 2,2 v13 h-5 z" />
+    <!-- Cooling/bearish pullback bars on right (S5/S7) -->
+    <path
+        android:fillColor="#FB923C"
+        android:fillAlpha="0.72"
+        android:pathData="M66.5,54 h5 v8 a2,2 0 0,1 -2,2 h-1 a2,2 0 0,1 -2,-2 z" />
+    <path
+        android:fillColor="#F43F5E"
+        android:fillAlpha="0.82"
+        android:pathData="M74,54 h5 v14 a2,2 0 0,1 -2,2 h-1 a2,2 0 0,1 -2,-2 z" />
+
+    <!-- Dashed cyan Signal Line (S) smooth sine wave -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24,67 C34,74 42,35 54,35 C66,35 74,72 84,65"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:strokeColor="#38BDF8" />
+
+    <!-- Subtle bright highlight wave dot at S3 peak & S1 trough -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M54,31.2 A3.8,3.8 0 1,1 53.99,31.2 Z" />
+    <path
+        android:fillColor="#0A0E1A"
+        android:pathData="M54,33.3 A1.7,1.7 0 1,1 53.99,33.3 Z" />
+
+    <path
+        android:fillColor="#FB7185"
+        android:pathData="M79,63.2 A3.4,3.4 0 1,1 78.99,63.2 Z" />
 </vector>

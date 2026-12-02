@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy — MACD 8-State</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0a0e1a;
+      --card: #111827;
+      --surface: #0f172a;
+      --border: #1e293b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 48px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.65;
+    }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 24px;
+    }
+    h1 { margin: 0 0 6px; font-size: 1.6rem; color: #f8fafc; }
+    .meta { color: var(--muted); font-size: 0.9rem; margin-bottom: 22px; }
+    .pill {
+      display: inline-block;
+      background: rgba(52, 211, 153, 0.14);
+      border: 1px solid rgba(52, 211, 153, 0.45);
+      color: var(--green);
+      font-weight: 600;
+      font-size: 0.85rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 18px;
+    }
+    h2 {
+      font-size: 1.1rem;
+      color: var(--accent);
+      margin: 24px 0 8px;
+      padding-bottom: 4px;
+      border-bottom: 1px solid var(--border);
+    }
+    p, li { color: var(--text); font-size: 0.96rem; }
+    ul { padding-left: 20px; }
+    .box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin: 14px 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    a { color: var(--accent); }
+    footer {
+      margin-top: 28px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Privacy Policy — MACD 8-State</h1>
+    <div class="meta">Package: <code>com.jiwon.macdmonitor</code> &middot; Effective Date: December 2, 2026</div>
+    <div class="pill">Zero Personal Data Collected &middot; No Ads &middot; No Tracking</div>
+
+    <p>
+      <strong>MACD 8-State</strong> is a read-only cryptocurrency technical indicator monitor designed for educational
+      and analytical charting. We respect your privacy and built the app to operate entirely on your device without
+      user accounts, telemetry, or personal data collection.
+    </p>
+
+    <h2>1. Information We Collect</h2>
+    <p><strong>We do not collect, store, sell, or share any personal data.</strong></p>
+    <ul>
+      <li>No user registration, login, email address, phone number, or identity data is requested.</li>
+      <li>No exchange API keys, wallet keys, private keys, or brokerage credentials are accepted or stored.</li>
+      <li>No advertising SDKs, analytics trackers, crash-reporting third-party profiles, or device identifiers are embedded.</li>
+    </ul>
+
+    <h2>2. Local On-Device Storage</h2>
+    <p>
+      Your display preferences (selected symbol such as BTCUSDT, strategy mode, optional price guardrail thresholds,
+      and background alert toggle) are saved exclusively on your device using Android <code>SharedPreferences</code>
+      with cloud auto-backup disabled. You can clear all local settings at any time by clearing app storage or
+      uninstalling the app.
+    </p>
+
+    <h2>3. Public Market Data Requests</h2>
+    <p>
+      To display candlestick MACD calculations across timeframes (1D, 4H, 1H, 15m, 5m), the app sends read-only HTTPS
+      <code>GET</code> requests directly from your device to public cryptocurrency market-data APIs
+      (<code>data-api.binance.vision</code> with fallback to <code>api.binance.com</code>). These requests contain
+      only the public trading pair symbol and candle interval — no personal information or account credentials are
+      transmitted. As with any internet request, the market-data host may receive standard network metadata (such as
+      IP address) subject to its own infrastructure policies.
+    </p>
+
+    <h2>4. Permissions Used</h2>
+    <ul>
+      <li><strong>Internet (<code>INTERNET</code>):</strong> Required to fetch live public candlestick data over HTTPS.</li>
+      <li><strong>Notifications (<code>POST_NOTIFICATIONS</code>):</strong> Optional and requested only if you enable local background signal alerts via Android WorkManager.</li>
+    </ul>
+
+    <h2>5. Financial Disclaimer</h2>
+    <div class="box">
+      MACD 8-State provides mathematical indicator visualizations and educational playbook frameworks only. It does
+      not offer financial, investment, legal, or tax advice, and does not execute trades, custody funds, or connect
+      to any brokerage or exchange account.
+    </div>
+
+    <h2>6. Children's Privacy</h2>
+    <p>
+      This application is not directed to children under the age of 13 and does not knowingly collect any information
+      from anyone.
+    </p>
+
+    <h2>7. Changes &amp; Contact</h2>
+    <p>
+      If this Privacy Policy is updated, the revised version will be posted at this URL with an updated effective date.
+      For questions or support regarding MACD 8-State, contact:
+      <a href="mailto:support@jiwonova.com">support@jiwonova.com</a>.
+    </p>
+
+    <footer>
+      &copy; 2026 Jiwonova &middot; MACD 8-State Android Application
+    </footer>
+  </main>
+</body>
+</html>

@@ -546,7 +546,7 @@ private fun HtmlBacktestContent() {
         contentPaddingVertical = 9.dp,
     ) {
         Text(
-            text = "Key Findings (Binance Spot BTCUSDT · 30d / 90d / 365d)",
+            text = "Historical Backtest Summary (Spot BTCUSDT · 30d / 90d / 365d)",
             fontFamily = HtmlSansFont,
             fontSize = 12.5.sp,
             fontWeight = FontWeight.Bold,
@@ -557,6 +557,14 @@ private fun HtmlBacktestContent() {
         BulletLine("1H Pullback (90d @ 4bps):", "+27.48% vs BTC B&H −20.85% · MaxDD 13.1% · 50% Win Rate · PF 1.67.")
         BulletLine("Why 5m Underperforms:", "120+ trades/month get eroded by fees (−12.6% over 30d); use 5m/15m for maker limit timing, not overtrading.")
         BulletLine("Fee Rule:", "Standard 10 bps/side spot taker fees erase edge across all variants — target ≤ 2–4 bps maker/perp fees.")
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "For educational & technical research purposes only — not financial advice. Past backtest performance does not guarantee future results.",
+            fontFamily = HtmlSansFont,
+            fontSize = 10.5.sp,
+            lineHeight = 14.sp,
+            color = TerminalMuted,
+        )
     }
 }
 
