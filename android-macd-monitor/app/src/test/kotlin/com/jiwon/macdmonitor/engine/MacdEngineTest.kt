@@ -175,4 +175,130 @@ class MacdEngineTest {
         assertEquals(0, mixedSell.buyCount)
         assertEquals(3, mixedSell.sellCount)
     }
+
+    private fun makeTimedPoint(state: MacdState, openMs: Long, durationMs: Long): MacdPoint {
+        val (s, h, dh) = when (state) {
+            MacdState.S1 -> Triple(-10.0, -5.0, +2.0)
+            MacdState.S2 -> Triple(-10.0, +5.0, +2.0)
+            MacdState.S3 -> Triple(+10.0, +5.0, +2.0)
+            MacdState.S4 -> Triple(+10.0, +5.0, -2.0)
+            MacdState.S5 -> Triple(+10.0, -5.0, -2.0)
+            MacdState.S6 -> Triple(+10.0, -5.0, +2.0)
+            MacdState.S7 -> Triple(-10.0, -5.0, -2.0)
+            MacdState.S8 -> Triple(-10.0, +5.0, -2.0)
+        }
+        val c = Candle(openMs, openMs + durationMs - 1L, 60000.0, 60050.0, 59950.0, 60000.0, 100.0)
+        return MacdPoint(
+            candle = c,
+            macd = s + h,
+            signal = s,
+            signalPrev = s - 0.25 * h,
+            hist = h,
+            histPrev = h - dh,
+            deltaHist = dh,
+            deltaHistPrev = dh,
+            atr14 = 100.0,
+            state = state,
+        )
+    }
+
+    @Test
+    fun catchUpEvaluatorCatchesDozeDelayedBriefAlignmentAndDeduplicates() {
+        val m5Ms = 300_000L
+        val base = 1_700_000_000_000L - (1_700_000_000_000L % (4 * 3600_000L))
+        // Higher TFs all closed in SELL states (S5 / S7 / S7) across the window
+        val h4 = listOf(makeTimedPoint(MacdState.S5, base, 4 * 3600_000L), makeTimedPoint(MacdState.S5, base + 4 * 3600_000L, 4 * 3600_000L))
+        val h1 = listOf(makeTimedPoint(MacdState.S7, base + 3 * 3600_000L, 3600_000L), makeTimedPoint(MacdState.S7, base + 4 * 3600_000L, 3600_000L))
+        val m15 = listOf(makeTimedPoint(MacdState.S7, base + 4 * 3600_000L - 900_000L, 900_000L), makeTimedPoint(MacdState.S7, base + 4 * 3600_000L, 900_000L))
+
+        val t0 = base + 4 * 3600_000L
+        // Closed 5m bars: bar0=S1 (none), bar1=S7 (ALL_SELL), bar2=S1 (none), plus forming bar3
+        val m5Series = listOf(
+            makeTimedPoint(MacdState.S1, t0 + 0 * m5Ms, m5Ms),
+            makeTimedPoint(MacdState.S7, t0 + 1 * m5Ms, m5Ms),
+            makeTimedPoint(MacdState.S1, t0 + 2 * m5Ms, m5Ms),
+            makeTimedPoint(MacdState.S1, t0 + 3 * m5Ms, m5Ms), // forming
+        )
+        val series = mapOf(
+            Timeframe.H4 to h4,
+            Timeframe.H1 to h1,
+            Timeframe.M15 to m15,
+            Timeframe.M5 to m5Series,
+        )
+
+        // 1. Fresh install (lastChecked=0): ignores historical bar1 since latest closed bar2 is NONE
+        val fresh = PlaybookRouter.evaluateFourTfAlignmentWithCatchUp(
+            seriesByTf = series,
+            lastChecked5mCloseMs = 0L,
+            lastUnanimousAlignment = UnanimousAlignment.NONE,
+            lastAlertedCandleMs = 0L,
+        )!!
+        assertEquals(UnanimousAlignment.NONE, fresh.latest.alignment)
+        assertEquals(null, fresh.triggeredStatus)
+
+        // 2. Doze delayed wake-up after bar0 was checked: catches bar1 (5m old <= 15m window)!
+        val delayed = PlaybookRouter.evaluateFourTfAlignmentWithCatchUp(
+            seriesByTf = series,
+            lastChecked5mCloseMs = m5Series[0].candle.closeTimeMs,
+            lastUnanimousAlignment = UnanimousAlignment.NONE,
+            lastAlertedCandleMs = 0L,
+        )!!
+        assertEquals(UnanimousAlignment.NONE, delayed.latest.alignment)
+        assertEquals(UnanimousAlignment.ALL_SELL, delayed.triggeredStatus?.alignment)
+        assertEquals(m5Series[1].candle.closeTimeMs, delayed.triggeredCandleCloseMs)
+        assertTrue(delayed.isDelayedCatchUp)
+
+        // 3. Already alerted on bar1 -> does NOT duplicate
+        val dedup = PlaybookRouter.evaluateFourTfAlignmentWithCatchUp(
+            seriesByTf = series,
+            lastChecked5mCloseMs = m5Series[0].candle.closeTimeMs,
+            lastUnanimousAlignment = UnanimousAlignment.NONE,
+            lastAlertedCandleMs = m5Series[1].candle.closeTimeMs,
+        )!!
+        assertEquals(null, dedup.triggeredStatus)
+
+        // 4. Live active alignment: bar1 & bar2 both ALL_SELL -> reports live latest bar2 (not delayed)
+        val m5Live = listOf(
+            makeTimedPoint(MacdState.S1, t0 + 0 * m5Ms, m5Ms),
+            makeTimedPoint(MacdState.S7, t0 + 1 * m5Ms, m5Ms),
+            makeTimedPoint(MacdState.S7, t0 + 2 * m5Ms, m5Ms),
+            makeTimedPoint(MacdState.S7, t0 + 3 * m5Ms, m5Ms), // forming
+        )
+        val liveRes = PlaybookRouter.evaluateFourTfAlignmentWithCatchUp(
+            seriesByTf = series + (Timeframe.M5 to m5Live),
+            lastChecked5mCloseMs = m5Live[0].candle.closeTimeMs,
+            lastUnanimousAlignment = UnanimousAlignment.NONE,
+            lastAlertedCandleMs = 0L,
+        )!!
+        assertEquals(UnanimousAlignment.ALL_SELL, liveRes.triggeredStatus?.alignment)
+        assertEquals(m5Live[2].candle.closeTimeMs, liveRes.triggeredCandleCloseMs)
+        assertFalse(liveRes.isDelayedCatchUp)
+
+        // 5. Staying ALL_SELL across next candle does NOT re-alert
+        val contRes = PlaybookRouter.evaluateFourTfAlignmentWithCatchUp(
+            seriesByTf = series + (Timeframe.M5 to m5Live),
+            lastChecked5mCloseMs = m5Live[1].candle.closeTimeMs,
+            lastUnanimousAlignment = UnanimousAlignment.ALL_SELL,
+            lastAlertedCandleMs = m5Live[1].candle.closeTimeMs,
+        )!!
+        assertEquals(null, contRes.triggeredStatus)
+    }
+
+    @Test
+    fun nextFiveMinuteAlarmAlwaysAlignsFiveSecondsAfterBoundary() {
+        val m5 = 300_000L
+        val base = 1_700_000_000_000L - (1_700_000_000_000L % m5)
+        assertEquals(
+            base + m5 + 5_000L,
+            com.jiwon.macdmonitor.monitor.SignalCheckWorker.nextFiveMinuteTriggerMs(base + 1_000L),
+        )
+        assertEquals(
+            base + m5 + 5_000L,
+            com.jiwon.macdmonitor.monitor.SignalCheckWorker.nextFiveMinuteTriggerMs(base + 299_000L),
+        )
+        assertEquals(
+            base + 2 * m5 + 5_000L,
+            com.jiwon.macdmonitor.monitor.SignalCheckWorker.nextFiveMinuteTriggerMs(base + m5 + 5_000L),
+        )
+    }
 }

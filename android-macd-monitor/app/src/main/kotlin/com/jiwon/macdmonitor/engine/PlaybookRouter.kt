@@ -74,6 +74,14 @@ data class FourTfAlignmentStatus(
         get() = "4H:${h4.name} · 1H:${h1.name} · 15m:${m15.name} · 5m:${m5.name}"
 }
 
+data class UnanimousCatchUpResult(
+    val latest: FourTfAlignmentStatus,
+    val latest5mCloseMs: Long,
+    val triggeredStatus: FourTfAlignmentStatus?,
+    val triggeredCandleCloseMs: Long,
+    val isDelayedCatchUp: Boolean,
+)
+
 object PlaybookRouter {
 
     /** Bullish action states: Early Bullish Reversal (S2), Strong Uptrend (S3), Pullback Exhausting Dip-Buy (S6). */
@@ -104,6 +112,107 @@ object PlaybookRouter {
             h1 = h1,
             m15 = m15,
             m5 = m5,
+        )
+    }
+
+    /**
+     * Evaluates causal 4-TF alignment across closed 5m candles since [lastChecked5mCloseMs].
+     * Prevents missed notifications when Android Doze or Samsung battery management delays a
+     * background wake-up by a few minutes past a brief 5-minute alignment window (up to [maxCatchUpMs]).
+     */
+    fun evaluateFourTfAlignmentWithCatchUp(
+        seriesByTf: Map<Timeframe, List<MacdPoint>>,
+        lastChecked5mCloseMs: Long,
+        lastUnanimousAlignment: UnanimousAlignment,
+        lastAlertedCandleMs: Long,
+        maxCatchUpMs: Long = 15L * 60_000L,
+    ): UnanimousCatchUpResult? {
+        val s4h = seriesByTf[Timeframe.H4] ?: return null
+        val s1h = seriesByTf[Timeframe.H1] ?: return null
+        val s15 = seriesByTf[Timeframe.M15] ?: return null
+        val s5 = seriesByTf[Timeframe.M5] ?: return null
+        if (s5.size < 2) return null
+
+        val completed5m = s5.dropLast(1)
+        val latest5m = completed5m.last()
+
+        fun statusAt(m5: MacdPoint): FourTfAlignmentStatus? {
+            val boundaryMs = m5.candle.closeTimeMs + 1L
+            val h4 = MacdEngine.latestClosedAt(s4h, boundaryMs)?.state ?: return null
+            val h1 = MacdEngine.latestClosedAt(s1h, boundaryMs)?.state ?: return null
+            val m15 = MacdEngine.latestClosedAt(s15, boundaryMs)?.state ?: return null
+            return evaluateFourTfAlignment(h4 = h4, h1 = h1, m15 = m15, m5 = m5.state)
+        }
+
+        val latestStatus = statusAt(latest5m) ?: return null
+        val latestCloseMs = latest5m.candle.closeTimeMs
+
+        // First check after install/symbol reset: evaluate only the current latest closed bar
+        if (lastChecked5mCloseMs <= 0L) {
+            val shouldTrigger = latestStatus.alignment != UnanimousAlignment.NONE &&
+                latestStatus.alignment != lastUnanimousAlignment &&
+                latestCloseMs > lastAlertedCandleMs
+            return UnanimousCatchUpResult(
+                latest = latestStatus,
+                latest5mCloseMs = latestCloseMs,
+                triggeredStatus = if (shouldTrigger) latestStatus else null,
+                triggeredCandleCloseMs = if (shouldTrigger) latestCloseMs else 0L,
+                isDelayedCatchUp = false,
+            )
+        }
+
+        val unchecked = completed5m.filter { it.candle.closeTimeMs > lastChecked5mCloseMs }
+        if (unchecked.isEmpty()) {
+            // Same closed 5m candle (e.g. foreground poll after permission grant or toggle reset)
+            val shouldTrigger = latestStatus.alignment != UnanimousAlignment.NONE &&
+                latestStatus.alignment != lastUnanimousAlignment &&
+                latestCloseMs > lastAlertedCandleMs
+            return UnanimousCatchUpResult(
+                latest = latestStatus,
+                latest5mCloseMs = latestCloseMs,
+                triggeredStatus = if (shouldTrigger) latestStatus else null,
+                triggeredCandleCloseMs = if (shouldTrigger) latestCloseMs else 0L,
+                isDelayedCatchUp = false,
+            )
+        }
+
+        var prevAlign = lastUnanimousAlignment
+        var bestTriggerStatus: FourTfAlignmentStatus? = null
+        var bestTriggerCloseMs = 0L
+
+        for (bar in unchecked) {
+            val st = statusAt(bar) ?: continue
+            val closeMs = bar.candle.closeTimeMs
+            val ageMs = latestCloseMs - closeMs
+            if (st.alignment != UnanimousAlignment.NONE &&
+                st.alignment != prevAlign &&
+                ageMs <= maxCatchUpMs &&
+                closeMs > lastAlertedCandleMs
+            ) {
+                bestTriggerStatus = st
+                bestTriggerCloseMs = closeMs
+            }
+            prevAlign = st.alignment
+        }
+
+        if (bestTriggerStatus == null) {
+            return UnanimousCatchUpResult(
+                latest = latestStatus,
+                latest5mCloseMs = latestCloseMs,
+                triggeredStatus = null,
+                triggeredCandleCloseMs = 0L,
+                isDelayedCatchUp = false,
+            )
+        }
+
+        // If the alignment is still active on the latest closed bar, report the live latest bar
+        val stillActiveOnLatest = latestStatus.alignment == bestTriggerStatus.alignment
+        return UnanimousCatchUpResult(
+            latest = latestStatus,
+            latest5mCloseMs = latestCloseMs,
+            triggeredStatus = if (stillActiveOnLatest) latestStatus else bestTriggerStatus,
+            triggeredCandleCloseMs = if (stillActiveOnLatest) latestCloseMs else bestTriggerCloseMs,
+            isDelayedCatchUp = !stillActiveOnLatest,
         )
     }
 

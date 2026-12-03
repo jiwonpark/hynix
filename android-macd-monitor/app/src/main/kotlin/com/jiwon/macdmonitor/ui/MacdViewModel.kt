@@ -18,6 +18,7 @@ import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.TurnHistoryRow
 import com.jiwon.macdmonitor.engine.UnanimousAlignment
 import com.jiwon.macdmonitor.monitor.SignalCheckWorker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class SortOrder { CYCLE, STRENGTH }
 
@@ -39,19 +41,31 @@ data class MacdUiState(
     val selectedState: MacdState = MacdState.S2,
     val sortOrder: SortOrder = SortOrder.CYCLE,
     val isLoading: Boolean = true,
+    val isRunningManualBgCheck: Boolean = false,
     val errorMessage: String? = null,
     val lastFetchDurationMs: Long? = null,
+    val notificationsAllowed: Boolean = true,
+    val batteryUnrestricted: Boolean = false,
+    val nextAlarmMs: Long? = null,
 )
 
 class MacdViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = MonitorPrefs(application)
     private val repo = BinanceRepository()
 
-    private val _uiState = MutableStateFlow(MacdUiState(config = prefs.load()))
+    private val _uiState = MutableStateFlow(
+        MacdUiState(
+            config = prefs.load(),
+            notificationsAllowed = SignalCheckWorker.canPostNotifications(application),
+            batteryUnrestricted = SignalCheckWorker.isBatteryUnrestricted(application),
+        ),
+    )
     val uiState: StateFlow<MacdUiState> = _uiState.asStateFlow()
 
     init {
-        SignalCheckWorker.ensureAlertChannels(application)
+        val cfg = _uiState.value.config
+        SignalCheckWorker.syncSchedules(application, cfg)
+        refreshDeviceHealth()
         refresh()
         viewModelScope.launch {
             while (isActive) {
@@ -61,22 +75,59 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshDeviceHealth() {
+        val app = getApplication<Application>()
+        val freshCfg = prefs.load()
+        val allowed = SignalCheckWorker.canPostNotifications(app)
+        val unrestricted = SignalCheckWorker.isBatteryUnrestricted(app)
+        val nextAlarm = if (freshCfg.isAnyBackgroundAlertEnabled && freshCfg.shouldUseFiveMinuteAlarm) {
+            SignalCheckWorker.nextFiveMinuteTriggerMs()
+        } else {
+            null
+        }
+        _uiState.update {
+            it.copy(
+                config = freshCfg,
+                notificationsAllowed = allowed,
+                batteryUnrestricted = unrestricted,
+                nextAlarmMs = nextAlarm,
+            )
+        }
+    }
+
+    fun onNotificationPermissionUpdated() {
+        val app = getApplication<Application>()
+        val cfg = prefs.load()
+        SignalCheckWorker.syncSchedules(app, cfg)
+        refreshDeviceHealth()
+        if (SignalCheckWorker.canPostNotifications(app)) {
+            refresh(silent = true)
+        }
+    }
+
     fun refresh(silent: Boolean = false) {
         viewModelScope.launch {
             if (!silent) {
                 _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             }
             val startMs = System.currentTimeMillis()
-            val cfg = _uiState.value.config
+            val app = getApplication<Application>()
+            val cfg = prefs.load()
             try {
                 val bundle = repo.fetchAllTimeframes(cfg.symbol, limit = 250)
                 val elapsed = System.currentTimeMillis() - startMs
                 val updatedCfg = SignalCheckWorker.evaluateAndNotifyUnanimous(
-                    context = getApplication(),
+                    context = app,
                     prefs = prefs,
-                    cfg = cfg,
                     bundle = bundle,
                 )
+                val allowed = SignalCheckWorker.canPostNotifications(app)
+                val unrestricted = SignalCheckWorker.isBatteryUnrestricted(app)
+                val nextAlarm = if (updatedCfg.isAnyBackgroundAlertEnabled && updatedCfg.shouldUseFiveMinuteAlarm) {
+                    SignalCheckWorker.nextFiveMinuteTriggerMs()
+                } else {
+                    null
+                }
                 _uiState.update { cur ->
                     recomputeDecisions(
                         cur.copy(
@@ -85,6 +136,9 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
                             isLoading = false,
                             errorMessage = null,
                             lastFetchDurationMs = elapsed,
+                            notificationsAllowed = allowed,
+                            batteryUnrestricted = unrestricted,
+                            nextAlarmMs = nextAlarm,
                         ),
                     )
                 }
@@ -99,33 +153,50 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun runManualBackgroundCheck() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningManualBgCheck = true) }
+            val app = getApplication<Application>()
+            withContext(Dispatchers.IO) {
+                SignalCheckWorker.runBackgroundCheck(app, source = "manual-check")
+            }
+            refreshDeviceHealth()
+            _uiState.update { it.copy(isRunningManualBgCheck = false) }
+        }
+    }
+
     fun setSymbol(symbol: String) {
         val clean = symbol.trim().uppercase()
-        if (clean.isEmpty() || clean == _uiState.value.config.symbol) return
-        val next = _uiState.value.config.copy(
+        val current = prefs.load()
+        if (clean.isEmpty() || clean == current.symbol) return
+        val next = current.copy(
             symbol = clean,
             lastAlertedCandleMs = 0L,
             lastUnanimousAlignment = UnanimousAlignment.NONE.name,
+            lastChecked5mCloseMs = 0L,
+            lastUnanimousCandleMs = 0L,
+            lastFormingAlertMs = 0L,
         )
         prefs.save(next)
+        SignalCheckWorker.syncSchedules(getApplication(), next)
         _uiState.update { it.copy(config = next, bundle = null, isLoading = true, errorMessage = null) }
         refresh()
     }
 
     fun setPositionSide(side: PositionSide) {
-        val next = _uiState.value.config.copy(positionSide = side)
+        val next = prefs.load().copy(positionSide = side)
         prefs.save(next)
         _uiState.update { recomputeDecisions(it.copy(config = next)) }
     }
 
     fun setEngineMode(mode: EngineMode) {
-        val next = _uiState.value.config.copy(engineMode = mode)
+        val next = prefs.load().copy(engineMode = mode)
         prefs.save(next)
         _uiState.update { recomputeDecisions(it.copy(config = next)) }
     }
 
     fun setPriceLevels(invalidationHigh: Double?, supportLow: Double?) {
-        val next = _uiState.value.config.copy(
+        val next = prefs.load().copy(
             invalidationHigh = invalidationHigh,
             supportLow = supportLow,
         )
@@ -134,14 +205,31 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setUnanimousAlertEnabled(enabled: Boolean) {
-        val next = _uiState.value.config.copy(
+        val current = prefs.load()
+        val next = current.copy(
             unanimousAlertEnabled = enabled,
-            lastUnanimousAlignment = if (enabled) UnanimousAlignment.NONE.name else _uiState.value.config.lastUnanimousAlignment,
+            lastUnanimousAlignment = if (enabled) UnanimousAlignment.NONE.name else current.lastUnanimousAlignment,
+            lastChecked5mCloseMs = if (enabled) 0L else current.lastChecked5mCloseMs,
+            lastUnanimousCandleMs = if (enabled) 0L else current.lastUnanimousCandleMs,
+        )
+        prefs.save(next)
+        SignalCheckWorker.syncSchedules(getApplication(), next)
+        refreshDeviceHealth()
+        if (enabled) {
+            refresh(silent = true)
+        }
+    }
+
+    fun setUnanimousIncludeForming(enabled: Boolean) {
+        val current = prefs.load()
+        val next = current.copy(
+            unanimousIncludeForming = enabled,
+            lastFormingAlertMs = if (enabled) 0L else current.lastFormingAlertMs,
         )
         prefs.save(next)
         _uiState.update { it.copy(config = next) }
         if (enabled) {
-            SignalCheckWorker.ensureAlertChannels(getApplication())
+            refresh(silent = true)
         }
     }
 
@@ -178,31 +266,28 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
             isTest = true,
         )
         val label = if (isBuy) "ALL-4 BUY ringtone" else "ALL-4 SELL ringtone"
-        val next = st.config.copy(lastAlertSummary = "Test $label played for ${st.config.symbol}")
+        val next = prefs.load().copy(lastAlertSummary = "Test $label played for ${st.config.symbol}")
         prefs.save(next)
-        _uiState.update { it.copy(config = next) }
+        refreshDeviceHealth()
     }
 
     fun setBackgroundMonitor(enabled: Boolean) {
-        val next = _uiState.value.config.copy(backgroundEnabled = enabled)
+        val next = prefs.load().copy(backgroundEnabled = enabled)
         prefs.save(next)
-        _uiState.update { it.copy(config = next) }
-        val app = getApplication<Application>()
-        if (enabled) {
-            SignalCheckWorker.schedule(app, next.backgroundIntervalMinutes)
-        } else {
-            SignalCheckWorker.cancel(app)
-        }
+        SignalCheckWorker.syncSchedules(getApplication(), next)
+        refreshDeviceHealth()
     }
 
     fun setBackgroundInterval(minutes: Int) {
-        val bounded = if (minutes >= 60) 60 else 15
-        val next = _uiState.value.config.copy(backgroundIntervalMinutes = bounded)
-        prefs.save(next)
-        _uiState.update { it.copy(config = next) }
-        if (next.backgroundEnabled) {
-            SignalCheckWorker.schedule(getApplication(), bounded)
+        val bounded = when {
+            minutes >= 60 -> 60
+            minutes >= 15 -> 15
+            else -> 5
         }
+        val next = prefs.load().copy(backgroundIntervalMinutes = bounded)
+        prefs.save(next)
+        SignalCheckWorker.syncSchedules(getApplication(), next)
+        refreshDeviceHealth()
     }
 
     fun sendTestNotification() {
@@ -215,9 +300,9 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
             title = "Test Alert · ${st.config.symbol} ($px)",
             body = "$headline · ${st.config.engineMode.label}",
         )
-        val next = st.config.copy(lastAlertSummary = "Test alert sent for ${st.config.symbol} ($px)")
+        val next = prefs.load().copy(lastAlertSummary = "Test alert sent for ${st.config.symbol} ($px)")
         prefs.save(next)
-        _uiState.update { it.copy(config = next) }
+        refreshDeviceHealth()
     }
 
     fun selectState(state: MacdState) {

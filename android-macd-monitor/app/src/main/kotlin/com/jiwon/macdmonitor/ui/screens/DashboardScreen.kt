@@ -99,6 +99,7 @@ fun DashboardScreen(
     onSelectEngine: (EngineMode) -> Unit,
     onSelectState: (MacdState) -> Unit,
     onSelectSort: (SortOrder) -> Unit,
+    onEnableNotifications: () -> Unit,
 ) {
     var subView by remember { mutableStateOf(DashboardSubView.STATES) }
     var mathDrawerOpen by remember { mutableStateOf(false) }
@@ -140,6 +141,37 @@ fun DashboardScreen(
                     onSelectEngine = onSelectEngine,
                     onRefresh = onRefresh,
                 )
+
+                // 1b. Explicit notification permission banner (never drop alerts silently)
+                if (!uiState.notificationsAllowed && uiState.config.isAnyBackgroundAlertEnabled) {
+                    HtmlAccentCard(
+                        accentColor = WarnAmber,
+                        backgroundColor = WarnAmber.copy(alpha = 0.14f),
+                        cornerRadius = 9.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Notifications are OFF — 4-TF alignment ringtones cannot sound until allowed.",
+                                fontFamily = HtmlSansFont,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = WarnGold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            HtmlButton(
+                                label = "Allow",
+                                backgroundColor = WarnAmber,
+                                textColor = TerminalCard,
+                                onClick = onEnableNotifications,
+                            )
+                        }
+                    }
+                }
 
                 // 2. Explicit fetch error banner (never mask failures as zeros)
                 if (uiState.errorMessage != null) {

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.jiwon.macdmonitor.BuildConfig
 import com.jiwon.macdmonitor.engine.UnanimousAlignment
+import com.jiwon.macdmonitor.monitor.SignalCheckWorker
 import com.jiwon.macdmonitor.ui.MacdUiState
 import com.jiwon.macdmonitor.ui.components.HtmlAccentCard
 import com.jiwon.macdmonitor.ui.components.HtmlButton
@@ -62,6 +64,7 @@ import com.jiwon.macdmonitor.ui.theme.TerminalMuted
 import com.jiwon.macdmonitor.ui.theme.TerminalSurface
 import com.jiwon.macdmonitor.ui.theme.TerminalText
 import com.jiwon.macdmonitor.ui.theme.WarnAmber
+import com.jiwon.macdmonitor.ui.theme.WarnGold
 
 private const val PRIVACY_POLICY_URL = "https://control.jiwonova.com/macd-8-state/privacy.html"
 
@@ -69,11 +72,16 @@ private const val PRIVACY_POLICY_URL = "https://control.jiwonova.com/macd-8-stat
 fun AlertsScreen(
     uiState: MacdUiState,
     onToggleUnanimous: (Boolean) -> Unit,
+    onToggleIncludeForming: (Boolean) -> Unit,
     onTestAlignmentTone: (Boolean) -> Unit,
     onToggleBackground: (Boolean) -> Unit,
     onSelectInterval: (Int) -> Unit,
     onSavePriceLevels: (Double?, Double?) -> Unit,
     onSendTestAlert: () -> Unit,
+    onRunManualBgCheck: () -> Unit,
+    onEnableNotifications: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onPermissionUpdated: () -> Unit,
 ) {
     val context = LocalContext.current
     var invInput by remember(uiState.config.invalidationHigh) {
@@ -88,6 +96,7 @@ fun AlertsScreen(
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        onPermissionUpdated()
         if (granted) {
             pendingPermAction?.invoke()
         }
@@ -104,6 +113,10 @@ fun AlertsScreen(
                 return
             }
         }
+        if (!SignalCheckWorker.canPostNotifications(context)) {
+            onEnableNotifications()
+            return
+        }
         action()
     }
 
@@ -115,8 +128,13 @@ fun AlertsScreen(
         runWithNotifPermission { onToggleBackground(true) }
     }
 
-    val intervalLabel = if (uiState.config.backgroundIntervalMinutes >= 60) "1H" else "15m"
+    val intervalLabel = when {
+        uiState.config.backgroundIntervalMinutes >= 60 -> "1H"
+        uiState.config.backgroundIntervalMinutes >= 15 -> "15m"
+        else -> "5m close"
+    }
     val closedAlign = uiState.closedAlignment
+    val formingAlign = uiState.formingAlignment
 
     LazyColumn(
         modifier = Modifier
@@ -144,13 +162,162 @@ fun AlertsScreen(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Battery-friendly WorkManager checks · Read-only public market data · Zero API keys",
+                        text = "5m candle-close alarms + 15m WorkManager watchdog · Read-only public data · Zero API keys",
                         fontFamily = HtmlSansFont,
                         color = TerminalMuted,
                         fontSize = 11.5.sp,
                     )
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(TerminalBorder))
+
+                // Delivery Health & Diagnostics Card
+                val healthAccent = when {
+                    !uiState.notificationsAllowed -> BearBright
+                    !uiState.config.isAnyBackgroundAlertEnabled -> TerminalMuted
+                    !uiState.batteryUnrestricted -> WarnAmber
+                    else -> BullBright
+                }
+                HtmlAccentCard(
+                    accentColor = healthAccent,
+                    backgroundColor = TerminalSurface,
+                    cornerRadius = 10.dp,
+                    contentPaddingHorizontal = 12.dp,
+                    contentPaddingVertical = 10.dp,
+                ) {
+                    Text(
+                        text = "Alert Delivery Health",
+                        fontFamily = HtmlSansFont,
+                        color = TerminalText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+
+                    // Row 1: Notification permission
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Notifications",
+                                fontFamily = HtmlSansFont,
+                                color = TerminalMuted,
+                                fontSize = 11.sp,
+                            )
+                            Text(
+                                text = if (uiState.notificationsAllowed) "ALLOWED ✓" else "BLOCKED ✗ (alerts cannot ring)",
+                                fontFamily = HtmlMonoFont,
+                                color = if (uiState.notificationsAllowed) BullBright else BearBright,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        if (!uiState.notificationsAllowed) {
+                            Spacer(Modifier.width(8.dp))
+                            HtmlButton(
+                                label = "Allow",
+                                backgroundColor = BearRed,
+                                textColor = Color.White,
+                                onClick = onEnableNotifications,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    // Row 2: Background engine schedule + last check
+                    val engineText = when {
+                        !uiState.config.isAnyBackgroundAlertEnabled -> "PAUSED (turn on an alert below)"
+                        uiState.config.shouldUseFiveMinuteAlarm -> {
+                            val nextStr = uiState.nextAlarmMs?.let { SignalCheckWorker.formatEpochLocal(it) } ?: "pending"
+                            "ARMED · 5m close alarm + 15m backup (next $nextStr)"
+                        }
+                        else -> "ARMED · Every $intervalLabel (WorkManager)"
+                    }
+                    Text(
+                        text = "Background Engine",
+                        fontFamily = HtmlSansFont,
+                        color = TerminalMuted,
+                        fontSize = 11.sp,
+                    )
+                    Text(
+                        text = engineText,
+                        fontFamily = HtmlMonoFont,
+                        color = if (uiState.config.isAnyBackgroundAlertEnabled) TerminalAccent else TerminalMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+
+                    Spacer(Modifier.height(4.dp))
+                    val lastCheckStr = if (uiState.config.lastBgCheckMs > 0L) {
+                        val t = SignalCheckWorker.formatEpochLocal(uiState.config.lastBgCheckMs)
+                        val src = uiState.config.lastBgCheckSource.ifBlank { "bg" }
+                        val err = uiState.config.lastBgError?.let { " · ERR: $it" } ?: " · OK"
+                        "Last check: $t via $src$err"
+                    } else {
+                        "Last check: awaiting next 5m candle close"
+                    }
+                    Text(
+                        text = lastCheckStr,
+                        fontFamily = HtmlMonoFont,
+                        color = if (uiState.config.lastBgError != null) BearBright else TerminalMuted,
+                        fontSize = 10.5.sp,
+                    )
+
+                    Spacer(Modifier.height(6.dp))
+
+                    // Row 3: Battery optimization mode (critical on Samsung One UI)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Battery Mode (Screen-Off Delivery)",
+                                fontFamily = HtmlSansFont,
+                                color = TerminalMuted,
+                                fontSize = 11.sp,
+                            )
+                            Text(
+                                text = if (uiState.batteryUnrestricted) {
+                                    "Unrestricted ✓ (on-time 5m wakes)"
+                                } else {
+                                    "Optimized · Set Battery → Unrestricted for instant screen-off 5m alerts"
+                                },
+                                fontFamily = HtmlSansFont,
+                                color = if (uiState.batteryUnrestricted) BullBright else WarnGold,
+                                fontSize = 11.sp,
+                                lineHeight = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        if (!uiState.batteryUnrestricted) {
+                            Spacer(Modifier.width(8.dp))
+                            HtmlButton(
+                                label = "Battery",
+                                backgroundColor = WarnAmber.copy(alpha = 0.22f),
+                                textColor = WarnGold,
+                                onClick = onOpenBatterySettings,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    HtmlButton(
+                        label = if (uiState.isRunningManualBgCheck) "Running Background Check..." else "Run Background Check Now",
+                        textColor = TerminalAccent,
+                        backgroundColor = TerminalCard,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (!uiState.isRunningManualBgCheck) {
+                                runWithNotifPermission { onRunManualBgCheck() }
+                            }
+                        },
+                    )
+                }
 
                 // 4-TF Unanimous Buy / Sell Alignment Ringtone Card
                 val alignAccent = when (closedAlign?.alignment) {
@@ -180,7 +347,7 @@ fun AlertsScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Plays ascending BUY chime when 4H·1H·15m·5m all close in S2/S3/S6, or descending SELL chime when all 4 close in S5/S7/S8.",
+                                text = "Checks every 5m close (+ 15m Doze catch-up). Ascending BUY chime on 4× S2/S3/S6; descending SELL chime on 4× S5/S7/S8.",
                                 fontFamily = HtmlSansFont,
                                 color = TerminalMuted,
                                 fontSize = 11.5.sp,
@@ -203,12 +370,32 @@ fun AlertsScreen(
                             ),
                         )
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Trigger Mode",
+                            fontFamily = HtmlSansFont,
+                            color = TerminalMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        HtmlToggleGroup(
+                            options = listOf(false, true),
+                            selected = uiState.config.unanimousIncludeForming,
+                            labelOf = { if (it) "Closed + Forming" else "Closed Only" },
+                            onSelect = onToggleIncludeForming,
+                        )
+                    }
                     if (closedAlign != null) {
                         Spacer(Modifier.height(6.dp))
                         val statusText = when (closedAlign.alignment) {
-                            UnanimousAlignment.ALL_BUY -> "ACTIVE: ALL-4 BUY · ${closedAlign.summaryLine}"
-                            UnanimousAlignment.ALL_SELL -> "ACTIVE: ALL-4 SELL · ${closedAlign.summaryLine}"
-                            UnanimousAlignment.NONE -> "${closedAlign.buyCount}/4 BUY · ${closedAlign.sellCount}/4 SELL  (${closedAlign.summaryLine})"
+                            UnanimousAlignment.ALL_BUY -> "CLOSED ACTIVE: ALL-4 BUY · ${closedAlign.summaryLine}"
+                            UnanimousAlignment.ALL_SELL -> "CLOSED ACTIVE: ALL-4 SELL · ${closedAlign.summaryLine}"
+                            UnanimousAlignment.NONE -> "Closed: ${closedAlign.buyCount}/4 BUY · ${closedAlign.sellCount}/4 SELL (${closedAlign.summaryLine})"
                         }
                         val statusColor = when (closedAlign.alignment) {
                             UnanimousAlignment.ALL_BUY -> BullBright
@@ -222,6 +409,15 @@ fun AlertsScreen(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
+                        if (formingAlign != null && formingAlign.alignment != UnanimousAlignment.NONE) {
+                            Text(
+                                text = "Forming: ${formingAlign.alignment.label} (${formingAlign.summaryLine})",
+                                fontFamily = HtmlMonoFont,
+                                color = if (formingAlign.alignment == UnanimousAlignment.ALL_BUY) BullBright else BearBright,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -256,7 +452,7 @@ fun AlertsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Background Signal Monitor",
+                                text = "Playbook Action & Guardrail Alerts",
                                 fontFamily = HtmlSansFont,
                                 color = TerminalText,
                                 fontSize = 13.5.sp,
@@ -264,7 +460,7 @@ fun AlertsScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Checks ${uiState.config.symbol} every $intervalLabel on completed candles and notifies on ${uiState.config.positionSide.label} (${uiState.config.engineMode.label}) & 4-TF alignment.",
+                                text = "Notifies on ${uiState.config.symbol} ${uiState.config.positionSide.label} (${uiState.config.engineMode.label}) ENTER/EXIT & price levels every $intervalLabel.",
                                 fontFamily = HtmlSansFont,
                                 color = TerminalMuted,
                                 fontSize = 11.5.sp,
@@ -295,9 +491,15 @@ fun AlertsScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         HtmlToggleGroup(
-                            options = listOf(15, 60),
-                            selected = if (uiState.config.backgroundIntervalMinutes >= 60) 60 else 15,
-                            labelOf = { if (it >= 60) "Every 1H" else "Every 15m" },
+                            options = listOf(5, 15, 60),
+                            selected = uiState.config.backgroundIntervalMinutes,
+                            labelOf = {
+                                when {
+                                    it >= 60 -> "1H"
+                                    it >= 15 -> "15m"
+                                    else -> "5m Close"
+                                }
+                            },
                             onSelect = onSelectInterval,
                         )
                     }
@@ -307,15 +509,7 @@ fun AlertsScreen(
                         textColor = TerminalAccent,
                         backgroundColor = TerminalCard,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                            ) {
-                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                onSendTestAlert()
-                            }
-                        },
+                        onClick = { runWithNotifPermission { onSendTestAlert() } },
                     )
                 }
 

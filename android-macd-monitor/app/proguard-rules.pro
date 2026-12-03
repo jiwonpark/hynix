@@ -14,6 +14,8 @@
 -keep class com.jiwon.macdmonitor.monitor.SignalCheckWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
+-keep class com.jiwon.macdmonitor.monitor.AlignmentCheckReceiver { *; }
+-keep class com.jiwon.macdmonitor.monitor.BootReceiver { *; }
 
 # Keep enum names serialized in SharedPreferences
 -keepclassmembers enum com.jiwon.macdmonitor.engine.** {
