@@ -96,8 +96,69 @@ def synthesize_chime_wav(path: str, is_buy: bool) -> str:
     return path
 
 
+def is_wsl() -> bool:
+    return platform.system() == "Linux" and "microsoft" in platform.release().lower()
+
+
+def _windows_powershell_cmd():
+    for exe in ("powershell", "powershell.exe", "pwsh", "pwsh.exe"):
+        found = shutil.which(exe)
+        if found:
+            return found
+    return None
+
+
+def _run_windows_toast(title: str, subtitle: str, body: str) -> bool:
+    """Show a native Windows 10/11 notification (WinRT Toast with NotifyIcon balloon fallback)."""
+    ps = _windows_powershell_cmd()
+    if not ps:
+        return False
+    ps_script = r"""
+$ErrorActionPreference = 'Stop'
+$t = $env:MACD_NOTIF_TITLE
+$s = $env:MACD_NOTIF_SUBTITLE
+$b = $env:MACD_NOTIF_BODY
+try {
+    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+    $e = [System.Security.SecurityElement]
+    $xmlStr = "<toast><visual><binding template='ToastGeneric'><text>$($e::Escape($t))</text><text>$($e::Escape($s))</text><text>$($e::Escape($b))</text></binding></visual><audio silent='true'/></toast>"
+    $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
+    $doc.LoadXml($xmlStr)
+    $toast = [Windows.UI.Notifications.ToastNotification]::new($doc)
+    $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+} catch {
+    Add-Type -AssemblyName System.Windows.Forms
+    $ni = New-Object System.Windows.Forms.NotifyIcon
+    $ni.Icon = [System.Drawing.SystemIcons]::Information
+    $ni.BalloonTipTitle = $t
+    $ni.BalloonTipText = "$s`n$b"
+    $ni.Visible = $true
+    $ni.ShowBalloonTip(6000)
+    Start-Sleep -Milliseconds 1500
+    $ni.Dispose()
+}
+"""
+    env = os.environ.copy()
+    env["MACD_NOTIF_TITLE"] = title
+    env["MACD_NOTIF_SUBTITLE"] = subtitle
+    env["MACD_NOTIF_BODY"] = body
+    try:
+        r = subprocess.run(
+            [ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script],
+            env=env,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
 def play_chime(is_buy: bool) -> bool:
-    """Play the BUY or SELL chime on macOS, Linux, or Windows."""
+    """Play the BUY or SELL chime on macOS, Windows, WSL, or Linux."""
     fname = "macd8state_buy_chime.wav" if is_buy else "macd8state_sell_chime.wav"
     wav_path = synthesize_chime_wav(os.path.join(tempfile.gettempdir(), fname), is_buy)
     sys_name = platform.system()
@@ -106,15 +167,41 @@ def play_chime(is_buy: bool) -> bool:
         if sys_name == "Darwin" and shutil.which("afplay"):
             subprocess.run(["afplay", wav_path], check=False, timeout=5)
             return True
+        if sys_name == "Windows":
+            try:
+                import winsound  # type: ignore
+                winsound.PlaySound(wav_path, winsound.SND_FILENAME)
+                return True
+            except Exception:
+                ps = _windows_powershell_cmd()
+                if ps:
+                    env = os.environ.copy()
+                    env["MACD_WAV_PATH"] = wav_path
+                    subprocess.run(
+                        [ps, "-NoProfile", "-NonInteractive", "-Command", "(New-Object Media.SoundPlayer $env:MACD_WAV_PATH).PlaySync()"],
+                        env=env,
+                        check=False,
+                        timeout=6,
+                    )
+                    return True
+        if is_wsl():
+            ps = _windows_powershell_cmd()
+            if ps and shutil.which("wslpath"):
+                win_path = subprocess.check_output(["wslpath", "-w", wav_path], text=True).strip()
+                env = os.environ.copy()
+                env["MACD_WAV_PATH"] = win_path
+                subprocess.run(
+                    [ps, "-NoProfile", "-NonInteractive", "-Command", "(New-Object Media.SoundPlayer $env:MACD_WAV_PATH).PlaySync()"],
+                    env=env,
+                    check=False,
+                    timeout=6,
+                )
+                return True
         if sys_name == "Linux":
             for player in ("paplay", "aplay", "pw-play"):
                 if shutil.which(player):
                     subprocess.run([player, wav_path], check=False, timeout=5)
                     return True
-        if sys_name == "Windows":
-            import winsound  # type: ignore
-            winsound.PlaySound(wav_path, winsound.SND_FILENAME)
-            return True
     except Exception:
         pass
 
@@ -125,7 +212,7 @@ def play_chime(is_buy: bool) -> bool:
 
 
 def send_desktop_notification(title: str, subtitle: str, body: str) -> bool:
-    """Send a native OS desktop notification banner (macOS / Linux)."""
+    """Send a native OS desktop notification banner (macOS / Windows / WSL / Linux)."""
     sys_name = platform.system()
     try:
         if sys_name == "Darwin" and shutil.which("osascript"):
@@ -137,6 +224,8 @@ def send_desktop_notification(title: str, subtitle: str, body: str) -> bool:
             )
             subprocess.run(["osascript", "-e", script], check=False, timeout=5)
             return True
+        if sys_name == "Windows" or is_wsl():
+            return _run_windows_toast(title, subtitle, body)
         if sys_name == "Linux" and shutil.which("notify-send"):
             subprocess.run(["notify-send", "-u", "critical", title, f"{subtitle}\n{body}"], check=False, timeout=5)
             return True
@@ -303,6 +392,11 @@ def parse_csv_tfs(raw: str) -> list:
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(description="MACD 8-State Multi-TF Alignment Monitor with Chimes")
     parser.add_argument("--symbol", default="BTCUSDT", help="Binance Spot symbol (default: BTCUSDT)")
     parser.add_argument("--tfs", default="4h,1h,15m,5m", help="Comma-separated timeframes (1d,4h,1h,15m,5m)")
