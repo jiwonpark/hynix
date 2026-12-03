@@ -1,0 +1,1210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MACD(12, 26, 9) — 8-State Live Dashboard & Alignment Chimes</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 18px;
+      background: var(--background, #0b1120);
+      color: var(--foreground, #f8fafc);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.4;
+      display: flex;
+      justify-content: center;
+    }
+    .wrap { width: 100%; max-width: 1020px; }
+    .card {
+      background: var(--card, #0f172a);
+      color: var(--foreground, #f8fafc);
+      border: 1px solid var(--border, #334155);
+      border-radius: 14px;
+      padding: 16px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    }
+    .header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--border, #334155);
+    }
+    .title { font-size: 16px; font-weight: 700; margin: 0; }
+    .sub { font-size: 12px; color: var(--muted-foreground, #94a3b8); margin: 3px 0 0 0; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .toggle {
+      display: inline-flex; gap: 3px; padding: 3px; border-radius: 8px;
+      border: 1px solid var(--border, #334155); background: var(--content, #1e293b);
+    }
+    .toggle button, .btn {
+      border: 0; background: transparent; color: var(--muted-foreground, #94a3b8);
+      padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .toggle button.active {
+      background: var(--primary, #38bdf8); color: var(--primary-foreground, #0f172a);
+    }
+    .btn {
+      border: 1px solid var(--border, #334155); background: var(--content, #1e293b);
+      color: var(--foreground, #f8fafc);
+    }
+    .btn:hover { filter: brightness(1.15); }
+    .tf-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+      gap: 8px; margin-bottom: 12px;
+    }
+    .tf-card {
+      border: 1px solid var(--border, #334155); border-radius: 9px; padding: 9px 11px;
+    }
+    .tf-top { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 13px; }
+    .tf-meta { font-size: 12px; color: var(--muted-foreground, #94a3b8); margin-top: 3px; }
+    .verdict {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+      border: 1px solid var(--border, #334155); border-radius: 9px; padding: 9px 12px;
+      background: var(--content, #1e293b); margin-bottom: 10px; font-size: 12px;
+    }
+    .align-panel {
+      border: 1px solid var(--border, #334155); border-radius: 10px; padding: 10px 12px;
+      background: var(--content, #1e293b); margin-bottom: 12px;
+    }
+    .align-top {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .align-status { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 700; }
+    .align-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 7px; }
+    .chip-lbl {
+      font-size: 11px; font-weight: 700; color: var(--muted-foreground, #94a3b8);
+      min-width: 78px;
+    }
+    .cand-chip {
+      border: 1px solid var(--border, #334155); background: var(--card, #0f172a);
+      color: var(--muted-foreground, #94a3b8); border-radius: 6px; padding: 3px 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 700;
+      cursor: pointer; transition: filter 0.1s ease;
+    }
+    .cand-chip:hover { filter: brightness(1.15); }
+    .canvas-wrap {
+      width: 100%; border-radius: 10px; border: 1px solid var(--border, #334155);
+      background: var(--content, #111827); margin-bottom: 12px; overflow: hidden;
+    }
+    canvas { display: block; width: 100%; height: 148px; cursor: pointer; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th {
+      font-size: 12px; font-weight: 600; color: var(--muted-foreground, #94a3b8);
+      padding: 6px 8px; border-bottom: 1px solid var(--border, #334155);
+    }
+    td { padding: 7px 8px; font-size: 13px; vertical-align: middle; }
+    tr.srow { cursor: pointer; transition: filter 0.12s ease; border-bottom: 1px solid var(--border, #1e293b); }
+    tr.srow:hover { filter: brightness(1.1); }
+    tr.srow.selected { outline: 2px solid var(--sel-accent, #38bdf8); outline-offset: -2px; }
+    .pill {
+      display: inline-flex; align-items: center; justify-content: center;
+      padding: 2px 8px; border-radius: 5px; font-size: 12px; font-weight: 700; color: #fff;
+    }
+    .chip {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 24px; height: 22px; border-radius: 5px; font-size: 13px; font-weight: 700; color: #fff;
+    }
+    .chip-p { background: #059669; }
+    .chip-n { background: #e11d48; }
+    .footer {
+      margin-top: 12px; padding: 9px 12px; border-radius: 9px;
+      border: 1px solid var(--border, #334155); background: var(--content, #1e293b);
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 13px;
+    }
+    .hidden { display: none !important; }
+    .playbook-box {
+      border: 1px solid var(--border, #334155); border-radius: 10px;
+      background: var(--content, #1e293b); padding: 12px 14px; margin-bottom: 10px;
+    }
+    .playbook-box h3 { margin: 0 0 8px 0; font-size: 14px; }
+    .playbook-box p { margin: 5px 0; font-size: 13px; }
+    details.guide {
+      margin-top: 12px;
+      border: 1px solid var(--border, #334155);
+      border-radius: 10px;
+      background: var(--content, #1e293b);
+      overflow: hidden;
+    }
+    details.guide > summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      user-select: none;
+    }
+    details.guide > summary::-webkit-details-marker { display: none; }
+    details.guide > summary:hover { filter: brightness(1.08); }
+    details.guide .chev {
+      display: inline-block;
+      transition: transform 0.18s ease;
+      color: var(--primary, #38bdf8);
+      font-size: 13px;
+      margin-right: 6px;
+    }
+    details.guide[open] .chev { transform: rotate(90deg); }
+    .guide-body {
+      padding: 0 14px 14px 14px;
+      border-top: 1px solid var(--border, #334155);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .guide-body h3 {
+      font-size: 13px;
+      font-weight: 700;
+      margin: 12px 0 6px 0;
+      color: var(--primary, #38bdf8);
+    }
+    .guide-body p { margin: 6px 0; color: var(--foreground, #f8fafc); }
+    .guide-body ul { margin: 6px 0 8px 18px; padding: 0; }
+    .guide-body li { margin: 4px 0; }
+    .eq-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 8px;
+      margin: 8px 0 10px 0;
+    }
+    .eq-box {
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border, #334155);
+      background: var(--card, #0f172a);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+      font-weight: 600;
+      text-align: center;
+    }
+    .deriv-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 8px 0;
+      background: var(--card, #0f172a);
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border, #334155);
+    }
+    .deriv-table th, .deriv-table td {
+      padding: 6px 8px;
+      font-size: 12px;
+      border-bottom: 1px solid var(--border, #1e293b);
+      text-align: left;
+    }
+    .deriv-table tr:last-child td { border-bottom: 0; }
+    .code-inline {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--card, #0f172a);
+      border: 1px solid var(--border, #334155);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="header">
+        <div>
+          <h1 id="mainTitle" class="title">BTC/USDT MACD(12, 26, 9) — 8-State Live Dashboard</h1>
+          <p id="subLine" class="sub">ΔS ≡ 0.25·H · Δ²S ≡ 0.25·ΔH · Auto-refreshing from Binance</p>
+        </div>
+        <div class="controls">
+          <div id="symbolGroup" class="toggle">
+            <button data-sym="BTCUSDT" class="active" type="button">BTC</button>
+            <button data-sym="ETHUSDT" type="button">ETH</button>
+            <button data-sym="SOLUSDT" type="button">SOL</button>
+            <button data-sym="XRPUSDT" type="button">XRP</button>
+          </div>
+          <div class="toggle">
+            <button id="tabStates" class="active" type="button">8 States</button>
+            <button id="tabPlaybook" type="button">Long / Short Rules</button>
+          </div>
+          <div id="sortGroup" class="toggle">
+            <button id="btnCycle" class="active" type="button">Cycle 1→8</button>
+            <button id="btnStrength" type="button">Bull → Bear</button>
+          </div>
+          <button id="btnRefresh" class="btn" type="button">↻ Refresh</button>
+        </div>
+      </div>
+
+      <div id="tfGrid" class="tf-grid"></div>
+      <div id="verdictBar" class="verdict"></div>
+
+      <div class="align-panel">
+        <div class="align-top">
+          <div id="alignStatusLine" class="align-status">Alignment: evaluating...</div>
+          <div class="align-actions">
+            <button id="btnChimeToggle" class="btn" type="button">🔔 Chime: ON</button>
+            <button id="btnTestBuy" class="btn" style="color:#34d399;border-color:#059669;" type="button">♪ Test BUY</button>
+            <button id="btnTestSell" class="btn" style="color:#f87171;border-color:#dc2626;" type="button">♪ Test SELL</button>
+            <button id="btnResetCand" class="btn" type="button">Reset</button>
+          </div>
+        </div>
+        <div class="chip-row">
+          <span class="chip-lbl">Timeframes</span>
+          <div id="tfCandidateChips" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
+        </div>
+        <div class="chip-row">
+          <span class="chip-lbl" style="color:#34d399;">BUY States</span>
+          <div id="buyCandidateChips" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
+        </div>
+        <div class="chip-row">
+          <span class="chip-lbl" style="color:#f87171;">SELL States</span>
+          <div id="sellCandidateChips" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
+        </div>
+      </div>
+
+      <div id="viewStates">
+        <div class="canvas-wrap">
+          <canvas id="waveCanvas" width="960" height="148"></canvas>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:58px;">State</th>
+                <th style="width:38px;text-align:center;">S</th>
+                <th style="width:58px;text-align:center;">H (ΔS)</th>
+                <th style="width:42px;text-align:center;">ΔH</th>
+                <th>Trend / Cycle Meaning</th>
+                <th style="width:130px;text-align:right;">Live / Bias</th>
+              </tr>
+            </thead>
+            <tbody id="stateBody"></tbody>
+          </table>
+        </div>
+        <div class="footer">
+          <span id="detailText"></span>
+          <span id="detailTag" class="pill"></span>
+        </div>
+      </div>
+
+      <div id="viewPlaybook" class="hidden">
+        <p style="margin:0 0 10px 0;font-size:12px;color:var(--muted-foreground,#94a3b8);">
+          Complete <strong>Enter / Increase / Decrease / Exit</strong> algorithm across <strong>1D</strong> (regime) · <strong>1H</strong> (trend) · <strong>15m</strong> (wave) · <strong>5m</strong> (execution). All signals evaluated on <strong>completed candles</strong> except hard price stops. Recall <span class="code-inline">ΔS ≡ 0.25·H</span> and <span class="code-inline">Δ²S ≡ 0.25·ΔH</span>.
+        </p>
+
+        <div class="playbook-box" style="border-left:4px solid #38bdf8;">
+          <h3 style="color:#38bdf8;">Layer 0 — 1D Macro Regime Gate (First Filter)</h3>
+          <div style="overflow-x:auto;">
+            <table class="deriv-table">
+              <thead>
+                <tr>
+                  <th style="width:140px;">1D State</th>
+                  <th style="width:190px;">Condition</th>
+                  <th style="width:120px;">Regime</th>
+                  <th>Permission</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr style="border-left:3px solid #14b8a6;">
+                  <td><strong>S2 (−++), S3 (+++)</strong></td>
+                  <td><span class="code-inline">1D H &gt; 0</span> and <span class="code-inline">1D ΔH &gt; 0</span></td>
+                  <td><strong style="color:#2dd4bf;">LONG-ONLY</strong></td>
+                  <td>Long Enter/Increase <strong>ON</strong> · Short Enter/Increase <strong>OFF</strong> <em>(or tiny tactical scalp only)</em></td>
+                </tr>
+                <tr style="border-left:3px solid #ef4444;">
+                  <td><strong>S5 (+−−), S7 (−−−)</strong></td>
+                  <td><span class="code-inline">1D H &lt; 0</span> and <span class="code-inline">1D ΔH &lt; 0</span></td>
+                  <td><strong style="color:#f87171;">SHORT-ONLY</strong></td>
+                  <td>Short Enter/Increase <strong>ON</strong> · Long Enter/Increase <strong>OFF</strong> <em>(or tiny tactical scalp only)</em></td>
+                </tr>
+                <tr style="border-left:3px solid #f59e0b;">
+                  <td><strong>S1, S4, S6, S8</strong></td>
+                  <td><span class="code-inline">1D H</span> and <span class="code-inline">1D ΔH</span> opposite signs</td>
+                  <td><strong style="color:#fbbf24;">TRANSITION</strong></td>
+                  <td>Both allowed at <strong>reduced size</strong>, only in the direction of <span class="code-inline">1H H</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="playbook-box" style="border-left:4px solid #10b981;">
+          <h3 style="color:#34d399;">LONG Playbook</h3>
+          <div style="overflow-x:auto;">
+            <table class="deriv-table">
+              <thead>
+                <tr>
+                  <th style="width:118px;">Action</th>
+                  <th style="width:128px;">1D</th>
+                  <th style="width:118px;">1H</th>
+                  <th style="width:170px;">15m (Wave)</th>
+                  <th style="width:155px;">5m (Trigger)</th>
+                  <th>Guardrail / Meaning</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>1. ENTER</strong><br><span style="color:var(--muted-foreground,#94a3b8);">(initial tranche)</span></td>
+                  <td><strong>LONG-ONLY</strong> <em>(or Transition w/ 1H H &gt; 0)</em></td>
+                  <td><span class="code-inline">H &gt; 0</span> <em>(or ΔH &gt; 0 turning up)</em></td>
+                  <td><strong><span class="code-inline">ΔH &gt; 0</span></strong> <em>(S6/S1 bottoming, or S2/S3)</em></td>
+                  <td><strong><span class="code-inline">H</span> crosses <span class="code-inline">0</span> upward</strong> (<span class="code-inline">H[t−1] ≤ 0 &lt; H[t]</span>)</td>
+                  <td>Waits for 15m to stop bleeding + 5m confirmation (filters out weak 1-bar <span class="code-inline">5m ΔH</span> head-fakes).</td>
+                </tr>
+                <tr>
+                  <td><strong>2. INCREASE</strong><br><span style="color:var(--muted-foreground,#94a3b8);">(add / pyramid)</span></td>
+                  <td><strong>LONG-ONLY</strong> <em>(strict)</em></td>
+                  <td><strong><span class="code-inline">H &gt; 0</span></strong> <em>(ideally ΔH &gt; 0)</em></td>
+                  <td><strong>A)</strong> <span class="code-inline">H</span> crosses &gt; 0 w/ ΔH &gt; 0 <em>(S2/S3)</em>, <strong>OR</strong><br><strong>B)</strong> stays <span class="code-inline">H &gt; 0</span> (or ΔH &gt; 0) on dip</td>
+                  <td><strong>A)</strong> <span class="code-inline">H &gt; 0</span> &amp; <span class="code-inline">ΔH &gt; 0</span>, <strong>OR</strong><br><strong>B)</strong> dips <span class="code-inline">H &lt; 0</span> then <strong>re-crosses <span class="code-inline">H &gt; 0</span></strong></td>
+                  <td><strong>Add only into confirmation/strength.</strong> Blocked if <span class="code-inline">15m ΔH &lt; 0</span> or <span class="code-inline">5m</span> is falling (<span class="code-inline">H &lt; 0, ΔH &lt; 0</span>) — never average down into a falling wave.</td>
+                </tr>
+                <tr>
+                  <td><strong>3. DECREASE</strong><br><span style="color:var(--muted-foreground,#94a3b8);">(partial trim)</span></td>
+                  <td>Any</td>
+                  <td>Optional early trim if <span class="code-inline">1H ΔH &lt; 0</span> <em>(S4/S8)</em></td>
+                  <td><strong><span class="code-inline">H &gt; 0</span> &amp; <span class="code-inline">ΔH &lt; 0</span></strong> <em>(S4/S8 cooling)</em></td>
+                  <td><strong><span class="code-inline">H</span> crosses <span class="code-inline">0</span> downward</strong> <em>(enters S5/S7)</em></td>
+                  <td>Locks profit when 15m wave loses steam and 5m rolls over.</td>
+                </tr>
+                <tr>
+                  <td><strong>4. EXIT</strong><br><span style="color:var(--muted-foreground,#94a3b8);">(close 100%)</span></td>
+                  <td>Any</td>
+                  <td><strong>Immediate exit</strong> if <span class="code-inline">1H H</span> crosses &lt; 0 <em>(S5/S7)</em></td>
+                  <td><strong><span class="code-inline">H &lt; 0</span> &amp; <span class="code-inline">ΔH &lt; 0</span></strong> <em>(S5/S7 confirmed breakdown)</em></td>
+                  <td><strong><span class="code-inline">H &lt; 0</span></strong> <em>(confirmed)</em></td>
+                  <td>Wave reversed. <strong>Faster exit if counter-trend to 1D:</strong> exit as soon as <span class="code-inline">15m ΔH &lt; 0</span> <strong>and</strong> <span class="code-inline">5m H &lt; 0</span>. Plus hard stop below swing low.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="playbook-box" style="border-left:4px solid #ef4444;">
+          <h3 style="color:#f87171;">SHORT Playbook <em>(exact mirror)</em></h3>
+          <div style="overflow-x:auto;">
+            <table class="deriv-table">
+              <thead>
+                <tr>
+                  <th style="width:118px;">Action</th>
+                  <th style="width:128px;">1D</th>
+                  <th style="width:118px;">1H</th>
+                  <th style="width:170px;">15m (Wave)</th>
+                  <th style="width:155px;">5m (Trigger)</th>
+                  <th>Guardrail / Meaning</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>1. ENTER</strong><br><span style="color:var(--muted-foreground,#94a3b8);">(initial tranche)</span></td>
+                  <td><strong>SHORT-ONLY</strong> <em>(or Transition w/ 1H H &lt; 0)</em></td>
+                  <td><span class="code-inline">H &lt; 0</span> <em>(or ΔH &lt; 0 turning down)</em></td>
+                  <td><strong><span class="code-inline">ΔH &lt; 0</span></strong> <em>(S4/S8 topping, or S5/S7)</em></td>
+                  <td><strong><span class="code-inline">H</span> crosses <span class="code-inline">0</span> downward</strong> (<span class="code-inline">H[t−1] ≥ 0 &gt; H[t]</span>)</td>
+                  <td><strong>Blocked in 1D LONG-ONLY.</strong> <em>(If counter-trend scalps are allowed against 1D, restrict to small size + require 1H ΔH &lt; 0 + 15m H &lt; 0.)</em></td>
+                </tr>
+                <tr>
+                  <td><strong>2. INCREASE</strong><br><span style="color:var(--muted-foreground,#94a3b8);">(add / pyramid)</span></td>
+                  <td><strong>SHORT-ONLY</strong> <em>(strict)</em></td>
+                  <td><strong><span class="code-inline">H &lt; 0</span></strong> <em>(ideally ΔH &lt; 0)</em></td>
+                  <td><strong>A)</strong> <span class="code-inline">H</span> crosses &lt; 0 w/ ΔH &lt; 0 <em>(S5/S7)</em>, <strong>OR</strong><br><strong>B)</strong> stays <span class="code-inline">H &lt; 0</span> (or ΔH &lt; 0) on bounce</td>
+                  <td><strong>A)</strong> <span class="code-inline">H &lt; 0</span> &amp; <span class="code-inline">ΔH &lt; 0</span>, <strong>OR</strong><br><strong>B)</strong> bounces <span class="code-inline">H &gt; 0</span> then <strong>re-crosses <span class="code-inline">H &lt; 0</span></strong></td>
+                  <td><strong>Strictly blocked in 1D LONG-ONLY.</strong> Also blocked whenever <span class="code-inline">15m ΔH &gt; 0</span> or <span class="code-inline">5m ΔH &gt; 0</span>.</td>
+                </tr>
+                <tr>
+                  <td><strong>3. DECREASE</strong><br><span style="color:var(--muted-foreground,#94a3b8);">(partial trim)</span></td>
+                  <td>Any</td>
+                  <td>Optional early trim if <span class="code-inline">1H ΔH &gt; 0</span> <em>(S6/S1)</em></td>
+                  <td><strong><span class="code-inline">H &lt; 0</span> &amp; <span class="code-inline">ΔH &gt; 0</span></strong> <em>(S6/S1 exhausting)</em></td>
+                  <td><strong><span class="code-inline">H</span> crosses <span class="code-inline">0</span> upward</strong> <em>(or ΔH &gt; 0 if counter-trend to 1D)</em></td>
+                  <td>Locks profit as soon as downside stalls. For a <strong>counter-trend short</strong>, trim on <span class="code-inline">15m ΔH &gt; 0</span> + <span class="code-inline">5m ΔH &gt; 0</span>.</td>
+                </tr>
+                <tr>
+                  <td><strong>4. EXIT</strong><br><span style="color:var(--muted-foreground,#94a3b8);">(close 100%)</span></td>
+                  <td>Any</td>
+                  <td><strong>Immediate exit</strong> if <span class="code-inline">1H H</span> crosses &gt; 0 <em>(S2/S3)</em> — or if <span class="code-inline">1H ΔH</span> turns + again (counter-trend)</td>
+                  <td><strong>With-trend:</strong> <span class="code-inline">H &gt; 0</span> &amp; <span class="code-inline">ΔH &gt; 0</span> <em>(S2/S3)</em><br><strong>Counter-trend (vs 1D Long-Only):</strong> <strong><span class="code-inline">ΔH &gt; 0</span></strong> <em>(S6/S1)</em></td>
+                  <td><strong><span class="code-inline">H &gt; 0</span></strong> <em>(closed candle)</em></td>
+                  <td>Don't wait for full <span class="code-inline">15m H &gt; 0</span> when shorting against a bullish 1D. Plus hard stop above swing high.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="playbook-box" style="border-left:4px solid #a3e635;margin-bottom:0;">
+          <h3 style="color:#a3e635;">Clean Flip-Over Property</h3>
+          <p style="margin:0;">
+            When <strong>1D = LONG-ONLY</strong>, the exact completed bar that triggers <strong>Counter-Trend SHORT EXIT</strong> (<span class="code-inline">15m ΔH &gt; 0</span> + <span class="code-inline">5m</span> closes <span class="code-inline">H &gt; 0</span>) is the <strong>exact same bar</strong> that triggers <strong>LONG ENTER</strong> — zero dead-zone ambiguity.
+          </p>
+        </div>
+      </div>
+
+      <!-- Collapsible Theory & Framework Explanation -->
+      <details class="guide">
+        <summary>
+          <span><span class="chev">▸</span>Framework Explanation: Math of S, H, ΔS, ΔH &amp; Practical Takeaways</span>
+          <span style="font-size:12px;font-weight:500;color:var(--muted-foreground,#94a3b8);">Click to expand / collapse</span>
+        </summary>
+        <div class="guide-body">
+          <h3>1. The Exact Relationship Between S, H, ΔS, and ΔH</h3>
+          <p>
+            Because the signal line <span class="code-inline">S</span> is a 9-period EMA of MACD
+            (<span class="code-inline">α = 2 / (9 + 1) = 0.2</span>) and
+            <span class="code-inline">H<sub>t</sub> = MACD<sub>t</sub> − S<sub>t</sub></span>:
+          </p>
+          <div class="eq-grid">
+            <div class="eq-box">ΔS<sub>t</sub> = S<sub>t</sub> − S<sub>t−1</sub> = (α / (1 − α))·H<sub>t</sub> = 0.25·H<sub>t</sub></div>
+            <div class="eq-box">Δ²S<sub>t</sub> = 0.25·ΔH<sub>t</sub></div>
+          </div>
+          <p>That means two pairs are <strong>mathematically identical in sign</strong> on every bar:</p>
+          <ul>
+            <li><strong><span class="code-inline">ΔS</span> (+ / −) is always identical to <span class="code-inline">H</span> (+ / −).</strong> (<span class="code-inline">H &gt; 0</span> literally <em>means</em> <span class="code-inline">S</span> is rising; <span class="code-inline">H</span> crossing 0 is the exact bar <span class="code-inline">S</span> bottoms or tops.)</li>
+            <li><strong><span class="code-inline">Δ²S</span> (+ / −) is always identical to <span class="code-inline">ΔH</span> (+ / −).</strong> (<span class="code-inline">ΔH &gt; 0</span> literally <em>means</em> <span class="code-inline">S</span> is curving upward.)</li>
+          </ul>
+          <p>So there are really <strong>three independent derivatives</strong> of price trend:</p>
+          <div style="overflow-x:auto;">
+            <table class="deriv-table">
+              <thead>
+                <tr>
+                  <th>Signal</th>
+                  <th>What it measures (physics analogy)</th>
+                  <th>+ means</th>
+                  <th>− means</th>
+                  <th>Lag vs. Noise</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>S</strong></td>
+                  <td><strong>Trend state / velocity</strong> (smoothed EMA12 − EMA26)</td>
+                  <td>Established uptrend</td>
+                  <td>Established downtrend</td>
+                  <td>Most lag, cleanest regime filter</td>
+                </tr>
+                <tr>
+                  <td><strong>H (≡ 4·ΔS)</strong></td>
+                  <td><strong>Trend acceleration</strong> (MACD vs. Signal; slope of S)</td>
+                  <td>Bullish push / turning up</td>
+                  <td>Bearish push / pulling back</td>
+                  <td>Medium lag, confirms a real turn</td>
+                </tr>
+                <tr>
+                  <td><strong>ΔH (≡ 4·Δ²S)</strong></td>
+                  <td><strong>Jerk / inflection</strong> (change in H; curvature of S)</td>
+                  <td>Bullish force strengthening (or selling easing)</td>
+                  <td>Bullish force fading (or selling intensifying)</td>
+                  <td>Earliest signal, most whipsaws</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>2. All 8 Combinations (S, H, ΔH) and What Each Means for Trend</h3>
+          <p>Every candle sits in one of 8 states around a full trend cycle:</p>
+          <div style="overflow-x:auto;">
+            <table class="deriv-table">
+              <thead>
+                <tr>
+                  <th style="width:42px;">#</th>
+                  <th style="width:36px;text-align:center;">S</th>
+                  <th style="width:62px;text-align:center;">H (ΔS)</th>
+                  <th style="width:44px;text-align:center;">ΔH</th>
+                  <th>Trend / Cycle Meaning</th>
+                  <th style="width:210px;">Original Example (13:21 KST)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr style="border-left:3px solid #38bdf8;">
+                  <td><strong>1</strong></td>
+                  <td style="text-align:center;">−</td>
+                  <td style="text-align:center;">−</td>
+                  <td style="text-align:center;"><strong>+</strong></td>
+                  <td><strong>Downtrend exhausting</strong> — selling is slowing, earliest bottom warning (still risky; can fake out)</td>
+                  <td>—</td>
+                </tr>
+                <tr style="border-left:3px solid #2dd4bf;">
+                  <td><strong>2</strong></td>
+                  <td style="text-align:center;">−</td>
+                  <td style="text-align:center;"><strong>+</strong></td>
+                  <td style="text-align:center;"><strong>+</strong></td>
+                  <td><strong>Early bullish reversal</strong> — S turned up from negative and push is expanding</td>
+                  <td><strong>1D</strong> (S −4195, H +433, ΔH +133) &amp; <strong>1H</strong> (S −65, H +203, ΔH +14)</td>
+                </tr>
+                <tr style="border-left:3px solid #34d399;">
+                  <td><strong>3</strong></td>
+                  <td style="text-align:center;"><strong>+</strong></td>
+                  <td style="text-align:center;"><strong>+</strong></td>
+                  <td style="text-align:center;"><strong>+</strong></td>
+                  <td><strong>Strong confirmed uptrend</strong> — uptrend accelerating (best momentum; late if stretched)</td>
+                  <td><em>(1H approaching this)</em></td>
+                </tr>
+                <tr style="border-left:3px solid #fbbf24;">
+                  <td><strong>4</strong></td>
+                  <td style="text-align:center;"><strong>+</strong></td>
+                  <td style="text-align:center;"><strong>+</strong></td>
+                  <td style="text-align:center;">−</td>
+                  <td><strong>Uptrend cooling / losing steam</strong> — still up, but momentum peaking</td>
+                  <td><strong>15m</strong> (S +339, H +44, ΔH −22)</td>
+                </tr>
+                <tr style="border-left:3px solid #fb923c;">
+                  <td><strong>5</strong></td>
+                  <td style="text-align:center;"><strong>+</strong></td>
+                  <td style="text-align:center;">−</td>
+                  <td style="text-align:center;">−</td>
+                  <td><strong>Active pullback inside uptrend</strong> (or start of top) — falling against positive S</td>
+                  <td><strong>5m</strong> (S +189, H −36, ΔH −8)</td>
+                </tr>
+                <tr style="border-left:3px solid #a3e635;">
+                  <td><strong>6</strong></td>
+                  <td style="text-align:center;"><strong>+</strong></td>
+                  <td style="text-align:center;">−</td>
+                  <td style="text-align:center;"><strong>+</strong></td>
+                  <td><strong>Pullback exhausting</strong> — dip losing steam while S stays positive (<em>classic dip-buy setup</em>)</td>
+                  <td><em>(watch 5m for this next)</em></td>
+                </tr>
+                <tr style="border-left:3px solid #f87171;">
+                  <td><strong>7</strong></td>
+                  <td style="text-align:center;">−</td>
+                  <td style="text-align:center;">−</td>
+                  <td style="text-align:center;">−</td>
+                  <td><strong>Strong confirmed downtrend</strong> — selling accelerating (worst spot for longs)</td>
+                  <td>—</td>
+                </tr>
+                <tr style="border-left:3px solid #fb7185;">
+                  <td><strong>8</strong></td>
+                  <td style="text-align:center;">−</td>
+                  <td style="text-align:center;"><strong>+</strong></td>
+                  <td style="text-align:center;">−</td>
+                  <td><strong>Fading bounce inside downtrend</strong> — weak rally stalling before S reclaims 0 (<em>dead-cat / bear flag risk</em>)</td>
+                  <td>—</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>3. Practical Takeaway for Your Algorithm</h3>
+          <ul>
+            <li>
+              <strong>Regime / Direction (S + H):</strong> When <strong>1D</strong> is in <strong>State 2</strong> (<span class="code-inline">S−</span>, <span class="code-inline">H+</span>, <span class="code-inline">ΔH+</span>), the downtrend hasn't flipped <span class="code-inline">S &gt; 0</span> yet, so it's an <em>early</em> reversal rather than a mature uptrend — matching the rule that it's safer to be <strong>long-only</strong> and avoid fighting it with shorts.
+            </li>
+            <li>
+              <strong>Reversal Timing on Finer TFs (H and ΔH):</strong>
+              <ul>
+                <li>Entering on <strong><span class="code-inline">ΔH</span> flipping − → +</strong> (States <strong>1</strong> or <strong>6</strong>) catches the <strong>earliest</strong> turn (better entry price, higher whipsaw risk).</li>
+                <li>Entering on <strong><span class="code-inline">H</span> flipping − → +</strong> (States <strong>2</strong> or <strong>3</strong>) waits for <strong>confirmation</strong> (<span class="code-inline">S</span> actually curving up), giving up some entry price for fewer false starts.</li>
+                <li>Exiting on <strong><span class="code-inline">ΔH</span> flipping + → −</strong> (State <strong>4</strong>) exits early near momentum peaks; exiting on <strong><span class="code-inline">H</span> flipping + → −</strong> (State <strong>5</strong>) gives the trend more room to breathe.</li>
+              </ul>
+            </li>
+          </ul>
+        </div>
+      </details>
+
+      <!-- Collapsible Enter / Increase / Decrease / Exit Playbook -->
+      <details id="playbookGuide" class="guide">
+        <summary>
+          <span><span class="chev">▸</span>Enter / Increase / Decrease / Exit Algorithm (Layer 0 + LONG &amp; SHORT Playbooks)</span>
+          <span style="font-size:12px;font-weight:500;color:var(--muted-foreground,#94a3b8);">Click to expand / collapse</span>
+        </summary>
+        <div id="playbookGuideBody" class="guide-body" style="padding-top:12px;"></div>
+      </details>
+    </div>
+  </div>
+
+  <script>
+    const STATES = [
+      { id: 1, s: "-", h: "-", dh: "+", rank: 4, name: "Downtrend exhausting", desc: "selling slowing, earliest bottom warning (risky)", bias: "Early Bottom", accent: "#38bdf8", tint: "rgba(14,165,233,0.16)", badge: "#0284c7", action: "LONG: Watchlist (wait for 5m H > 0) · SHORT: Tighten / trim counter-trend", waveS: -0.78, waveH: -0.45 },
+      { id: 2, s: "-", h: "+", dh: "+", rank: 2, name: "Early bullish reversal", desc: "S curved up from negative, bull push expanding", bias: "Bull Turn", accent: "#2dd4bf", tint: "rgba(20,184,166,0.18)", badge: "#0d9488", action: "LONG: Enter / Confirm Add · SHORT: Block new entries & adds", waveS: -0.38, waveH: 0.52 },
+      { id: 3, s: "+", h: "+", dh: "+", rank: 1, name: "Strong confirmed uptrend", desc: "established uptrend accelerating (max bull)", bias: "Max Bull", accent: "#34d399", tint: "rgba(16,185,129,0.20)", badge: "#059669", action: "LONG: Hold / Pyramid on fresh cross · SHORT: Strictly blocked", waveS: 0.55, waveH: 0.88 },
+      { id: 4, s: "+", h: "+", dh: "-", rank: 5, name: "Uptrend cooling / peaking", desc: "still up, momentum fading — stop chasing longs", bias: "Bull Fade", accent: "#fbbf24", tint: "rgba(245,158,11,0.18)", badge: "#d97706", action: "LONG: Stop adding; trim on 5m H < 0 · SHORT: Early setup watch", waveS: 0.86, waveH: 0.36 },
+      { id: 5, s: "+", h: "-", dh: "-", rank: 7, name: "Pullback inside uptrend", desc: "active dip against +S (dip forming or top start)", bias: "Bear Push", accent: "#fb923c", tint: "rgba(249,115,22,0.18)", badge: "#ea580c", action: "LONG: Exit / Wait · SHORT: Hold (adds only if 1D Short-Only)", waveS: 0.45, waveH: -0.68 },
+      { id: 6, s: "+", h: "-", dh: "+", rank: 3, name: "Pullback exhausting", desc: "dip losing steam while S > 0 (dip-buy zone)", bias: "Dip Setup", accent: "#a3e635", tint: "rgba(132,204,22,0.18)", badge: "#65a30d", action: "LONG: Prime dip setup (trigger 5m H > 0) · SHORT: Warning / Exit counter-trend", waveS: 0.25, waveH: -0.28 },
+      { id: 7, s: "-", h: "-", dh: "-", rank: 8, name: "Strong confirmed downtrend", desc: "selling accelerating below 0 (worst for longs)", bias: "Max Bear", accent: "#f87171", tint: "rgba(239,68,68,0.20)", badge: "#dc2626", action: "LONG: Strictly blocked · SHORT: Hold / Pyramid on fresh cross", waveS: -0.68, waveH: -0.88 },
+      { id: 8, s: "-", h: "+", dh: "-", rank: 6, name: "Fading bounce in downtrend", desc: "weak rally stalling < 0 (dead-cat / bear flag)", bias: "Trap Risk", accent: "#fb7185", tint: "rgba(244,63,94,0.18)", badge: "#e11d48", action: "LONG: Trim / Avoid adding · SHORT: Bounce-rejection setup (if 1D allows)", waveS: -0.28, waveH: 0.32 }
+    ];
+
+    const CODE_TO_ID = { "--+": 1, "-++": 2, "+++": 3, "++-": 4, "+--": 5, "+-+": 6, "---": 7, "-+-": 8 };
+    const TF_ORDER = ["1D", "4H", "1H", "15m", "5m"];
+    const BINANCE_ENDPOINTS = [
+      "https://data-api.binance.vision/api/v3/klines",
+      "https://api.binance.com/api/v3/klines"
+    ];
+
+    /* LIVE_DATA_START */
+    let liveData = {
+      "symbol": "BTCUSDT",
+      "price": 56406.65,
+      "updated": "15:10:47 KST (agent)",
+      "tfs": {
+            "1D": {
+                  "stateId": 8,
+                  "S": -4042.93,
+                  "H": 264.34,
+                  "dH": -132.94,
+                  "closedStateId": 2,
+                  "closedS": -4109.01,
+                  "closedH": 397.28,
+                  "closedDH": 19.15
+            },
+            "4H": {
+                  "stateId": 7,
+                  "S": -97.76,
+                  "H": -281.65,
+                  "dH": -189.65,
+                  "closedStateId": 7,
+                  "closedS": -27.35,
+                  "closedH": -92.0,
+                  "closedDH": -7.59
+            },
+            "1H": {
+                  "stateId": 7,
+                  "S": -316.72,
+                  "H": -276.62,
+                  "dH": -101.51,
+                  "closedStateId": 7,
+                  "closedS": -247.57,
+                  "closedH": -175.1,
+                  "closedDH": -136.28
+            },
+            "15m": {
+                  "stateId": 7,
+                  "S": -279.76,
+                  "H": -297.57,
+                  "dH": -47.92,
+                  "closedStateId": 7,
+                  "closedS": -205.37,
+                  "closedH": -249.65,
+                  "closedDH": -56.41
+            },
+            "5m": {
+                  "stateId": 1,
+                  "S": -509.22,
+                  "H": -144.49,
+                  "dH": 1.77,
+                  "closedStateId": 7,
+                  "closedS": -473.1,
+                  "closedH": -146.26,
+                  "closedDH": -11.6
+            }
+      }
+};
+    /* LIVE_DATA_END */
+
+    let currentSymbol = liveData.symbol || "BTCUSDT";
+    let sortMode = "cycle";
+    let selectedId = 2;
+    let chimeEnabled = true;
+    let lastNotifiedAlignment = "NONE";
+    let audioCtx = null;
+
+    const DEFAULT_CAND = {
+      tfs: ["4H", "1H", "15m", "5m"],
+      buy: [2, 3, 6],
+      sell: [5, 7, 8]
+    };
+
+    function loadCandidates() {
+      try {
+        const raw = localStorage.getItem("macd8state_candidates_v1");
+        if (!raw) return structuredClone(DEFAULT_CAND);
+        const parsed = JSON.parse(raw);
+        return {
+          tfs: Array.isArray(parsed.tfs) && parsed.tfs.length ? parsed.tfs : [...DEFAULT_CAND.tfs],
+          buy: Array.isArray(parsed.buy) ? parsed.buy : [...DEFAULT_CAND.buy],
+          sell: Array.isArray(parsed.sell) ? parsed.sell : [...DEFAULT_CAND.sell]
+        };
+      } catch {
+        return structuredClone(DEFAULT_CAND);
+      }
+    }
+
+    let candidates = loadCandidates();
+
+    function saveCandidates() {
+      try { localStorage.setItem("macd8state_candidates_v1", JSON.stringify(candidates)); } catch {}
+    }
+
+    const getOrdered = () => [...STATES].sort((a, b) => sortMode === "cycle" ? a.id - b.id : a.rank - b.rank);
+    const stateById = (id) => STATES.find((x) => x.id === id);
+    const sgn = (x) => (x >= 0 ? "+" : "-");
+    const fmt = (n, d = 1) => (n >= 0 ? "+" : "") + n.toFixed(d);
+    const fmtPrice = (p) => p >= 1000 ? "$" + p.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : "$" + p.toFixed(4);
+
+    function playWebChime(isBuy) {
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        if (!audioCtx) audioCtx = new Ctx();
+        if (audioCtx.state === "suspended") audioCtx.resume();
+        const now = audioCtx.currentTime + 0.02;
+        const notes = isBuy
+          ? [[523.25, 0.00, 0.42], [659.25, 0.14, 0.44], [783.99, 0.28, 0.48], [1046.50, 0.44, 0.78]]
+          : [[880.00, 0.00, 0.36], [698.46, 0.16, 0.38], [587.33, 0.32, 0.42], [440.00, 0.50, 0.80]];
+        notes.forEach(([freq, offset, dur]) => {
+          const osc = audioCtx.createOscillator();
+          const osc2 = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = "sine";
+          osc2.type = "triangle";
+          osc.frequency.setValueAtTime(freq, now + offset);
+          osc2.frequency.setValueAtTime(freq * 2, now + offset);
+          gain.gain.setValueAtTime(0.0001, now + offset);
+          gain.gain.linearRampToValueAtTime(0.24, now + offset + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
+          osc.connect(gain);
+          osc2.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start(now + offset);
+          osc2.start(now + offset);
+          osc.stop(now + offset + dur + 0.02);
+          osc2.stop(now + offset + dur + 0.02);
+        });
+      } catch {}
+    }
+
+    function notifyBrowser(title, body) {
+      try {
+        if (!("Notification" in window)) return;
+        if (Notification.permission === "granted") {
+          new Notification(title, { body });
+        } else if (Notification.permission === "default") {
+          Notification.requestPermission().then((p) => {
+            if (p === "granted") new Notification(title, { body });
+          });
+        }
+      } catch {}
+    }
+
+    function evaluateAlignment(useClosed = true) {
+      const tfs = TF_ORDER.filter((t) => candidates.tfs.includes(t));
+      const pairs = tfs.map((tf) => [tf, useClosed ? liveData.tfs[tf].closedStateId : liveData.tfs[tf].stateId]);
+      const buys = pairs.filter(([, id]) => candidates.buy.includes(id)).length;
+      const sells = pairs.filter(([, id]) => candidates.sell.includes(id)).length;
+      const n = pairs.length;
+      let alignment = "NONE";
+      if (n > 0 && candidates.buy.length && buys === n) alignment = "ALL_BUY";
+      else if (n > 0 && candidates.sell.length && sells === n) alignment = "ALL_SELL";
+      const summary = pairs.map(([tf, id]) => `${tf}:S${id}`).join(" · ");
+      return { alignment, buys, sells, n, summary };
+    }
+
+    function maybeTriggerWebChime() {
+      const res = evaluateAlignment(true);
+      if (res.alignment === lastNotifiedAlignment) return;
+      if (res.alignment === "NONE") {
+        lastNotifiedAlignment = "NONE";
+        return;
+      }
+      lastNotifiedAlignment = res.alignment;
+      if (!chimeEnabled) return;
+      const isBuy = res.alignment === "ALL_BUY";
+      const headline = `ALL-${res.n} ${isBuy ? "BUY" : "SELL"} ALIGNED · ${currentSymbol} (${fmtPrice(liveData.price)})`;
+      const body = `${res.summary}`;
+      playWebChime(isBuy);
+      notifyBrowser(headline, body);
+    }
+
+    function livePinsForState(id) {
+      return TF_ORDER.filter((tf) => liveData.tfs[tf].stateId === id);
+    }
+
+    function ema(vals, p) {
+      const k = 2 / (p + 1);
+      const out = new Array(vals.length).fill(null);
+      let prev = vals.slice(0, p).reduce((a, b) => a + b, 0) / p;
+      out[p - 1] = prev;
+      for (let i = p; i < vals.length; i++) {
+        prev = vals[i] * k + prev * (1 - k);
+        out[i] = prev;
+      }
+      return out;
+    }
+
+    function computeMacd(klines) {
+      const closes = klines.map((k) => parseFloat(k[4]));
+      const ef = ema(closes, 12), es = ema(closes, 26);
+      const m = ef.map((v, i) => (v === null || es[i] === null ? null : v - es[i]));
+      const idx = m.findIndex((v) => v !== null);
+      const s = new Array(idx).fill(null).concat(ema(m.slice(idx), 9));
+      const h = m.map((v, i) => (v === null || s[i] === null ? null : v - s[i]));
+      const n = closes.length;
+      const pick = (i) => {
+        const dh = h[i] - h[i - 1];
+        const code = sgn(s[i]) + sgn(h[i]) + sgn(dh);
+        return { S: s[i], H: h[i], dH: dh, stateId: CODE_TO_ID[code], close: closes[i] };
+      };
+      const f = pick(n - 1);
+      const c = pick(n - 2);
+      return {
+        price: f.close,
+        stateId: f.stateId, S: f.S, H: f.H, dH: f.dH,
+        closedStateId: c.stateId, closedS: c.S, closedH: c.H, closedDH: c.dH
+      };
+    }
+
+    async function fetchKlinesGlobal(symbol, iv) {
+      let lastErr;
+      for (const base of BINANCE_ENDPOINTS) {
+        try {
+          const r = await fetch(`${base}?symbol=${symbol}&interval=${iv}&limit=200`);
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          return await r.json();
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw lastErr;
+    }
+
+    async function refreshFromBinance() {
+      const btn = document.getElementById("btnRefresh");
+      btn.textContent = "↻ ...";
+      try {
+        const pairs = [["1D", "1d"], ["4H", "4h"], ["1H", "1h"], ["15m", "15m"], ["5m", "5m"]];
+        const results = await Promise.all(
+          pairs.map(async ([label, iv]) => [label, computeMacd(await fetchKlinesGlobal(currentSymbol, iv))])
+        );
+        const tfs = {};
+        results.forEach(([label, res]) => { tfs[label] = res; });
+        const nowStr = new Date().toLocaleTimeString([], { hour12: false, timeZoneName: "short" }) + " (live)";
+        liveData = { symbol: currentSymbol, price: tfs["5m"].price, updated: nowStr, tfs };
+        maybeTriggerWebChime();
+        renderAll();
+      } catch (err) {
+        document.getElementById("subLine").textContent =
+          `ΔS ≡ 0.25·H · Δ²S ≡ 0.25·ΔH · ${liveData.updated} · ${fmtPrice(liveData.price)} (offline/sandbox mode)`;
+      } finally {
+        btn.textContent = "↻ Refresh";
+      }
+    }
+
+    function renderCandidateChips() {
+      const tfBox = document.getElementById("tfCandidateChips");
+      tfBox.innerHTML = TF_ORDER.map((tf) => {
+        const on = candidates.tfs.includes(tf);
+        const st = on ? "background:rgba(56,189,248,0.22);border-color:#38bdf8;color:#38bdf8;" : "";
+        return `<button class="cand-chip" data-tf="${tf}" style="${st}" type="button">${tf}</button>`;
+      }).join("");
+      tfBox.querySelectorAll("button").forEach((b) => {
+        b.addEventListener("click", () => {
+          const tf = b.dataset.tf;
+          if (candidates.tfs.includes(tf)) {
+            if (candidates.tfs.length <= 1) return;
+            candidates.tfs = candidates.tfs.filter((x) => x !== tf);
+          } else {
+            candidates.tfs = [...candidates.tfs, tf];
+          }
+          lastNotifiedAlignment = "NONE";
+          saveCandidates();
+          renderAll();
+        });
+      });
+
+      const renderStateChips = (elId, side) => {
+        const box = document.getElementById(elId);
+        const list = side === "buy" ? candidates.buy : candidates.sell;
+        box.innerHTML = STATES.map((st) => {
+          const on = list.includes(st.id);
+          const style = on ? `background:${st.accent}38;border-color:${st.accent};color:${st.accent};` : "";
+          return `<button class="cand-chip" data-id="${st.id}" style="${style}" type="button">S${st.id} ${st.s}${st.h}${st.dh}</button>`;
+        }).join("");
+        box.querySelectorAll("button").forEach((b) => {
+          b.addEventListener("click", () => {
+            const id = Number(b.dataset.id);
+            if (side === "buy") {
+              if (candidates.buy.includes(id)) candidates.buy = candidates.buy.filter((x) => x !== id);
+              else {
+                candidates.buy = [...candidates.buy, id];
+                candidates.sell = candidates.sell.filter((x) => x !== id);
+              }
+            } else {
+              if (candidates.sell.includes(id)) candidates.sell = candidates.sell.filter((x) => x !== id);
+              else {
+                candidates.sell = [...candidates.sell, id];
+                candidates.buy = candidates.buy.filter((x) => x !== id);
+              }
+            }
+            lastNotifiedAlignment = "NONE";
+            saveCandidates();
+            renderAll();
+          });
+        });
+      };
+      renderStateChips("buyCandidateChips", "buy");
+      renderStateChips("sellCandidateChips", "sell");
+
+      const closed = evaluateAlignment(true);
+      const forming = evaluateAlignment(false);
+      const el = document.getElementById("alignStatusLine");
+      if (closed.alignment === "ALL_BUY") {
+        el.style.color = "#34d399";
+        el.textContent = `CLOSED ACTIVE: ALL-${closed.n} BUY (${closed.summary})`;
+      } else if (closed.alignment === "ALL_SELL") {
+        el.style.color = "#f87171";
+        el.textContent = `CLOSED ACTIVE: ALL-${closed.n} SELL (${closed.summary})`;
+      } else {
+        const fNote = forming.alignment !== "NONE" ? ` · Forming ${forming.alignment.replace("_", "-" + forming.n + " ")}!` : "";
+        el.style.color = forming.alignment === "ALL_BUY" ? "#34d399" : (forming.alignment === "ALL_SELL" ? "#f87171" : "#38bdf8");
+        el.textContent = `${closed.n}-TF Closed: ${closed.buys}/${closed.n} BUY · ${closed.sells}/${closed.n} SELL (${closed.summary})${fNote}`;
+      }
+    }
+
+    function renderTfStrip() {
+      const baseSym = currentSymbol.replace(/USDT$/, "");
+      document.getElementById("mainTitle").textContent = `${baseSym}/USDT MACD(12, 26, 9) — 8-State Live Dashboard`;
+      const grid = document.getElementById("tfGrid");
+      const roles = { "1D": "Regime", "4H": "Swing", "1H": "Trend", "15m": "Wave", "5m": "Trigger" };
+      grid.innerHTML = TF_ORDER.map((tf) => {
+        const d = liveData.tfs[tf];
+        const st = stateById(d.stateId);
+        return `
+          <div class="tf-card" style="background:${st.tint};border-left:4px solid ${st.accent};">
+            <div class="tf-top">
+              <span>${tf} ${roles[tf]}</span>
+              <span style="color:${st.accent};">S${st.id} (${st.s}${st.h}${st.dh})</span>
+            </div>
+            <div class="tf-meta">S ${d.S.toFixed(1)} · H ${fmt(d.H)} · ΔH ${fmt(d.dH)}</div>
+          </div>
+        `;
+      }).join("");
+
+      const d1 = liveData.tfs["1D"], m15 = liveData.tfs["15m"], m5 = liveData.tfs["5m"];
+      const regime = (d1.closedH > 0 && d1.closedDH > 0) ? "LONG-ONLY" : (d1.closedH < 0 && d1.closedDH < 0 ? "SHORT-ONLY" : "TRANSITION");
+      const shortExit = (regime === "LONG-ONLY" && m15.closedDH > 0 && m5.closedH > 0);
+      const longExit = (m15.closedH < 0 && m15.closedDH < 0 && m5.closedH < 0);
+
+      let verdictHtml = "";
+      if (shortExit) {
+        verdictHtml = `<span style="color:#34d399;font-weight:700;">REGIME: ${regime}</span> · <span><strong>SHORT:</strong> EXIT CONFIRMED (15m ΔH &gt; 0 + 5m H &gt; 0) · <strong>LONG:</strong> HOLD / ENTER ON CROSS</span>`;
+      } else if (longExit) {
+        verdictHtml = `<span style="color:#fb923c;font-weight:700;">REGIME: ${regime}</span> · <span><strong>FLAT / LONG:</strong> WAIT (15m &amp; 5m pulling back) · <strong>SHORT:</strong> Check 1D ${regime}</span>`;
+      } else {
+        verdictHtml = `<span style="color:#38bdf8;font-weight:700;">REGIME: ${regime}</span> · <span><strong>15m closed:</strong> S${m15.closedStateId} (ΔH ${fmt(m15.closedDH)}) · <strong>5m closed:</strong> S${m5.closedStateId} (H ${fmt(m5.closedH)})</span>`;
+      }
+
+      document.getElementById("verdictBar").innerHTML =
+        `<div>${verdictHtml}</div><div style="font-weight:700;">${baseSym}/USDT ${fmtPrice(liveData.price)}</div>`;
+      document.getElementById("subLine").textContent =
+        `ΔS ≡ 0.25·H · Δ²S ≡ 0.25·ΔH · Updated ${liveData.updated} · Click any phase or row`;
+    }
+
+    function drawCanvas() {
+      const canvas = document.getElementById("waveCanvas");
+      if (!canvas || canvas.offsetParent === null) return;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const W = Math.max(360, rect.width || 960);
+      const H = 148;
+      canvas.width = W * dpr;
+      canvas.height = H * dpr;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(dpr, dpr);
+
+      const isLight = document.documentElement.classList.contains("light");
+      const textCol = isLight ? "#0f172a" : "#f8fafc";
+      const mutedCol = isLight ? "#475569" : "#94a3b8";
+      const zeroCol = isLight ? "rgba(15,23,42,0.22)" : "rgba(248,250,252,0.24)";
+
+      const ordered = getOrdered();
+      const segW = W / 8;
+      const midY = 78;
+      const ampS = 36;
+      const ampH = 42;
+
+      ordered.forEach((st, i) => {
+        const x = i * segW;
+        ctx.fillStyle = st.id === selectedId ? st.accent + "38" : st.tint;
+        ctx.fillRect(x, 0, segW, H);
+        if (st.id === selectedId) {
+          ctx.strokeStyle = st.accent;
+          ctx.lineWidth = 2.2;
+          ctx.strokeRect(x + 1.5, 1.5, segW - 3, H - 3);
+        }
+        ctx.fillStyle = st.accent;
+        ctx.font = "bold 12px -apple-system, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("S" + st.id + " (" + st.s + st.h + st.dh + ")", x + segW / 2, 19);
+
+        const pins = livePinsForState(st.id);
+        if (pins.length) {
+          ctx.fillStyle = st.badge;
+          const lbl = pins.join("·");
+          const tw = ctx.measureText(lbl).width + 14;
+          ctx.beginPath();
+          ctx.roundRect(x + segW / 2 - tw / 2, H - 24, tw, 18, 4);
+          ctx.fill();
+          ctx.fillStyle = "#ffffff";
+          ctx.fillText(lbl, x + segW / 2, H - 11);
+        }
+      });
+
+      ctx.strokeStyle = zeroCol;
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(0, midY);
+      ctx.lineTo(W, midY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = mutedCol;
+      ctx.font = "12px -apple-system, system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText("0", 6, midY - 4);
+
+      ordered.forEach((st, i) => {
+        const cx = i * segW + segW / 2;
+        const step = st.dh === "+" ? 0.16 : -0.16;
+        [-1, 0, 1].forEach((k) => {
+          const val = st.waveH + k * step;
+          const bh = val * ampH;
+          const bx = cx + k * 13 - 4.5;
+          ctx.fillStyle = val >= 0 ? "rgba(16,185,129,0.8)" : "rgba(244,63,94,0.8)";
+          if (bh >= 0) ctx.fillRect(bx, midY - bh, 9, bh);
+          else ctx.fillRect(bx, midY, 9, -bh);
+        });
+      });
+
+      ctx.strokeStyle = textCol;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ordered.forEach((st, i) => {
+        const x = i * segW + segW / 2;
+        const y = midY - st.waveS * ampS;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      ordered.forEach((st, i) => {
+        const x = i * segW + segW / 2;
+        const y = midY - st.waveS * ampS;
+        ctx.fillStyle = st.accent;
+        ctx.beginPath();
+        ctx.arc(x, y, st.id === selectedId ? 6 : 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = textCol;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      });
+    }
+
+    function renderAll() {
+      renderTfStrip();
+      renderCandidateChips();
+      const ordered = getOrdered();
+      const chip = (v) => `<span class="chip ${v === "+" ? "chip-p" : "chip-n"}">${v}</span>`;
+      const tbody = document.getElementById("stateBody");
+      tbody.innerHTML = ordered.map((st) => {
+        const isSel = st.id === selectedId;
+        const pins = livePinsForState(st.id);
+        const liveHtml = pins.length
+          ? `<span class="pill" style="background:${st.badge};">LIVE: ${pins.join(" · ")}</span>`
+          : `<span style="font-weight:600;color:${st.accent};">${st.bias}</span>`;
+        const rowBg = isSel ? `${st.accent}38` : st.tint;
+        return `
+          <tr class="srow ${isSel ? "selected" : ""}" data-id="${st.id}" style="--sel-accent:${st.accent};background:${rowBg};border-left:4px solid ${st.accent};">
+            <td><span class="pill" style="background:${st.badge};">S${st.id}</span></td>
+            <td style="text-align:center;">${chip(st.s)}</td>
+            <td style="text-align:center;">${chip(st.h)}</td>
+            <td style="text-align:center;">${chip(st.dh)}</td>
+            <td><strong>${st.name}</strong> <span style="color:var(--muted-foreground,#94a3b8);">— ${st.desc}</span></td>
+            <td style="text-align:right;white-space:nowrap;">${liveHtml}</td>
+          </tr>
+        `;
+      }).join("");
+
+      tbody.querySelectorAll("tr").forEach((tr) => {
+        tr.addEventListener("click", () => {
+          selectedId = Number(tr.dataset.id);
+          renderAll();
+        });
+      });
+
+      const st = stateById(selectedId);
+      const pins = livePinsForState(st.id);
+      document.getElementById("detailText").innerHTML =
+        `<strong style="color:${st.accent};">S${st.id} (${st.s}${st.h}${st.dh}) · ${st.name}:</strong> ${st.action}`;
+      const tag = document.getElementById("detailTag");
+      tag.style.background = st.badge;
+      tag.textContent = pins.length ? "LIVE: " + pins.join(", ") : st.bias;
+
+      drawCanvas();
+    }
+
+    document.querySelectorAll("#symbolGroup button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        currentSymbol = btn.dataset.sym;
+        lastNotifiedAlignment = "NONE";
+        document.querySelectorAll("#symbolGroup button").forEach((b) => b.classList.toggle("active", b === btn));
+        refreshFromBinance();
+      });
+    });
+
+    document.getElementById("btnChimeToggle").addEventListener("click", () => {
+      chimeEnabled = !chimeEnabled;
+      const b = document.getElementById("btnChimeToggle");
+      b.textContent = chimeEnabled ? "🔔 Chime: ON" : "🔕 Chime: OFF";
+      if (chimeEnabled && "Notification" in window && Notification.permission === "default") {
+        Notification.requestPermission();
+      }
+    });
+    document.getElementById("btnTestBuy").addEventListener("click", () => {
+      playWebChime(true);
+      notifyBrowser(`Test · ALL-${candidates.tfs.length} BUY ALIGNED · ${currentSymbol}`, "Ascending bullish chime");
+    });
+    document.getElementById("btnTestSell").addEventListener("click", () => {
+      playWebChime(false);
+      notifyBrowser(`Test · ALL-${candidates.tfs.length} SELL ALIGNED · ${currentSymbol}`, "Descending bearish chime");
+    });
+    document.getElementById("btnResetCand").addEventListener("click", () => {
+      candidates = structuredClone(DEFAULT_CAND);
+      lastNotifiedAlignment = "NONE";
+      saveCandidates();
+      renderAll();
+    });
+
+    document.getElementById("btnCycle").addEventListener("click", () => {
+      sortMode = "cycle";
+      document.getElementById("btnCycle").classList.add("active");
+      document.getElementById("btnStrength").classList.remove("active");
+      renderAll();
+    });
+    document.getElementById("btnStrength").addEventListener("click", () => {
+      sortMode = "strength";
+      document.getElementById("btnStrength").classList.add("active");
+      document.getElementById("btnCycle").classList.remove("active");
+      renderAll();
+    });
+    document.getElementById("tabStates").addEventListener("click", () => {
+      document.getElementById("tabStates").classList.add("active");
+      document.getElementById("tabPlaybook").classList.remove("active");
+      document.getElementById("viewStates").classList.remove("hidden");
+      document.getElementById("viewPlaybook").classList.add("hidden");
+      document.getElementById("sortGroup").classList.remove("hidden");
+      document.getElementById("playbookGuide").classList.remove("hidden");
+      drawCanvas();
+    });
+    document.getElementById("tabPlaybook").addEventListener("click", () => {
+      document.getElementById("tabPlaybook").classList.add("active");
+      document.getElementById("tabStates").classList.remove("active");
+      document.getElementById("viewStates").classList.add("hidden");
+      document.getElementById("viewPlaybook").classList.remove("hidden");
+      document.getElementById("sortGroup").classList.add("hidden");
+      document.getElementById("playbookGuide").classList.add("hidden");
+    });
+    document.getElementById("waveCanvas").addEventListener("click", (e) => {
+      const rect = e.target.getBoundingClientRect();
+      const idx = Math.min(7, Math.max(0, Math.floor(((e.clientX - rect.left) / rect.width) * 8)));
+      selectedId = getOrdered()[idx].id;
+      renderAll();
+    });
+    document.getElementById("btnRefresh").addEventListener("click", refreshFromBinance);
+
+    document.getElementById("playbookGuideBody").innerHTML = document.getElementById("viewPlaybook").innerHTML;
+    window.addEventListener("resize", drawCanvas);
+    renderAll();
+    refreshFromBinance();
+    setInterval(refreshFromBinance, 15000);
+  </script>
+</body>
+</html>
