@@ -14,15 +14,16 @@ Zero-dependency, read-only Binance Spot MACD(12, 26, 9) 8-state monitor designed
      - **WSL (Windows Subsystem for Linux):** bridges automatically to Windows `powershell.exe` for both WAV audio and Windows Toast banners.
      - **macOS:** built-in `afplay` + `osascript` Notification Center banner.
      - **Linux:** `paplay`/`aplay`/`pw-play` + `notify-send`.
+   - Built-in `--watch` mode wakes up 5 seconds after every 5-minute candle close (`:00:05`, `:05:05`, `:10:05`, ...) for agents or terminals without a native cron tool.
    - Deduplicates alerts with a 15-minute catch-up scan and updates the embedded `liveData` snapshot inside `macd_8_states.html`.
-3. **`PROMPT.txt`** — Copy-paste prompt ready to hand straight to a coding agent.
+3. **`PROMPT.txt`** — Copy-paste prompt instructing any coding agent to set up the 5-minute cron job (with automatic `--watch` / Windows Task Scheduler fallback if the agent has no built-in scheduler).
 
 ## Quick Test
 **Windows (PowerShell / CMD):**
 ```powershell
 python macd_monitor.py --test-buy
 python macd_monitor.py --test-sell
-python macd_monitor.py --symbol BTCUSDT --tfs 4h,1h,15m,5m --buy S2,S3,S6 --sell S5,S7,S8 --html macd_8_states.html
+python macd_monitor.py --watch --symbol BTCUSDT --tfs 4h,1h,15m,5m --buy S2,S3,S6 --sell S5,S7,S8 --html macd_8_states.html
 ```
 *(If `python` isn't on PATH on Windows, use `py -3 macd_monitor.py ...`.)*
 
@@ -30,5 +31,5 @@ python macd_monitor.py --symbol BTCUSDT --tfs 4h,1h,15m,5m --buy S2,S3,S6 --sell
 ```bash
 python3 macd_monitor.py --test-buy
 python3 macd_monitor.py --test-sell
-python3 macd_monitor.py --symbol BTCUSDT --tfs 4h,1h,15m,5m --buy S2,S3,S6 --sell S5,S7,S8 --html macd_8_states.html
+python3 macd_monitor.py --watch --symbol BTCUSDT --tfs 4h,1h,15m,5m --buy S2,S3,S6 --sell S5,S7,S8 --html macd_8_states.html
 ```

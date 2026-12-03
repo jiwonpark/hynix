@@ -2,9 +2,12 @@ I'm giving you the `macd-8-state-kit` folder (`macd_8_states.html` and `macd_mon
 
 Please do two things (use `python` or `py -3` on Windows, `python3` on macOS/Linux):
 1. Run `macd_monitor.py --html macd_8_states.html` right now and show me `macd_8_states.html` (or open it in my browser).
-2. Set up a recurring 5-minute cron job (`*/5 * * * *`) that runs:
-   `macd_monitor.py --symbol BTCUSDT --tfs 4h,1h,15m,5m --buy S2,S3,S6 --sell S5,S7,S8 --html macd_8_states.html`
-   On each tick, give me a concise table of 1D / 4H / 1H / 15m / 5m closed vs forming states, current price, and alignment status. The script automatically plays an ascending BUY chime or descending SELL chime + native OS desktop notification once whenever my selected timeframes align, and updates `macd_8_states.html`.
+2. Schedule a recurring 5-minute check (`*/5 * * * *`):
+   - **If you have a built-in cron / schedule tool:** create a recurring `*/5 * * * *` cron job that runs:
+     `macd_monitor.py --symbol BTCUSDT --tfs 4h,1h,15m,5m --buy S2,S3,S6 --sell S5,S7,S8 --html macd_8_states.html`
+     and on each tick posts a concise table of 1D / 4H / 1H / 15m / 5m closed vs forming states, current price, and alignment status.
+   - **If you do NOT have a built-in cron tool:** launch `macd_monitor.py --watch --symbol BTCUSDT --tfs 4h,1h,15m,5m --buy S2,S3,S6 --sell S5,S7,S8 --html macd_8_states.html` in the background (it automatically wakes up 5 seconds after every 5-minute candle close), or set up a 5-minute OS task (Windows Task Scheduler `schtasks` / macOS `crontab`).
+   The script automatically plays an ascending BUY chime or descending SELL chime + native OS desktop notification once whenever my selected timeframes align, and updates `macd_8_states.html`.
 
 Notes:
 - Read-only public Binance spot market data only — never place trades or ask for API keys.

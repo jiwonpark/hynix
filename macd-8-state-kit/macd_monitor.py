@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import wave
 
@@ -391,6 +392,13 @@ def parse_csv_tfs(raw: str) -> list:
     return ordered or DEFAULT_TFS
 
 
+def next_boundary_sleep_sec(interval_min: int = 5, buffer_sec: int = 5) -> float:
+    period = max(1, interval_min) * 60
+    now = time.time()
+    next_ts = (int(now // period) + 1) * period + buffer_sec
+    return max(1.0, next_ts - now)
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         try:
@@ -404,6 +412,8 @@ def main():
     parser.add_argument("--sell", default="S5,S7,S8", help="Comma-separated SELL candidate states (S1..S8)")
     parser.add_argument("--include-forming", action="store_true", help="Also chime if forming candles align")
     parser.add_argument("--html", default="", help="Optional path to macd_8_states.html to refresh embedded snapshot")
+    parser.add_argument("--watch", action="store_true", help="Run continuously, waking 5s after each candle close")
+    parser.add_argument("--interval-min", type=int, default=5, help="Watch check interval in minutes (default: 5)")
     parser.add_argument("--no-sound", action="store_true", help="Disable audio chime")
     parser.add_argument("--no-notify", action="store_true", help="Disable OS desktop notification")
     parser.add_argument("--test-buy", action="store_true", help="Test ascending BUY chime + desktop notification")
@@ -428,6 +438,30 @@ def main():
         print(f"TEST_SENT: {title} | {body}")
         return
 
+    if not args.watch:
+        run_once(args, symbol, selected_tfs, buy_states, sell_states)
+        return
+
+    print(f"WATCH_MODE: checking {symbol} every {args.interval_min}m (+5s after candle close). Press Ctrl+C to stop.", flush=True)
+    while True:
+        try:
+            run_once(args, symbol, selected_tfs, buy_states, sell_states)
+        except KeyboardInterrupt:
+            print("\nWATCH_STOPPED", flush=True)
+            return
+        except Exception as e:
+            print(f"CHECK_ERROR: {e}", flush=True)
+        sleep_s = next_boundary_sleep_sec(args.interval_min, buffer_sec=5)
+        next_dt = datetime.datetime.now().astimezone() + datetime.timedelta(seconds=sleep_s)
+        print(f"--- Next check at {next_dt.strftime('%H:%M:%S')} (sleeping {int(sleep_s)}s) ---", flush=True)
+        try:
+            time.sleep(sleep_s)
+        except KeyboardInterrupt:
+            print("\nWATCH_STOPPED", flush=True)
+            return
+
+
+def run_once(args, symbol: str, selected_tfs: list, buy_states: set, sell_states: set):
     local_now = datetime.datetime.now().astimezone()
     tz_label = local_now.tzname() or "Local"
     print(f"{symbol} Binance Spot | {local_now.strftime('%Y-%m-%d %H:%M:%S')} {tz_label}")
