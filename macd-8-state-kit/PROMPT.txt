@@ -1,0 +1,12 @@
+I'm giving you the `macd-8-state-kit` folder (`macd_8_states.html` and `macd_monitor.py`), a read-only, zero-dependency 5-timeframe MACD(12, 26, 9) 8-state monitor with ascending BUY / descending SELL chimes and OS desktop notifications.
+
+Please do two things:
+1. Run `python3 macd_monitor.py --html macd_8_states.html` right now and show me `macd_8_states.html` (or open it in my browser).
+2. Set up a recurring 5-minute cron job (`*/5 * * * *`) that runs:
+   `python3 macd_monitor.py --symbol BTCUSDT --tfs 4h,1h,15m,5m --buy S2,S3,S6 --sell S5,S7,S8 --html macd_8_states.html`
+   On each tick, give me a concise table of 1D / 4H / 1H / 15m / 5m closed vs forming states, current price, and alignment status. The script automatically plays an ascending BUY chime or descending SELL chime + OS desktop notification once whenever my selected timeframes align, and updates `macd_8_states.html`.
+
+Notes:
+- Read-only public Binance spot market data only — never place trades or ask for API keys.
+- You can test the chimes immediately with `python3 macd_monitor.py --test-buy` or `--test-sell`.
+- Tell me if I want to change the coin (`--symbol ETHUSDT`), timeframes (`--tfs 1h,15m,5m`), or BUY/SELL candidate states (`--buy S1,S2,S3,S6 --sell S5,S7,S8`), or say "pause the cron job" to stop it.
