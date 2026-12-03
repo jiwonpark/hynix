@@ -8,8 +8,8 @@ import com.jiwon.macdmonitor.data.MarketBundle
 import com.jiwon.macdmonitor.data.MonitorConfig
 import com.jiwon.macdmonitor.data.MonitorPrefs
 import com.jiwon.macdmonitor.engine.ActionDecision
+import com.jiwon.macdmonitor.engine.AlignmentStatus
 import com.jiwon.macdmonitor.engine.EngineMode
-import com.jiwon.macdmonitor.engine.FourTfAlignmentStatus
 import com.jiwon.macdmonitor.engine.MacdEngine
 import com.jiwon.macdmonitor.engine.MacdState
 import com.jiwon.macdmonitor.engine.PlaybookRouter
@@ -35,8 +35,8 @@ data class MacdUiState(
     val bundle: MarketBundle? = null,
     val closedDecision: ActionDecision? = null,
     val formingDecision: ActionDecision? = null,
-    val closedAlignment: FourTfAlignmentStatus? = null,
-    val formingAlignment: FourTfAlignmentStatus? = null,
+    val closedAlignment: AlignmentStatus? = null,
+    val formingAlignment: AlignmentStatus? = null,
     val historyRows: List<TurnHistoryRow> = emptyList(),
     val selectedState: MacdState = MacdState.S2,
     val sortOrder: SortOrder = SortOrder.CYCLE,
@@ -86,11 +86,13 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
         _uiState.update {
-            it.copy(
-                config = freshCfg,
-                notificationsAllowed = allowed,
-                batteryUnrestricted = unrestricted,
-                nextAlarmMs = nextAlarm,
+            recomputeDecisions(
+                it.copy(
+                    config = freshCfg,
+                    notificationsAllowed = allowed,
+                    batteryUnrestricted = unrestricted,
+                    nextAlarmMs = nextAlarm,
+                ),
             )
         }
     }
@@ -227,46 +229,121 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
             lastFormingAlertMs = if (enabled) 0L else current.lastFormingAlertMs,
         )
         prefs.save(next)
-        _uiState.update { it.copy(config = next) }
+        _uiState.update { recomputeDecisions(it.copy(config = next)) }
         if (enabled) {
             refresh(silent = true)
+        }
+    }
+
+    private fun applyAlignmentCandidates(transform: (MonitorConfig) -> MonitorConfig) {
+        val current = prefs.load()
+        val updated = transform(current).copy(
+            lastUnanimousAlignment = UnanimousAlignment.NONE.name,
+            lastChecked5mCloseMs = 0L,
+            lastUnanimousCandleMs = 0L,
+            lastFormingAlertMs = 0L,
+        )
+        prefs.save(updated)
+        val app = getApplication<Application>()
+        SignalCheckWorker.syncSchedules(app, updated)
+        val existingBundle = _uiState.value.bundle
+        val finalCfg = if (existingBundle != null) {
+            SignalCheckWorker.evaluateAndNotifyUnanimous(
+                context = app,
+                prefs = prefs,
+                bundle = existingBundle,
+            )
+        } else {
+            updated
+        }
+        _uiState.update { recomputeDecisions(it.copy(config = finalCfg)) }
+    }
+
+    fun toggleAlignmentTimeframe(tf: Timeframe) {
+        applyAlignmentCandidates { cur ->
+            val nextSet = cur.alignmentTimeframes.toMutableSet()
+            if (tf in nextSet) {
+                // Keep at least 1 timeframe selected
+                if (nextSet.size <= 1) return@applyAlignmentCandidates cur
+                nextSet.remove(tf)
+            } else {
+                nextSet.add(tf)
+            }
+            cur.copy(alignmentTimeframes = nextSet)
+        }
+    }
+
+    fun toggleAlignmentBuyState(state: MacdState) {
+        applyAlignmentCandidates { cur ->
+            val nextBuy = cur.alignmentBuyStates.toMutableSet()
+            val nextSell = cur.alignmentSellStates.toMutableSet()
+            if (state in nextBuy) {
+                nextBuy.remove(state)
+            } else {
+                nextBuy.add(state)
+                // Keep BUY & SELL candidate sets mutually exclusive
+                nextSell.remove(state)
+            }
+            cur.copy(alignmentBuyStates = nextBuy, alignmentSellStates = nextSell)
+        }
+    }
+
+    fun toggleAlignmentSellState(state: MacdState) {
+        applyAlignmentCandidates { cur ->
+            val nextBuy = cur.alignmentBuyStates.toMutableSet()
+            val nextSell = cur.alignmentSellStates.toMutableSet()
+            if (state in nextSell) {
+                nextSell.remove(state)
+            } else {
+                nextSell.add(state)
+                // Keep BUY & SELL candidate sets mutually exclusive
+                nextBuy.remove(state)
+            }
+            cur.copy(alignmentBuyStates = nextBuy, alignmentSellStates = nextSell)
+        }
+    }
+
+    fun resetAlignmentCandidates() {
+        applyAlignmentCandidates { cur ->
+            cur.copy(
+                alignmentTimeframes = PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES,
+                alignmentBuyStates = PlaybookRouter.BUY_STATES,
+                alignmentSellStates = PlaybookRouter.SELL_STATES,
+            )
         }
     }
 
     fun sendTestAlignmentRingtone(isBuy: Boolean) {
         val app = getApplication<Application>()
         val st = _uiState.value
+        val cfg = st.config
         val px = st.bundle?.livePrice ?: 60000.0
-        val sampleStatus = if (isBuy) {
-            FourTfAlignmentStatus(
-                alignment = UnanimousAlignment.ALL_BUY,
-                buyCount = 4,
-                sellCount = 0,
-                h4 = MacdState.S2,
-                h1 = MacdState.S6,
-                m15 = MacdState.S2,
-                m5 = MacdState.S3,
-            )
+        val candidates = cfg.alignmentCandidates
+        val orderedTfs = candidates.orderedTimeframes
+        val samplePool = if (isBuy) {
+            MacdState.entries.filter { it in candidates.buyStates }.ifEmpty { listOf(MacdState.S2, MacdState.S3, MacdState.S6) }
         } else {
-            FourTfAlignmentStatus(
-                alignment = UnanimousAlignment.ALL_SELL,
-                buyCount = 0,
-                sellCount = 4,
-                h4 = MacdState.S8,
-                h1 = MacdState.S5,
-                m15 = MacdState.S7,
-                m5 = MacdState.S7,
-            )
+            MacdState.entries.filter { it in candidates.sellStates }.ifEmpty { listOf(MacdState.S5, MacdState.S7, MacdState.S8) }
         }
+        val samplePairs = orderedTfs.mapIndexed { idx, tf -> tf to samplePool[idx % samplePool.size] }
+        val sampleStatus = AlignmentStatus(
+            alignment = if (isBuy) UnanimousAlignment.ALL_BUY else UnanimousAlignment.ALL_SELL,
+            buyCount = if (isBuy) samplePairs.size else 0,
+            sellCount = if (isBuy) 0 else samplePairs.size,
+            totalCount = samplePairs.size,
+            statesByTf = samplePairs,
+            buyStates = candidates.buyStates.ifEmpty { PlaybookRouter.BUY_STATES },
+            sellStates = candidates.sellStates.ifEmpty { PlaybookRouter.SELL_STATES },
+        )
         SignalCheckWorker.postUnanimousAlert(
             context = app,
-            symbol = st.config.symbol,
+            symbol = cfg.symbol,
             livePrice = px,
             status = sampleStatus,
             isTest = true,
         )
-        val label = if (isBuy) "ALL-4 BUY ringtone" else "ALL-4 SELL ringtone"
-        val next = prefs.load().copy(lastAlertSummary = "Test $label played for ${st.config.symbol}")
+        val label = if (isBuy) "${sampleStatus.alignmentHeadline} ringtone" else "${sampleStatus.alignmentHeadline} ringtone"
+        val next = prefs.load().copy(lastAlertSummary = "Test $label played for ${cfg.symbol}")
         prefs.save(next)
         refreshDeviceHealth()
     }
@@ -344,18 +421,10 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
             invalidationHigh = cfg.invalidationHigh,
             supportLow = cfg.supportLow,
         )
-        val closedAlignment = PlaybookRouter.evaluateFourTfAlignment(
-            h4 = h4c.state,
-            h1 = h1c.state,
-            m15 = m15c.state,
-            m5 = m5c.state,
-        )
-        val formingAlignment = PlaybookRouter.evaluateFourTfAlignment(
-            h4 = h4f.state,
-            h1 = h1f.state,
-            m15 = m15f.state,
-            m5 = m5f.state,
-        )
+        val closedStatesMap = bundle.snapshots.mapValues { (_, snap) -> snap.closed.state }
+        val formingStatesMap = bundle.snapshots.mapValues { (_, snap) -> snap.forming.state }
+        val closedAlignment = PlaybookRouter.evaluateAlignment(closedStatesMap, cfg.alignmentCandidates)
+        val formingAlignment = PlaybookRouter.evaluateAlignment(formingStatesMap, cfg.alignmentCandidates)
         val history = MacdEngine.buildCausal5mHistory(bundle.seriesByTf, cfg.engineMode, maxRows = 24)
         return state.copy(
             closedDecision = closedDecision,

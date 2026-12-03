@@ -31,7 +31,7 @@ import com.jiwon.macdmonitor.data.BinanceRepository
 import com.jiwon.macdmonitor.data.MarketBundle
 import com.jiwon.macdmonitor.data.MonitorConfig
 import com.jiwon.macdmonitor.data.MonitorPrefs
-import com.jiwon.macdmonitor.engine.FourTfAlignmentStatus
+import com.jiwon.macdmonitor.engine.AlignmentStatus
 import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.UnanimousAlignment
@@ -292,10 +292,10 @@ class SignalCheckWorker(
 
                 val buyAlign = NotificationChannel(
                     BUY_ALIGN_CHANNEL_ID,
-                    "4-TF All-Buy Alignment Chime",
+                    "Multi-TF All-Buy Alignment Chime",
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
-                    description = "Ascending bullish chime when 4H, 1H, 15m & 5m align in BUY states (S2/S3/S6)"
+                    description = "Ascending bullish chime when selected timeframes all align in your BUY candidate states"
                     setSound(rawToneUri(context, R.raw.tone_buy_align), notifSoundAttrs)
                     enableVibration(true)
                     vibrationPattern = longArrayOf(0L, 120L, 80L, 220L)
@@ -304,10 +304,10 @@ class SignalCheckWorker(
 
                 val sellAlign = NotificationChannel(
                     SELL_ALIGN_CHANNEL_ID,
-                    "4-TF All-Sell Alignment Chime",
+                    "Multi-TF All-Sell Alignment Chime",
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
-                    description = "Descending bearish chime when 4H, 1H, 15m & 5m align in SELL states (S5/S7/S8)"
+                    description = "Descending bearish chime when selected timeframes all align in your SELL candidate states"
                     setSound(rawToneUri(context, R.raw.tone_sell_align), notifSoundAttrs)
                     enableVibration(true)
                     vibrationPattern = longArrayOf(0L, 200L, 100L, 200L, 100L, 320L)
@@ -333,8 +333,9 @@ class SignalCheckWorker(
         }
 
         /**
-         * Shared thread-safe evaluator for 4-TF unanimous alignment (4H · 1H · 15m · 5m).
-         * Checks closed candles with up to 15m Doze catch-up, plus optional forming-bar alerts.
+         * Shared thread-safe evaluator for multi-TF unanimous alignment using user-selected candidate
+         * timeframes and BUY/SELL states. Checks closed candles with up to 15m Doze catch-up,
+         * plus optional forming-bar alerts.
          */
         fun evaluateAndNotifyUnanimous(
             context: Context,
@@ -343,19 +344,21 @@ class SignalCheckWorker(
             syncPersist: Boolean = false,
         ): MonitorConfig = synchronized(evalLock) {
             val fresh = prefs.load()
+            val candidates = fresh.alignmentCandidates
             val prevAlign = runCatching { UnanimousAlignment.valueOf(fresh.lastUnanimousAlignment) }
                 .getOrDefault(UnanimousAlignment.NONE)
 
-            val catchUp = PlaybookRouter.evaluateFourTfAlignmentWithCatchUp(
+            val catchUp = PlaybookRouter.evaluateAlignmentWithCatchUp(
                 seriesByTf = bundle.seriesByTf,
                 lastChecked5mCloseMs = fresh.lastChecked5mCloseMs,
                 lastUnanimousAlignment = prevAlign,
                 lastAlertedCandleMs = fresh.lastUnanimousCandleMs,
+                candidates = candidates,
             ) ?: return@synchronized fresh
 
             var updated = fresh
 
-            // 1. Primary: Closed-candle 4-TF unanimous alignment (with Doze catch-up)
+            // 1. Primary: Closed-candle unanimous alignment (with Doze catch-up)
             val triggered = catchUp.triggeredStatus
             if (triggered != null && fresh.unanimousAlertEnabled) {
                 if (!canPostNotifications(context)) {
@@ -376,7 +379,7 @@ class SignalCheckWorker(
                 )
                 val nowStr = formatNowLocal()
                 val tag = if (candleTimeLabel != null) " (${candleTimeLabel} close)" else ""
-                val summary = "$nowStr · ${fresh.symbol} ${PlaybookRouter.formatPrice(bundle.livePrice)} · ${triggered.alignment.label}$tag (${triggered.summaryLine})"
+                val summary = "$nowStr · ${fresh.symbol} ${PlaybookRouter.formatPrice(bundle.livePrice)} · ${triggered.alignmentHeadline}$tag (${triggered.summaryLine})"
                 updated = updated.copy(
                     lastUnanimousAlignment = catchUp.latest.alignment.name,
                     lastChecked5mCloseMs = catchUp.latest5mCloseMs,
@@ -397,18 +400,14 @@ class SignalCheckWorker(
                 )
             }
 
-            // 2. Optional: Live forming-candle 4-TF alignment preview (with 5-minute cooldown)
+            // 2. Optional: Live forming-candle unanimous alignment preview (with 5-minute cooldown)
             if (fresh.unanimousAlertEnabled &&
                 fresh.unanimousIncludeForming &&
                 catchUp.latest.alignment == UnanimousAlignment.NONE &&
                 canPostNotifications(context)
             ) {
-                val formingStatus = PlaybookRouter.evaluateFourTfAlignment(
-                    h4 = bundle.snapshots.getValue(Timeframe.H4).forming.state,
-                    h1 = bundle.snapshots.getValue(Timeframe.H1).forming.state,
-                    m15 = bundle.snapshots.getValue(Timeframe.M15).forming.state,
-                    m5 = bundle.snapshots.getValue(Timeframe.M5).forming.state,
-                )
+                val formingMap = bundle.snapshots.mapValues { (_, snap) -> snap.forming.state }
+                val formingStatus = PlaybookRouter.evaluateAlignment(formingMap, candidates)
                 val nowMs = System.currentTimeMillis()
                 if (formingStatus.alignment != UnanimousAlignment.NONE &&
                     nowMs - updated.lastFormingAlertMs >= FORMING_COOLDOWN_MS
@@ -421,7 +420,7 @@ class SignalCheckWorker(
                         isFormingPreview = true,
                     )
                     val nowStr = formatNowLocal()
-                    val summary = "$nowStr · ${fresh.symbol} ${PlaybookRouter.formatPrice(bundle.livePrice)} · Forming ${formingStatus.alignment.label} (${formingStatus.summaryLine})"
+                    val summary = "$nowStr · ${fresh.symbol} ${PlaybookRouter.formatPrice(bundle.livePrice)} · Forming ${formingStatus.alignmentHeadline} (${formingStatus.summaryLine})"
                     updated = updated.copy(
                         lastFormingAlertMs = nowMs,
                         lastAlertSummary = summary,
@@ -441,7 +440,7 @@ class SignalCheckWorker(
             context: Context,
             symbol: String,
             livePrice: Double,
-            status: FourTfAlignmentStatus,
+            status: AlignmentStatus,
             isTest: Boolean = false,
             isFormingPreview: Boolean = false,
             delayedCandleTime: String? = null,
@@ -456,17 +455,13 @@ class SignalCheckWorker(
                 isFormingPreview -> "Forming · "
                 else -> ""
             }
-            val title = if (isBuy) {
-                "${prefix}ALL-4 BUY ALIGNED · $symbol (${PlaybookRouter.formatPrice(livePrice)})"
-            } else {
-                "${prefix}ALL-4 SELL ALIGNED · $symbol (${PlaybookRouter.formatPrice(livePrice)})"
-            }
+            val title = "${prefix}${status.alignmentHeadline} ALIGNED · $symbol (${PlaybookRouter.formatPrice(livePrice)})"
             val timingNote = when {
-                isFormingPreview -> "Forming candles currently align"
+                isFormingPreview -> "Forming candles align (${status.totalCount} TF)"
                 delayedCandleTime != null -> "Closed aligned at $delayedCandleTime (delayed wake)"
-                else -> "All 4 TFs closed aligned"
+                else -> "All ${status.totalCount} selected TFs closed aligned"
             }
-            val statesDesc = if (isBuy) "BUY (S2/S3/S6)" else "SELL (S5/S7/S8)"
+            val statesDesc = if (isBuy) "BUY (${status.buyStatesLabel})" else "SELL (${status.sellStatesLabel})"
             val body = "$timingNote in $statesDesc: ${status.summaryLine}"
 
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

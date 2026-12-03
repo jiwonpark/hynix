@@ -1,8 +1,12 @@
 package com.jiwon.macdmonitor.data
 
 import android.content.Context
+import com.jiwon.macdmonitor.engine.AlignmentCandidates
 import com.jiwon.macdmonitor.engine.EngineMode
+import com.jiwon.macdmonitor.engine.MacdState
+import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.PositionSide
+import com.jiwon.macdmonitor.engine.Timeframe
 
 data class MonitorConfig(
     val symbol: String = "BTCUSDT",
@@ -14,6 +18,9 @@ data class MonitorConfig(
     val backgroundIntervalMinutes: Int = 5,
     val unanimousAlertEnabled: Boolean = true,
     val unanimousIncludeForming: Boolean = false,
+    val alignmentTimeframes: Set<Timeframe> = PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES,
+    val alignmentBuyStates: Set<MacdState> = PlaybookRouter.BUY_STATES,
+    val alignmentSellStates: Set<MacdState> = PlaybookRouter.SELL_STATES,
     val lastUnanimousAlignment: String = "NONE",
     val lastChecked5mCloseMs: Long = 0L,
     val lastUnanimousCandleMs: Long = 0L,
@@ -24,6 +31,13 @@ data class MonitorConfig(
     val lastBgCheckSource: String = "",
     val lastBgError: String? = null,
 ) {
+    val alignmentCandidates: AlignmentCandidates
+        get() = AlignmentCandidates(
+            timeframes = alignmentTimeframes,
+            buyStates = alignmentBuyStates,
+            sellStates = alignmentSellStates,
+        )
+
     val isAnyBackgroundAlertEnabled: Boolean
         get() = unanimousAlertEnabled || backgroundEnabled
 
@@ -33,6 +47,22 @@ data class MonitorConfig(
 
 class MonitorPrefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("macd_8state_prefs", Context.MODE_PRIVATE)
+
+    private fun parseTimeframes(raw: String?): Set<Timeframe> {
+        if (raw == null) return PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES
+        val parsed = raw.split(",")
+            .mapNotNull { token -> runCatching { Timeframe.valueOf(token.trim()) }.getOrNull() }
+            .toSet()
+        return parsed.ifEmpty { PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES }
+    }
+
+    private fun parseStates(raw: String?, defaultSet: Set<MacdState>): Set<MacdState> {
+        if (raw == null) return defaultSet
+        if (raw.isBlank()) return emptySet()
+        return raw.split(",")
+            .mapNotNull { token -> runCatching { MacdState.valueOf(token.trim()) }.getOrNull() }
+            .toSet()
+    }
 
     fun load(): MonitorConfig = MonitorConfig(
         symbol = prefs.getString("symbol", "BTCUSDT") ?: "BTCUSDT",
@@ -54,6 +84,9 @@ class MonitorPrefs(context: Context) {
         },
         unanimousAlertEnabled = prefs.getBoolean("unanimous_alert_enabled", true),
         unanimousIncludeForming = prefs.getBoolean("unanimous_include_forming", false),
+        alignmentTimeframes = parseTimeframes(prefs.getString("align_timeframes", null)),
+        alignmentBuyStates = parseStates(prefs.getString("align_buy_states", null), PlaybookRouter.BUY_STATES),
+        alignmentSellStates = parseStates(prefs.getString("align_sell_states", null), PlaybookRouter.SELL_STATES),
         lastUnanimousAlignment = prefs.getString("last_unanimous_align", "NONE") ?: "NONE",
         lastChecked5mCloseMs = prefs.getLong("last_checked_5m_ms", 0L),
         lastUnanimousCandleMs = prefs.getLong("last_unanimous_candle_ms", 0L),
@@ -75,6 +108,18 @@ class MonitorPrefs(context: Context) {
         .putInt("bg_interval_min", config.backgroundIntervalMinutes)
         .putBoolean("unanimous_alert_enabled", config.unanimousAlertEnabled)
         .putBoolean("unanimous_include_forming", config.unanimousIncludeForming)
+        .putString(
+            "align_timeframes",
+            Timeframe.entries.filter { it in config.alignmentTimeframes }.joinToString(",") { it.name },
+        )
+        .putString(
+            "align_buy_states",
+            MacdState.entries.filter { it in config.alignmentBuyStates }.joinToString(",") { it.name },
+        )
+        .putString(
+            "align_sell_states",
+            MacdState.entries.filter { it in config.alignmentSellStates }.joinToString(",") { it.name },
+        )
         .putString("last_unanimous_align", config.lastUnanimousAlignment)
         .putLong("last_checked_5m_ms", config.lastChecked5mCloseMs)
         .putLong("last_unanimous_candle_ms", config.lastUnanimousCandleMs)

@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,10 +41,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.jiwon.macdmonitor.BuildConfig
+import com.jiwon.macdmonitor.engine.MacdState
+import com.jiwon.macdmonitor.engine.PlaybookRouter
+import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.UnanimousAlignment
 import com.jiwon.macdmonitor.monitor.SignalCheckWorker
 import com.jiwon.macdmonitor.ui.MacdUiState
@@ -67,12 +73,18 @@ import com.jiwon.macdmonitor.ui.theme.WarnAmber
 import com.jiwon.macdmonitor.ui.theme.WarnGold
 
 private const val PRIVACY_POLICY_URL = "https://control.jiwonova.com/macd-8-state/privacy.html"
+private val ALIGNMENT_SYMBOLS = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT")
 
 @Composable
 fun AlertsScreen(
     uiState: MacdUiState,
+    onSelectSymbol: (String) -> Unit,
     onToggleUnanimous: (Boolean) -> Unit,
     onToggleIncludeForming: (Boolean) -> Unit,
+    onToggleAlignmentTimeframe: (Timeframe) -> Unit,
+    onToggleAlignmentBuyState: (MacdState) -> Unit,
+    onToggleAlignmentSellState: (MacdState) -> Unit,
+    onResetAlignmentCandidates: () -> Unit,
     onTestAlignmentTone: (Boolean) -> Unit,
     onToggleBackground: (Boolean) -> Unit,
     onSelectInterval: (Int) -> Unit,
@@ -135,6 +147,10 @@ fun AlertsScreen(
     }
     val closedAlign = uiState.closedAlignment
     val formingAlign = uiState.formingAlignment
+    val candidates = uiState.config.alignmentCandidates
+    val isDefaultCandidates = uiState.config.alignmentTimeframes == PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES &&
+        uiState.config.alignmentBuyStates == PlaybookRouter.BUY_STATES &&
+        uiState.config.alignmentSellStates == PlaybookRouter.SELL_STATES
 
     LazyColumn(
         modifier = Modifier
@@ -193,7 +209,6 @@ fun AlertsScreen(
                     )
                     Spacer(Modifier.height(6.dp))
 
-                    // Row 1: Notification permission
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -227,7 +242,6 @@ fun AlertsScreen(
 
                     Spacer(Modifier.height(6.dp))
 
-                    // Row 2: Background engine schedule + last check
                     val engineText = when {
                         !uiState.config.isAnyBackgroundAlertEnabled -> "PAUSED (turn on an alert below)"
                         uiState.config.shouldUseFiveMinuteAlarm -> {
@@ -268,7 +282,6 @@ fun AlertsScreen(
 
                     Spacer(Modifier.height(6.dp))
 
-                    // Row 3: Battery optimization mode (critical on Samsung One UI)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -319,7 +332,7 @@ fun AlertsScreen(
                     )
                 }
 
-                // 4-TF Unanimous Buy / Sell Alignment Ringtone Card
+                // Multi-TF Unanimous Buy / Sell Alignment Ringtone & Candidate Selector Card
                 val alignAccent = when (closedAlign?.alignment) {
                     UnanimousAlignment.ALL_BUY -> BullBright
                     UnanimousAlignment.ALL_SELL -> BearBright
@@ -339,7 +352,7 @@ fun AlertsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "4-TF Unanimous Buy / Sell Ringtone",
+                                text = "Unanimous Buy / Sell Alignment Ringtone",
                                 fontFamily = HtmlSansFont,
                                 color = TerminalText,
                                 fontSize = 13.5.sp,
@@ -347,7 +360,7 @@ fun AlertsScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Checks every 5m close (+ 15m Doze catch-up). Ascending BUY chime on 4× S2/S3/S6; descending SELL chime on 4× S5/S7/S8.",
+                                text = "Select which symbol, timeframes, and S1–S8 states qualify for ascending BUY or descending SELL alignment alerts.",
                                 fontFamily = HtmlSansFont,
                                 color = TerminalMuted,
                                 fontSize = 11.5.sp,
@@ -370,7 +383,120 @@ fun AlertsScreen(
                             ),
                         )
                     }
+
                     Spacer(Modifier.height(8.dp))
+
+                    // Candidate 1: Monitored Symbol
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Symbol",
+                            fontFamily = HtmlSansFont,
+                            color = TerminalMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        HtmlToggleGroup(
+                            options = ALIGNMENT_SYMBOLS,
+                            selected = uiState.config.symbol,
+                            labelOf = { it.removeSuffix("USDT") },
+                            onSelect = onSelectSymbol,
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    // Candidate 2: Timeframes (multi-select, min 1)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Candidate Timeframes (${candidates.orderedTimeframes.size} selected)",
+                            fontFamily = HtmlSansFont,
+                            color = TerminalMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (!isDefaultCandidates) {
+                            Text(
+                                text = "Reset Defaults",
+                                fontFamily = HtmlSansFont,
+                                color = TerminalAccent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onResetAlignmentCandidates() }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Timeframe.entries.forEach { tf ->
+                            val selected = tf in uiState.config.alignmentTimeframes
+                            CandidateChip(
+                                primary = tf.label,
+                                secondary = tf.role,
+                                selected = selected,
+                                activeBorder = TerminalAccent,
+                                activeBg = TerminalAccent.copy(alpha = 0.20f),
+                                activeText = TerminalAccent,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onToggleAlignmentTimeframe(tf) },
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    // Candidate 3: BUY States (S1..S8)
+                    Text(
+                        text = "BUY Candidate States (${candidates.buyStatesLabel})",
+                        fontFamily = HtmlSansFont,
+                        color = BullBright,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    StateCandidateGrid(
+                        selectedStates = uiState.config.alignmentBuyStates,
+                        activeBorder = BullBright,
+                        activeBg = BullGreen.copy(alpha = 0.24f),
+                        activeText = BullBright,
+                        onToggleState = onToggleAlignmentBuyState,
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+
+                    // Candidate 4: SELL States (S1..S8)
+                    Text(
+                        text = "SELL Candidate States (${candidates.sellStatesLabel})",
+                        fontFamily = HtmlSansFont,
+                        color = BearBright,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    StateCandidateGrid(
+                        selectedStates = uiState.config.alignmentSellStates,
+                        activeBorder = BearBright,
+                        activeBg = BearRed.copy(alpha = 0.24f),
+                        activeText = BearBright,
+                        onToggleState = onToggleAlignmentSellState,
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+
+                    // Trigger Mode (Closed Only vs Closed + Forming)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -390,12 +516,14 @@ fun AlertsScreen(
                             onSelect = onToggleIncludeForming,
                         )
                     }
+
                     if (closedAlign != null) {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(7.dp))
+                        val n = closedAlign.totalCount
                         val statusText = when (closedAlign.alignment) {
-                            UnanimousAlignment.ALL_BUY -> "CLOSED ACTIVE: ALL-4 BUY · ${closedAlign.summaryLine}"
-                            UnanimousAlignment.ALL_SELL -> "CLOSED ACTIVE: ALL-4 SELL · ${closedAlign.summaryLine}"
-                            UnanimousAlignment.NONE -> "Closed: ${closedAlign.buyCount}/4 BUY · ${closedAlign.sellCount}/4 SELL (${closedAlign.summaryLine})"
+                            UnanimousAlignment.ALL_BUY -> "CLOSED ACTIVE: ${closedAlign.alignmentHeadline} · ${closedAlign.summaryLine}"
+                            UnanimousAlignment.ALL_SELL -> "CLOSED ACTIVE: ${closedAlign.alignmentHeadline} · ${closedAlign.summaryLine}"
+                            UnanimousAlignment.NONE -> "Closed: ${closedAlign.buyCount}/$n BUY · ${closedAlign.sellCount}/$n SELL (${closedAlign.summaryLine})"
                         }
                         val statusColor = when (closedAlign.alignment) {
                             UnanimousAlignment.ALL_BUY -> BullBright
@@ -411,7 +539,7 @@ fun AlertsScreen(
                         )
                         if (formingAlign != null && formingAlign.alignment != UnanimousAlignment.NONE) {
                             Text(
-                                text = "Forming: ${formingAlign.alignment.label} (${formingAlign.summaryLine})",
+                                text = "Forming: ${formingAlign.alignmentHeadline} (${formingAlign.summaryLine})",
                                 fontFamily = HtmlMonoFont,
                                 color = if (formingAlign.alignment == UnanimousAlignment.ALL_BUY) BullBright else BearBright,
                                 fontSize = 10.5.sp,
@@ -419,6 +547,7 @@ fun AlertsScreen(
                             )
                         }
                     }
+
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         HtmlButton(
@@ -665,5 +794,87 @@ fun AlertsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StateCandidateGrid(
+    selectedStates: Set<MacdState>,
+    activeBorder: Color,
+    activeBg: Color,
+    activeText: Color,
+    onToggleState: (MacdState) -> Unit,
+) {
+    val firstRow = listOf(MacdState.S1, MacdState.S2, MacdState.S3, MacdState.S4)
+    val secondRow = listOf(MacdState.S5, MacdState.S6, MacdState.S7, MacdState.S8)
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        listOf(firstRow, secondRow).forEach { rowStates ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                rowStates.forEach { state ->
+                    val isSelected = state in selectedStates
+                    CandidateChip(
+                        primary = state.name,
+                        secondary = state.code,
+                        selected = isSelected,
+                        activeBorder = activeBorder,
+                        activeBg = activeBg,
+                        activeText = activeText,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onToggleState(state) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CandidateChip(
+    primary: String,
+    secondary: String,
+    selected: Boolean,
+    activeBorder: Color,
+    activeBg: Color,
+    activeText: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val bg = if (selected) activeBg else TerminalCard
+    val border = if (selected) activeBorder else TerminalBorder
+    val primaryColor = if (selected) activeText else TerminalMuted
+    val secondaryColor = if (selected) activeText.copy(alpha = 0.85f) else TerminalMuted.copy(alpha = 0.65f)
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = primary,
+            fontFamily = HtmlMonoFont,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = primaryColor,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = secondary,
+            fontFamily = HtmlMonoFont,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Medium,
+            color = secondaryColor,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

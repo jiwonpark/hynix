@@ -197,8 +197,13 @@ fun MacdApp(viewModel: MacdViewModel = viewModel()) {
                 AppTab.GUIDE -> GuideScreen()
                 AppTab.ALERTS -> AlertsScreen(
                     uiState = uiState,
+                    onSelectSymbol = viewModel::setSymbol,
                     onToggleUnanimous = viewModel::setUnanimousAlertEnabled,
                     onToggleIncludeForming = viewModel::setUnanimousIncludeForming,
+                    onToggleAlignmentTimeframe = viewModel::toggleAlignmentTimeframe,
+                    onToggleAlignmentBuyState = viewModel::toggleAlignmentBuyState,
+                    onToggleAlignmentSellState = viewModel::toggleAlignmentSellState,
+                    onResetAlignmentCandidates = viewModel::resetAlignmentCandidates,
                     onTestAlignmentTone = viewModel::sendTestAlignmentRingtone,
                     onToggleBackground = viewModel::setBackgroundMonitor,
                     onSelectInterval = viewModel::setBackgroundInterval,

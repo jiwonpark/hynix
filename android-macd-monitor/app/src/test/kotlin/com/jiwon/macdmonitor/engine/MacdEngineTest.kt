@@ -227,7 +227,7 @@ class MacdEngineTest {
         )
 
         // 1. Fresh install (lastChecked=0): ignores historical bar1 since latest closed bar2 is NONE
-        val fresh = PlaybookRouter.evaluateFourTfAlignmentWithCatchUp(
+        val fresh = PlaybookRouter.evaluateAlignmentWithCatchUp(
             seriesByTf = series,
             lastChecked5mCloseMs = 0L,
             lastUnanimousAlignment = UnanimousAlignment.NONE,
@@ -237,7 +237,7 @@ class MacdEngineTest {
         assertEquals(null, fresh.triggeredStatus)
 
         // 2. Doze delayed wake-up after bar0 was checked: catches bar1 (5m old <= 15m window)!
-        val delayed = PlaybookRouter.evaluateFourTfAlignmentWithCatchUp(
+        val delayed = PlaybookRouter.evaluateAlignmentWithCatchUp(
             seriesByTf = series,
             lastChecked5mCloseMs = m5Series[0].candle.closeTimeMs,
             lastUnanimousAlignment = UnanimousAlignment.NONE,
@@ -249,7 +249,7 @@ class MacdEngineTest {
         assertTrue(delayed.isDelayedCatchUp)
 
         // 3. Already alerted on bar1 -> does NOT duplicate
-        val dedup = PlaybookRouter.evaluateFourTfAlignmentWithCatchUp(
+        val dedup = PlaybookRouter.evaluateAlignmentWithCatchUp(
             seriesByTf = series,
             lastChecked5mCloseMs = m5Series[0].candle.closeTimeMs,
             lastUnanimousAlignment = UnanimousAlignment.NONE,
@@ -264,7 +264,7 @@ class MacdEngineTest {
             makeTimedPoint(MacdState.S7, t0 + 2 * m5Ms, m5Ms),
             makeTimedPoint(MacdState.S7, t0 + 3 * m5Ms, m5Ms), // forming
         )
-        val liveRes = PlaybookRouter.evaluateFourTfAlignmentWithCatchUp(
+        val liveRes = PlaybookRouter.evaluateAlignmentWithCatchUp(
             seriesByTf = series + (Timeframe.M5 to m5Live),
             lastChecked5mCloseMs = m5Live[0].candle.closeTimeMs,
             lastUnanimousAlignment = UnanimousAlignment.NONE,
@@ -275,13 +275,53 @@ class MacdEngineTest {
         assertFalse(liveRes.isDelayedCatchUp)
 
         // 5. Staying ALL_SELL across next candle does NOT re-alert
-        val contRes = PlaybookRouter.evaluateFourTfAlignmentWithCatchUp(
+        val contRes = PlaybookRouter.evaluateAlignmentWithCatchUp(
             seriesByTf = series + (Timeframe.M5 to m5Live),
             lastChecked5mCloseMs = m5Live[1].candle.closeTimeMs,
             lastUnanimousAlignment = UnanimousAlignment.ALL_SELL,
             lastAlertedCandleMs = m5Live[1].candle.closeTimeMs,
         )!!
         assertEquals(null, contRes.triggeredStatus)
+    }
+
+    @Test
+    fun customAlignmentCandidatesSupportSubsetTimeframesAndCustomStates() {
+        val stateMap = mapOf(
+            Timeframe.D1 to MacdState.S2,
+            Timeframe.H4 to MacdState.S7,
+            Timeframe.H1 to MacdState.S1,
+            Timeframe.M15 to MacdState.S2,
+            Timeframe.M5 to MacdState.S3,
+        )
+
+        // Default 4-TF (4H·1H·15m·5m) with BUY={S2,S3,S6} is MIXED (2/4 BUY)
+        val defaultStatus = PlaybookRouter.evaluateAlignment(stateMap)
+        assertEquals(UnanimousAlignment.NONE, defaultStatus.alignment)
+        assertEquals(2, defaultStatus.buyCount)
+        assertEquals(4, defaultStatus.totalCount)
+
+        // Selecting 1H·15m·5m + adding S1 to BUY candidates -> ALL-3 BUY!
+        val intradayCandidates = AlignmentCandidates(
+            timeframes = setOf(Timeframe.H1, Timeframe.M15, Timeframe.M5),
+            buyStates = setOf(MacdState.S1, MacdState.S2, MacdState.S3, MacdState.S6),
+            sellStates = setOf(MacdState.S5, MacdState.S7),
+        )
+        val customStatus = PlaybookRouter.evaluateAlignment(stateMap, intradayCandidates)
+        assertEquals(UnanimousAlignment.ALL_BUY, customStatus.alignment)
+        assertEquals("ALL-3 BUY", customStatus.alignmentHeadline)
+        assertEquals("1H:S1 · 15m:S2 · 5m:S3", customStatus.summaryLine)
+        assertEquals(3, customStatus.buyCount)
+        assertEquals(3, customStatus.totalCount)
+
+        // Clearing BUY states disables BUY alignment cleanly without false matches
+        val sellOnlyCandidates = AlignmentCandidates(
+            timeframes = setOf(Timeframe.M15, Timeframe.M5),
+            buyStates = emptySet(),
+            sellStates = setOf(MacdState.S7),
+        )
+        val sellOnlyStatus = PlaybookRouter.evaluateAlignment(stateMap, sellOnlyCandidates)
+        assertEquals(UnanimousAlignment.NONE, sellOnlyStatus.alignment)
+        assertEquals(0, sellOnlyStatus.buyCount)
     }
 
     @Test

@@ -56,98 +56,167 @@ data class ActionDecision(
 )
 
 enum class UnanimousAlignment(val label: String) {
-    ALL_BUY("ALL-4 BUY"),
-    ALL_SELL("ALL-4 SELL"),
+    ALL_BUY("ALL BUY"),
+    ALL_SELL("ALL SELL"),
     NONE("MIXED"),
 }
 
-data class FourTfAlignmentStatus(
+data class AlignmentCandidates(
+    val timeframes: Set<Timeframe> = PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES,
+    val buyStates: Set<MacdState> = PlaybookRouter.BUY_STATES,
+    val sellStates: Set<MacdState> = PlaybookRouter.SELL_STATES,
+) {
+    val orderedTimeframes: List<Timeframe>
+        get() = Timeframe.entries.filter { it in timeframes }.ifEmpty {
+            Timeframe.entries.filter { it in PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES }
+        }
+
+    val buyStatesLabel: String
+        get() = MacdState.entries.filter { it in buyStates }.joinToString("/") { it.name }.ifEmpty { "none" }
+
+    val sellStatesLabel: String
+        get() = MacdState.entries.filter { it in sellStates }.joinToString("/") { it.name }.ifEmpty { "none" }
+}
+
+data class AlignmentStatus(
     val alignment: UnanimousAlignment,
     val buyCount: Int,
     val sellCount: Int,
-    val h4: MacdState,
-    val h1: MacdState,
-    val m15: MacdState,
-    val m5: MacdState,
+    val totalCount: Int,
+    val statesByTf: List<Pair<Timeframe, MacdState>>,
+    val buyStates: Set<MacdState> = PlaybookRouter.BUY_STATES,
+    val sellStates: Set<MacdState> = PlaybookRouter.SELL_STATES,
 ) {
     val summaryLine: String
-        get() = "4H:${h4.name} · 1H:${h1.name} · 15m:${m15.name} · 5m:${m5.name}"
+        get() = statesByTf.joinToString(" · ") { (tf, st) -> "${tf.label}:${st.name}" }
+
+    val alignmentHeadline: String
+        get() = when (alignment) {
+            UnanimousAlignment.ALL_BUY -> "ALL-$totalCount BUY"
+            UnanimousAlignment.ALL_SELL -> "ALL-$totalCount SELL"
+            UnanimousAlignment.NONE -> "MIXED"
+        }
+
+    val buyStatesLabel: String
+        get() = MacdState.entries.filter { it in buyStates }.joinToString("/") { it.name }.ifEmpty { "none" }
+
+    val sellStatesLabel: String
+        get() = MacdState.entries.filter { it in sellStates }.joinToString("/") { it.name }.ifEmpty { "none" }
 }
 
 data class UnanimousCatchUpResult(
-    val latest: FourTfAlignmentStatus,
+    val latest: AlignmentStatus,
     val latest5mCloseMs: Long,
-    val triggeredStatus: FourTfAlignmentStatus?,
+    val triggeredStatus: AlignmentStatus?,
     val triggeredCandleCloseMs: Long,
     val isDelayedCatchUp: Boolean,
 )
 
 object PlaybookRouter {
 
-    /** Bullish action states: Early Bullish Reversal (S2), Strong Uptrend (S3), Pullback Exhausting Dip-Buy (S6). */
+    /** Default timeframes checked for unanimous alignment: 4H · 1H · 15m · 5m. */
+    val DEFAULT_ALIGNMENT_TIMEFRAMES: Set<Timeframe> = setOf(
+        Timeframe.H4,
+        Timeframe.H1,
+        Timeframe.M15,
+        Timeframe.M5,
+    )
+
+    /** Default bullish candidate states: Early Bullish Reversal (S2), Strong Uptrend (S3), Pullback Exhausting Dip-Buy (S6). */
     val BUY_STATES: Set<MacdState> = setOf(MacdState.S2, MacdState.S3, MacdState.S6)
 
-    /** Bearish action states: Pullback Rollover (S5), Strong Downtrend (S7), Fading Bounce / Fade Short (S8). */
+    /** Default bearish candidate states: Pullback Rollover (S5), Strong Downtrend (S7), Fading Bounce / Fade Short (S8). */
     val SELL_STATES: Set<MacdState> = setOf(MacdState.S5, MacdState.S7, MacdState.S8)
+
+    fun evaluateAlignment(
+        statesByTf: Map<Timeframe, MacdState>,
+        candidates: AlignmentCandidates = AlignmentCandidates(),
+    ): AlignmentStatus {
+        val ordered = candidates.orderedTimeframes.mapNotNull { tf ->
+            statesByTf[tf]?.let { tf to it }
+        }
+        val total = ordered.size
+        val buys = ordered.count { (_, st) -> st in candidates.buyStates }
+        val sells = ordered.count { (_, st) -> st in candidates.sellStates }
+        val alignment = when {
+            total > 0 && candidates.buyStates.isNotEmpty() && buys == total -> UnanimousAlignment.ALL_BUY
+            total > 0 && candidates.sellStates.isNotEmpty() && sells == total -> UnanimousAlignment.ALL_SELL
+            else -> UnanimousAlignment.NONE
+        }
+        return AlignmentStatus(
+            alignment = alignment,
+            buyCount = buys,
+            sellCount = sells,
+            totalCount = total,
+            statesByTf = ordered,
+            buyStates = candidates.buyStates,
+            sellStates = candidates.sellStates,
+        )
+    }
 
     fun evaluateFourTfAlignment(
         h4: MacdState,
         h1: MacdState,
         m15: MacdState,
         m5: MacdState,
-    ): FourTfAlignmentStatus {
-        val states = listOf(h4, h1, m15, m5)
-        val buys = states.count { it in BUY_STATES }
-        val sells = states.count { it in SELL_STATES }
-        val alignment = when {
-            buys == 4 -> UnanimousAlignment.ALL_BUY
-            sells == 4 -> UnanimousAlignment.ALL_SELL
-            else -> UnanimousAlignment.NONE
-        }
-        return FourTfAlignmentStatus(
-            alignment = alignment,
-            buyCount = buys,
-            sellCount = sells,
-            h4 = h4,
-            h1 = h1,
-            m15 = m15,
-            m5 = m5,
-        )
-    }
+        buyStates: Set<MacdState> = BUY_STATES,
+        sellStates: Set<MacdState> = SELL_STATES,
+    ): AlignmentStatus = evaluateAlignment(
+        statesByTf = mapOf(
+            Timeframe.H4 to h4,
+            Timeframe.H1 to h1,
+            Timeframe.M15 to m15,
+            Timeframe.M5 to m5,
+        ),
+        candidates = AlignmentCandidates(
+            timeframes = DEFAULT_ALIGNMENT_TIMEFRAMES,
+            buyStates = buyStates,
+            sellStates = sellStates,
+        ),
+    )
 
     /**
-     * Evaluates causal 4-TF alignment across closed 5m candles since [lastChecked5mCloseMs].
+     * Evaluates causal multi-TF alignment across closed 5m candle boundaries since [lastChecked5mCloseMs]
+     * using the user's selected [candidates] (timeframes, BUY states, and SELL states).
      * Prevents missed notifications when Android Doze or Samsung battery management delays a
-     * background wake-up by a few minutes past a brief 5-minute alignment window (up to [maxCatchUpMs]).
+     * background wake-up by a few minutes past a brief alignment window (up to [maxCatchUpMs]).
      */
-    fun evaluateFourTfAlignmentWithCatchUp(
+    fun evaluateAlignmentWithCatchUp(
         seriesByTf: Map<Timeframe, List<MacdPoint>>,
         lastChecked5mCloseMs: Long,
         lastUnanimousAlignment: UnanimousAlignment,
         lastAlertedCandleMs: Long,
+        candidates: AlignmentCandidates = AlignmentCandidates(),
         maxCatchUpMs: Long = 15L * 60_000L,
     ): UnanimousCatchUpResult? {
-        val s4h = seriesByTf[Timeframe.H4] ?: return null
-        val s1h = seriesByTf[Timeframe.H1] ?: return null
-        val s15 = seriesByTf[Timeframe.M15] ?: return null
         val s5 = seriesByTf[Timeframe.M5] ?: return null
         if (s5.size < 2) return null
+        val selectedTfs = candidates.orderedTimeframes
+        for (tf in selectedTfs) {
+            if (seriesByTf[tf].isNullOrEmpty()) return null
+        }
 
         val completed5m = s5.dropLast(1)
         val latest5m = completed5m.last()
 
-        fun statusAt(m5: MacdPoint): FourTfAlignmentStatus? {
+        fun statusAt(m5: MacdPoint): AlignmentStatus? {
             val boundaryMs = m5.candle.closeTimeMs + 1L
-            val h4 = MacdEngine.latestClosedAt(s4h, boundaryMs)?.state ?: return null
-            val h1 = MacdEngine.latestClosedAt(s1h, boundaryMs)?.state ?: return null
-            val m15 = MacdEngine.latestClosedAt(s15, boundaryMs)?.state ?: return null
-            return evaluateFourTfAlignment(h4 = h4, h1 = h1, m15 = m15, m5 = m5.state)
+            val stateMap = LinkedHashMap<Timeframe, MacdState>(selectedTfs.size)
+            for (tf in selectedTfs) {
+                val st = if (tf == Timeframe.M5) {
+                    m5.state
+                } else {
+                    MacdEngine.latestClosedAt(seriesByTf.getValue(tf), boundaryMs)?.state ?: return null
+                }
+                stateMap[tf] = st
+            }
+            return evaluateAlignment(stateMap, candidates)
         }
 
         val latestStatus = statusAt(latest5m) ?: return null
         val latestCloseMs = latest5m.candle.closeTimeMs
 
-        // First check after install/symbol reset: evaluate only the current latest closed bar
+        // First check after install/symbol/candidate reset: evaluate only the current latest closed bar
         if (lastChecked5mCloseMs <= 0L) {
             val shouldTrigger = latestStatus.alignment != UnanimousAlignment.NONE &&
                 latestStatus.alignment != lastUnanimousAlignment &&
@@ -177,7 +246,7 @@ object PlaybookRouter {
         }
 
         var prevAlign = lastUnanimousAlignment
-        var bestTriggerStatus: FourTfAlignmentStatus? = null
+        var bestTriggerStatus: AlignmentStatus? = null
         var bestTriggerCloseMs = 0L
 
         for (bar in unchecked) {

@@ -41,8 +41,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jiwon.macdmonitor.engine.ActionDecision
+import com.jiwon.macdmonitor.engine.AlignmentStatus
 import com.jiwon.macdmonitor.engine.EngineMode
-import com.jiwon.macdmonitor.engine.FourTfAlignmentStatus
 import com.jiwon.macdmonitor.engine.MacdState
 import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.PositionSide
@@ -486,8 +486,8 @@ private fun HtmlVerdictBar(
     livePrice: Double?,
     closedDecision: ActionDecision?,
     formingDecision: ActionDecision?,
-    closedAlignment: FourTfAlignmentStatus?,
-    formingAlignment: FourTfAlignmentStatus?,
+    closedAlignment: AlignmentStatus?,
+    formingAlignment: AlignmentStatus?,
     isLoading: Boolean,
 ) {
     val baseSym = symbol.removeSuffix("USDT")
@@ -574,16 +574,17 @@ private fun HtmlVerdictBar(
         )
         if (closedAlignment != null) {
             Spacer(Modifier.height(3.dp))
+            val n = closedAlignment.totalCount
             val alignText = when (closedAlignment.alignment) {
-                UnanimousAlignment.ALL_BUY -> "4-TF ALIGNMENT: ALL-4 BUY (${closedAlignment.summaryLine})"
-                UnanimousAlignment.ALL_SELL -> "4-TF ALIGNMENT: ALL-4 SELL (${closedAlignment.summaryLine})"
+                UnanimousAlignment.ALL_BUY -> "${n}-TF ALIGNMENT: ${closedAlignment.alignmentHeadline} (${closedAlignment.summaryLine})"
+                UnanimousAlignment.ALL_SELL -> "${n}-TF ALIGNMENT: ${closedAlignment.alignmentHeadline} (${closedAlignment.summaryLine})"
                 UnanimousAlignment.NONE -> {
                     val formingNote = when (formingAlignment?.alignment) {
-                        UnanimousAlignment.ALL_BUY -> " · Forming ALL-4 BUY!"
-                        UnanimousAlignment.ALL_SELL -> " · Forming ALL-4 SELL!"
+                        UnanimousAlignment.ALL_BUY -> " · Forming ${formingAlignment.alignmentHeadline}!"
+                        UnanimousAlignment.ALL_SELL -> " · Forming ${formingAlignment.alignmentHeadline}!"
                         else -> ""
                     }
-                    "4-TF Alignment: ${closedAlignment.buyCount}/4 BUY · ${closedAlignment.sellCount}/4 SELL (${closedAlignment.summaryLine})$formingNote"
+                    "${n}-TF Alignment: ${closedAlignment.buyCount}/$n BUY · ${closedAlignment.sellCount}/$n SELL (${closedAlignment.summaryLine})$formingNote"
                 }
             }
             val alignColor = when {
