@@ -707,7 +707,7 @@ private fun HtmlEightStateTable(
                 .background(TerminalBorder),
         )
 
-        // Exact HTML <tbody> rows with 4dp left accent bar & selected #38bdf8 outline
+        // Exact HTML <tbody> rows with 4dp left accent bar & state-colored selection outline matching WaveCanvas
         Column(modifier = Modifier.fillMaxWidth()) {
             orderedStates.forEachIndexed { idx, st ->
                 HtmlStateRow(
@@ -737,12 +737,12 @@ private fun HtmlStateRow(
     onClick: () -> Unit,
 ) {
     val accent = Color(state.accentHex)
-    val rowBg = if (selected) accent.copy(alpha = 0.24f) else Color(state.tintHex)
+    val rowBg = if (selected) accent.copy(alpha = 0.22f) else Color(state.tintHex)
     val rowModifier = Modifier
         .fillMaxWidth()
         .height(IntrinsicSize.Min)
         .background(rowBg)
-        .then(if (selected) Modifier.border(2.dp, TerminalAccent) else Modifier)
+        .then(if (selected) Modifier.border(2.dp, accent) else Modifier)
         .clickable(onClick = onClick)
 
     Row(modifier = rowModifier) {

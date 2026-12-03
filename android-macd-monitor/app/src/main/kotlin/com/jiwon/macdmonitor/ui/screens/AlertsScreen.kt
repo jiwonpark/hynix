@@ -469,9 +469,6 @@ fun AlertsScreen(
                     Spacer(Modifier.height(5.dp))
                     StateCandidateGrid(
                         selectedStates = uiState.config.alignmentBuyStates,
-                        activeBorder = BullBright,
-                        activeBg = BullGreen.copy(alpha = 0.24f),
-                        activeText = BullBright,
                         onToggleState = onToggleAlignmentBuyState,
                     )
 
@@ -488,9 +485,6 @@ fun AlertsScreen(
                     Spacer(Modifier.height(5.dp))
                     StateCandidateGrid(
                         selectedStates = uiState.config.alignmentSellStates,
-                        activeBorder = BearBright,
-                        activeBg = BearRed.copy(alpha = 0.24f),
-                        activeText = BearBright,
                         onToggleState = onToggleAlignmentSellState,
                     )
 
@@ -800,9 +794,6 @@ fun AlertsScreen(
 @Composable
 private fun StateCandidateGrid(
     selectedStates: Set<MacdState>,
-    activeBorder: Color,
-    activeBg: Color,
-    activeText: Color,
     onToggleState: (MacdState) -> Unit,
 ) {
     val firstRow = listOf(MacdState.S1, MacdState.S2, MacdState.S3, MacdState.S4)
@@ -815,13 +806,14 @@ private fun StateCandidateGrid(
             ) {
                 rowStates.forEach { state ->
                     val isSelected = state in selectedStates
+                    val stateAccent = Color(state.accentHex)
                     CandidateChip(
                         primary = state.name,
                         secondary = state.code,
                         selected = isSelected,
-                        activeBorder = activeBorder,
-                        activeBg = activeBg,
-                        activeText = activeText,
+                        activeBorder = stateAccent,
+                        activeBg = stateAccent.copy(alpha = 0.22f),
+                        activeText = stateAccent,
                         modifier = Modifier.weight(1f),
                         onClick = { onToggleState(state) },
                     )
