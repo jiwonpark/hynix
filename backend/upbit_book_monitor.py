@@ -35,8 +35,11 @@ READING = (
     "An offer that grows, or a bid that steps down, counts as sell flow. "
     "Tilt is the top of the book right now: green is more bid KRW, red is more ask KRW. "
     "Since 09:00 is Upbit's own day change, which resets at 09:00 KST. "
+    "The book is sampled four times a second, so a change between samples is not counted. "
     "Read only. No orders."
 )
+SAMPLE_SECONDS = 0.25
+SOURCE = "Upbit public orderbook websocket, sampled 4 times a second"
 
 
 def _finite(value: Any) -> Optional[float]:
@@ -304,7 +307,7 @@ class UpbitBookMonitor:
         return {
             "ok": True,
             "reading": READING,
-            "source": "Upbit public orderbook websocket",
+            "source": SOURCE,
             "connected": self.connected,
             "error": self.error,
             "server_time_ms": now_ms,
@@ -379,6 +382,8 @@ class UpbitBookMonitor:
             codes = [f"{row['market']}.{BOOK_LEVELS}" for row in markets if str(row.get("market", "")).startswith("KRW-")]
             self.watched = len(codes)
             ticker_task = asyncio.create_task(self._tickers(session, [code.split(".", 1)[0] for code in codes]))
+            pending: list[Any] = []
+            drain_task = asyncio.create_task(self._drain(pending))
             try:
                 async with session.ws_connect(WS_URL, heartbeat=20, receive_timeout=45) as socket:
                     await socket.send_json([
@@ -391,13 +396,30 @@ class UpbitBookMonitor:
                     logger.info("Upbit book monitor watching %s KRW books", len(codes))
                     async for message in socket:
                         if message.type in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
-                            self._on_message(message.data)
+                            pending.append(message.data)
                         elif message.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                             break
             finally:
                 self.connected = False
+                drain_task.cancel()
                 ticker_task.cancel()
-                await asyncio.gather(ticker_task, return_exceptions=True)
+                await asyncio.gather(drain_task, ticker_task, return_exceptions=True)
+
+    async def _drain(self, pending: list[Any]) -> None:
+        """Parse off the trading loop, and keep only the latest book per market."""
+        while True:
+            await asyncio.sleep(SAMPLE_SECONDS)
+            if len(pending) > 20000:
+                overflow = len(pending) - 5000
+                del pending[:overflow]
+                logger.warning("Upbit book monitor dropped %s queued frames", overflow)
+            if not pending:
+                continue
+            batch = pending[:]
+            pending.clear()
+            latest = await asyncio.to_thread(_coalesce_books, batch)
+            for market, message, stamp in latest:
+                self.apply_book(market, message, stamp)
 
     async def _tickers(self, session: aiohttp.ClientSession, markets: list[str]) -> None:
         while True:
@@ -438,6 +460,30 @@ async def _get_json(session: aiohttp.ClientSession, url: str, params: dict, time
             return await response.json(content_type=None)
 
     return await asyncio.wait_for(_read(), timeout)
+
+
+def _coalesce_books(batch: list[Any]) -> list[tuple[str, dict, int]]:
+    """Keep the newest frame for each market. Parsing stays off the event loop."""
+    latest: dict[str, tuple[dict, int]] = {}
+    for payload in batch:
+        if isinstance(payload, (bytes, bytearray)):
+            payload = payload.decode("utf-8", "replace")
+        try:
+            message = json.loads(payload)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(message, dict):
+            continue
+        market = _bare_market(str(message.get("code") or message.get("cd") or ""))
+        if not market.startswith("KRW-"):
+            continue
+        stamp = int(message.get("timestamp") or message.get("tms") or 0)
+        if stamp <= 0:
+            stamp = int(datetime.now(timezone.utc).timestamp() * 1000)
+        previous = latest.get(market)
+        if previous is None or stamp >= previous[1]:
+            latest[market] = (message, stamp)
+    return [(market, message, stamp) for market, (message, stamp) in latest.items()]
 
 
 def _public_row(row: dict) -> dict:

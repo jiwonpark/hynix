@@ -5,6 +5,7 @@ from pathlib import Path
 
 from backend.upbit_book_monitor import (
     UpbitBookMonitor,
+    _coalesce_books,
     accepted_market,
     in_morning_window,
     level1_ofi_krw,
@@ -99,6 +100,22 @@ class BookPressureTests(unittest.TestCase):
         monitor._on_message(payload)
         self.assertIn("KRW-DDD", monitor.books)
         self.assertAlmostEqual(monitor.books["KRW-DDD"].tilt, (10 - 22) / (10 + 22))
+
+    def test_coalesce_keeps_the_latest_book_per_market(self):
+        first = json.dumps({"code": "KRW-BTC", "timestamp": 1000, "orderbook_units": [
+            {"bid_price": 100, "bid_size": 1, "ask_price": 101, "ask_size": 1},
+        ]}).encode()
+        second = json.dumps({"code": "KRW-BTC", "timestamp": 2000, "orderbook_units": [
+            {"bid_price": 102, "bid_size": 1, "ask_price": 103, "ask_size": 1},
+        ]}).encode()
+        other = json.dumps({"cd": "KRW-ETH.5", "tms": 1500, "obu": [
+            {"bp": 10, "bs": 1, "ap": 11, "as": 1},
+        ]}).encode()
+        rows = _coalesce_books([first, other, "not-json", second])
+        by_market = {market: (message, stamp) for market, message, stamp in rows}
+        self.assertEqual(set(by_market), {"KRW-BTC", "KRW-ETH"})
+        self.assertEqual(by_market["KRW-BTC"][1], 2000)
+        self.assertEqual(by_market["KRW-ETH"][0]["cd"], "KRW-ETH.5")
 
     def test_market_gate(self):
         self.assertEqual(accepted_market("KRW-BTC"), "KRW-BTC")
