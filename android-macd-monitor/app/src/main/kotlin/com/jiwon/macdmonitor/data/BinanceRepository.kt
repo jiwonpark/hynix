@@ -46,14 +46,31 @@ class BinanceRepository {
             }
         }
         val results = deferreds.awaitAll()
-        val snapshots = LinkedHashMap<Timeframe, TimeframeSnapshot>()
         val seriesByTf = LinkedHashMap<Timeframe, List<MacdPoint>>()
         var hostUsed = hosts.first()
-        for ((tf, snap, pair) in results) {
-            snapshots[tf] = snap
+        for ((tf, _, pair) in results) {
             seriesByTf[tf] = pair.first
             hostUsed = pair.second
         }
+
+        // Single causal source of truth: anchor all closed snapshots to the latest completed 5m candle
+        val m5Series = seriesByTf[Timeframe.M5] ?: error("Missing 5m series for $cleanSymbol")
+        require(m5Series.size >= 2) { "Insufficient 5m MACD points for $cleanSymbol" }
+        val latestClosed5m = m5Series[m5Series.size - 2]
+        val closedBoundaryMs = latestClosed5m.candle.closeTimeMs + 1L
+
+        val snapshots = LinkedHashMap<Timeframe, TimeframeSnapshot>()
+        for (tf in Timeframe.entries) {
+            val series = seriesByTf.getValue(tf)
+            val forming = series.last()
+            val closed = if (tf == Timeframe.M5) {
+                latestClosed5m
+            } else {
+                MacdEngine.latestClosedAt(series, closedBoundaryMs) ?: series[series.size - 2]
+            }
+            snapshots[tf] = TimeframeSnapshot(tf = tf, closed = closed, forming = forming)
+        }
+
         val livePrice = snapshots[Timeframe.M5]?.forming?.candle?.close
             ?: error("Missing 5m price for $cleanSymbol")
 

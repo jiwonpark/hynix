@@ -107,9 +107,10 @@ data class AlignmentStatus(
 data class UnanimousCatchUpResult(
     val latest: AlignmentStatus,
     val latest5mCloseMs: Long,
+    val latest5mClosePrice: Double,
     val triggeredStatus: AlignmentStatus?,
     val triggeredCandleCloseMs: Long,
-    val isDelayedCatchUp: Boolean,
+    val triggeredCandleClosePrice: Double,
 )
 
 object PlaybookRouter {
@@ -178,8 +179,10 @@ object PlaybookRouter {
     /**
      * Evaluates causal multi-TF alignment across closed 5m candle boundaries since [lastChecked5mCloseMs]
      * using the user's selected [candidates] (timeframes, BUY states, and SELL states).
-     * Prevents missed notifications when Android Doze or Samsung battery management delays a
-     * background wake-up by a few minutes past a brief alignment window (up to [maxCatchUpMs]).
+     *
+     * Invariant: NEVER fires an alert for an already-broken past alignment. Only triggers when
+     * the LATEST completed 5m candle is actively aligned AND a fresh transition into that alignment
+     * occurred (including if an earlier 5m bar broke and re-entered alignment while the device slept).
      */
     fun evaluateAlignmentWithCatchUp(
         seriesByTf: Map<Timeframe, List<MacdPoint>>,
@@ -187,7 +190,6 @@ object PlaybookRouter {
         lastUnanimousAlignment: UnanimousAlignment,
         lastAlertedCandleMs: Long,
         candidates: AlignmentCandidates = AlignmentCandidates(),
-        maxCatchUpMs: Long = 15L * 60_000L,
     ): UnanimousCatchUpResult? {
         val s5 = seriesByTf[Timeframe.M5] ?: return null
         if (s5.size < 2) return null
@@ -215,73 +217,65 @@ object PlaybookRouter {
 
         val latestStatus = statusAt(latest5m) ?: return null
         val latestCloseMs = latest5m.candle.closeTimeMs
+        val latestClosePrice = latest5m.candle.close
 
-        // First check after install/symbol/candidate reset: evaluate only the current latest closed bar
-        if (lastChecked5mCloseMs <= 0L) {
-            val shouldTrigger = latestStatus.alignment != UnanimousAlignment.NONE &&
-                latestStatus.alignment != lastUnanimousAlignment &&
-                latestCloseMs > lastAlertedCandleMs
+        // Hard invariant: never alert when the latest completed 5m candle is NOT currently aligned
+        if (latestStatus.alignment == UnanimousAlignment.NONE || latestCloseMs <= lastAlertedCandleMs) {
             return UnanimousCatchUpResult(
                 latest = latestStatus,
                 latest5mCloseMs = latestCloseMs,
+                latest5mClosePrice = latestClosePrice,
+                triggeredStatus = null,
+                triggeredCandleCloseMs = 0L,
+                triggeredCandleClosePrice = 0.0,
+            )
+        }
+
+        // First check after install/symbol/candidate reset or same closed candle after permission grant
+        if (lastChecked5mCloseMs <= 0L) {
+            val shouldTrigger = latestStatus.alignment != lastUnanimousAlignment
+            return UnanimousCatchUpResult(
+                latest = latestStatus,
+                latest5mCloseMs = latestCloseMs,
+                latest5mClosePrice = latestClosePrice,
                 triggeredStatus = if (shouldTrigger) latestStatus else null,
                 triggeredCandleCloseMs = if (shouldTrigger) latestCloseMs else 0L,
-                isDelayedCatchUp = false,
+                triggeredCandleClosePrice = if (shouldTrigger) latestClosePrice else 0.0,
             )
         }
 
         val unchecked = completed5m.filter { it.candle.closeTimeMs > lastChecked5mCloseMs }
         if (unchecked.isEmpty()) {
-            // Same closed 5m candle (e.g. foreground poll after permission grant or toggle reset)
-            val shouldTrigger = latestStatus.alignment != UnanimousAlignment.NONE &&
-                latestStatus.alignment != lastUnanimousAlignment &&
-                latestCloseMs > lastAlertedCandleMs
+            val shouldTrigger = latestStatus.alignment != lastUnanimousAlignment
             return UnanimousCatchUpResult(
                 latest = latestStatus,
                 latest5mCloseMs = latestCloseMs,
+                latest5mClosePrice = latestClosePrice,
                 triggeredStatus = if (shouldTrigger) latestStatus else null,
                 triggeredCandleCloseMs = if (shouldTrigger) latestCloseMs else 0L,
-                isDelayedCatchUp = false,
+                triggeredCandleClosePrice = if (shouldTrigger) latestClosePrice else 0.0,
             )
         }
 
+        // Walk unchecked completed bars to detect if we transitioned into latestStatus.alignment
+        // (even if Doze slept through a brief break-and-re-entry episode)
         var prevAlign = lastUnanimousAlignment
-        var bestTriggerStatus: AlignmentStatus? = null
-        var bestTriggerCloseMs = 0L
-
+        var sawFreshEntryIntoLatest = false
         for (bar in unchecked) {
             val st = statusAt(bar) ?: continue
-            val closeMs = bar.candle.closeTimeMs
-            val ageMs = latestCloseMs - closeMs
-            if (st.alignment != UnanimousAlignment.NONE &&
-                st.alignment != prevAlign &&
-                ageMs <= maxCatchUpMs &&
-                closeMs > lastAlertedCandleMs
-            ) {
-                bestTriggerStatus = st
-                bestTriggerCloseMs = closeMs
+            if (st.alignment == latestStatus.alignment && prevAlign != latestStatus.alignment) {
+                sawFreshEntryIntoLatest = true
             }
             prevAlign = st.alignment
         }
 
-        if (bestTriggerStatus == null) {
-            return UnanimousCatchUpResult(
-                latest = latestStatus,
-                latest5mCloseMs = latestCloseMs,
-                triggeredStatus = null,
-                triggeredCandleCloseMs = 0L,
-                isDelayedCatchUp = false,
-            )
-        }
-
-        // If the alignment is still active on the latest closed bar, report the live latest bar
-        val stillActiveOnLatest = latestStatus.alignment == bestTriggerStatus.alignment
         return UnanimousCatchUpResult(
             latest = latestStatus,
             latest5mCloseMs = latestCloseMs,
-            triggeredStatus = if (stillActiveOnLatest) latestStatus else bestTriggerStatus,
-            triggeredCandleCloseMs = if (stillActiveOnLatest) latestCloseMs else bestTriggerCloseMs,
-            isDelayedCatchUp = !stillActiveOnLatest,
+            latest5mClosePrice = latestClosePrice,
+            triggeredStatus = if (sawFreshEntryIntoLatest) latestStatus else null,
+            triggeredCandleCloseMs = if (sawFreshEntryIntoLatest) latestCloseMs else 0L,
+            triggeredCandleClosePrice = if (sawFreshEntryIntoLatest) latestClosePrice else 0.0,
         )
     }
 

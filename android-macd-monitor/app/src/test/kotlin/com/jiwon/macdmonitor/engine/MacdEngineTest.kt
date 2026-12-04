@@ -203,7 +203,7 @@ class MacdEngineTest {
     }
 
     @Test
-    fun catchUpEvaluatorCatchesDozeDelayedBriefAlignmentAndDeduplicates() {
+    fun catchUpEvaluatorNeverAlertsOnBrokenAlignmentAndCatchesFreshActiveReEntry() {
         val m5Ms = 300_000L
         val base = 1_700_000_000_000L - (1_700_000_000_000L % (4 * 3600_000L))
         // Higher TFs all closed in SELL states (S5 / S7 / S7) across the window
@@ -212,18 +212,18 @@ class MacdEngineTest {
         val m15 = listOf(makeTimedPoint(MacdState.S7, base + 4 * 3600_000L - 900_000L, 900_000L), makeTimedPoint(MacdState.S7, base + 4 * 3600_000L, 900_000L))
 
         val t0 = base + 4 * 3600_000L
-        // Closed 5m bars: bar0=S1 (none), bar1=S7 (ALL_SELL), bar2=S1 (none), plus forming bar3
-        val m5Series = listOf(
+        // Closed 5m bars: bar0=S1 (none), bar1=S7 (ALL_SELL), bar2=S2 (BROKEN!), plus forming bar3
+        val m5Broken = listOf(
             makeTimedPoint(MacdState.S1, t0 + 0 * m5Ms, m5Ms),
             makeTimedPoint(MacdState.S7, t0 + 1 * m5Ms, m5Ms),
-            makeTimedPoint(MacdState.S1, t0 + 2 * m5Ms, m5Ms),
-            makeTimedPoint(MacdState.S1, t0 + 3 * m5Ms, m5Ms), // forming
+            makeTimedPoint(MacdState.S2, t0 + 2 * m5Ms, m5Ms),
+            makeTimedPoint(MacdState.S2, t0 + 3 * m5Ms, m5Ms), // forming
         )
         val series = mapOf(
             Timeframe.H4 to h4,
             Timeframe.H1 to h1,
             Timeframe.M15 to m15,
-            Timeframe.M5 to m5Series,
+            Timeframe.M5 to m5Broken,
         )
 
         // 1. Fresh install (lastChecked=0): ignores historical bar1 since latest closed bar2 is NONE
@@ -236,28 +236,17 @@ class MacdEngineTest {
         assertEquals(UnanimousAlignment.NONE, fresh.latest.alignment)
         assertEquals(null, fresh.triggeredStatus)
 
-        // 2. Doze delayed wake-up after bar0 was checked: catches bar1 (5m old <= 15m window)!
-        val delayed = PlaybookRouter.evaluateAlignmentWithCatchUp(
+        // 2. Wake-up AFTER bar1 broke into bar2=S2: MUST NOT fire a stale/false ALL_SELL alert!
+        val broken = PlaybookRouter.evaluateAlignmentWithCatchUp(
             seriesByTf = series,
-            lastChecked5mCloseMs = m5Series[0].candle.closeTimeMs,
+            lastChecked5mCloseMs = m5Broken[0].candle.closeTimeMs,
             lastUnanimousAlignment = UnanimousAlignment.NONE,
             lastAlertedCandleMs = 0L,
         )!!
-        assertEquals(UnanimousAlignment.NONE, delayed.latest.alignment)
-        assertEquals(UnanimousAlignment.ALL_SELL, delayed.triggeredStatus?.alignment)
-        assertEquals(m5Series[1].candle.closeTimeMs, delayed.triggeredCandleCloseMs)
-        assertTrue(delayed.isDelayedCatchUp)
+        assertEquals(UnanimousAlignment.NONE, broken.latest.alignment)
+        assertEquals(null, broken.triggeredStatus)
 
-        // 3. Already alerted on bar1 -> does NOT duplicate
-        val dedup = PlaybookRouter.evaluateAlignmentWithCatchUp(
-            seriesByTf = series,
-            lastChecked5mCloseMs = m5Series[0].candle.closeTimeMs,
-            lastUnanimousAlignment = UnanimousAlignment.NONE,
-            lastAlertedCandleMs = m5Series[1].candle.closeTimeMs,
-        )!!
-        assertEquals(null, dedup.triggeredStatus)
-
-        // 4. Live active alignment: bar1 & bar2 both ALL_SELL -> reports live latest bar2 (not delayed)
+        // 3. Active alignment: bar1 & bar2 both ALL_SELL -> fires on latest active closed bar2!
         val m5Live = listOf(
             makeTimedPoint(MacdState.S1, t0 + 0 * m5Ms, m5Ms),
             makeTimedPoint(MacdState.S7, t0 + 1 * m5Ms, m5Ms),
@@ -272,9 +261,9 @@ class MacdEngineTest {
         )!!
         assertEquals(UnanimousAlignment.ALL_SELL, liveRes.triggeredStatus?.alignment)
         assertEquals(m5Live[2].candle.closeTimeMs, liveRes.triggeredCandleCloseMs)
-        assertFalse(liveRes.isDelayedCatchUp)
+        assertEquals(m5Live[2].candle.close, liveRes.triggeredCandleClosePrice, 1e-6)
 
-        // 5. Staying ALL_SELL across next candle does NOT re-alert
+        // 4. Staying ALL_SELL across next candle does NOT re-alert
         val contRes = PlaybookRouter.evaluateAlignmentWithCatchUp(
             seriesByTf = series + (Timeframe.M5 to m5Live),
             lastChecked5mCloseMs = m5Live[1].candle.closeTimeMs,
@@ -282,6 +271,22 @@ class MacdEngineTest {
             lastAlertedCandleMs = m5Live[1].candle.closeTimeMs,
         )!!
         assertEquals(null, contRes.triggeredStatus)
+
+        // 5. Break-and-re-entry while asleep: bar0=ALL_SELL (already alerted), bar1=S1 (broke), bar2=S7 (re-entered!) -> fires fresh alert!
+        val m5ReEntry = listOf(
+            makeTimedPoint(MacdState.S7, t0 + 0 * m5Ms, m5Ms),
+            makeTimedPoint(MacdState.S1, t0 + 1 * m5Ms, m5Ms),
+            makeTimedPoint(MacdState.S7, t0 + 2 * m5Ms, m5Ms),
+            makeTimedPoint(MacdState.S7, t0 + 3 * m5Ms, m5Ms), // forming
+        )
+        val reEntryRes = PlaybookRouter.evaluateAlignmentWithCatchUp(
+            seriesByTf = series + (Timeframe.M5 to m5ReEntry),
+            lastChecked5mCloseMs = m5ReEntry[0].candle.closeTimeMs,
+            lastUnanimousAlignment = UnanimousAlignment.ALL_SELL,
+            lastAlertedCandleMs = m5ReEntry[0].candle.closeTimeMs,
+        )!!
+        assertEquals(UnanimousAlignment.ALL_SELL, reEntryRes.triggeredStatus?.alignment)
+        assertEquals(m5ReEntry[2].candle.closeTimeMs, reEntryRes.triggeredCandleCloseMs)
     }
 
     @Test

@@ -452,9 +452,9 @@ private fun HtmlTfCard(
                 maxLines = 1,
             )
             Text(
-                text = "S${st.id} (${st.code})",
+                text = "Live S${st.id} (${st.code})",
                 fontFamily = HtmlSansFont,
-                fontSize = 12.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 color = accent,
                 maxLines = 1,
@@ -470,10 +470,11 @@ private fun HtmlTfCard(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = "Closed ${closed.state.name} · H ${PlaybookRouter.formatSigned(closed.hist)} · ΔH ${PlaybookRouter.formatSigned(closed.deltaHist)}",
+            text = "Closed ${closed.state.name} (${closed.state.code}) · H ${PlaybookRouter.formatSigned(closed.hist)} · ΔH ${PlaybookRouter.formatSigned(closed.deltaHist)}",
             fontFamily = HtmlSansFont,
-            fontSize = 10.sp,
-            color = TerminalMuted.copy(alpha = 0.78f),
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color(closed.state.accentHex).copy(alpha = 0.92f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

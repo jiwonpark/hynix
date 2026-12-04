@@ -338,6 +338,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         SignalCheckWorker.postUnanimousAlert(
             context = app,
             symbol = cfg.symbol,
+            candleClosePrice = px,
             livePrice = px,
             status = sampleStatus,
             isTest = true,

@@ -347,11 +347,13 @@ def update_html_snapshot(html_path: str, symbol: str, series_by_tf: dict, local_
     with open(html_path, "r", encoding="utf-8") as f:
         html = f.read()
 
+    latest_5m_c = series_by_tf["5m"][-2]
+    boundary_ms = latest_5m_c["close_ms"] + 1
     tfs_obj = {}
     for tf in TF_ORDER:
         label = TF_LABELS[tf]
         f_pt = series_by_tf[tf][-1]
-        c_pt = series_by_tf[tf][-2]
+        c_pt = latest_5m_c if tf == "5m" else (latest_closed_at(series_by_tf[tf], boundary_ms) or series_by_tf[tf][-2])
         tfs_obj[label] = {
             "stateId": f_pt["state_id"],
             "S": round(f_pt["s"], 2),
@@ -468,8 +470,20 @@ def run_once(args, symbol: str, selected_tfs: list, buy_states: set, sell_states
 
     series_by_tf = {tf: compute_series(fetch_klines(symbol, tf, 250)) for tf in TF_ORDER}
 
+    completed_5m = series_by_tf["5m"][:-1]
+    latest_5m = completed_5m[-1]
+    latest_close_ms = latest_5m["close_ms"]
+    closed_boundary_ms = latest_close_ms + 1
+
+    closed_pts = {}
     for tf in TF_ORDER:
-        c = series_by_tf[tf][-2]
+        if tf == "5m":
+            closed_pts[tf] = latest_5m
+        else:
+            closed_pts[tf] = latest_closed_at(series_by_tf[tf], closed_boundary_ms) or series_by_tf[tf][-2]
+
+    for tf in TF_ORDER:
+        c = closed_pts[tf]
         f = series_by_tf[tf][-1]
         c_ts = datetime.datetime.fromtimestamp(c["open_ms"] / 1000).astimezone().strftime("%m-%d %H:%M")
         f_ts = datetime.datetime.fromtimestamp(f["open_ms"] / 1000).astimezone().strftime("%m-%d %H:%M")
@@ -481,66 +495,59 @@ def run_once(args, symbol: str, selected_tfs: list, buy_states: set, sell_states
         )
 
     live_px = series_by_tf["5m"][-1]["c"]
-    closed_map = {tf: series_by_tf[tf][-2]["state"] for tf in TF_ORDER}
+    closed_px = latest_5m["c"]
+    closed_map = {tf: closed_pts[tf]["state"] for tf in TF_ORDER}
     forming_map = {tf: series_by_tf[tf][-1]["state"] for tf in TF_ORDER}
     closed_res = eval_alignment(closed_map, selected_tfs, buy_states, sell_states)
     forming_res = eval_alignment(forming_map, selected_tfs, buy_states, sell_states)
 
-    # Deduplicated state with 15-minute catch-up across closed 5m bars
+    # Deduplicated state: ONLY trigger when the LATEST completed 5m candle is actively aligned
     state_file = os.path.join(tempfile.gettempdir(), f"macd8state_agent_{symbol}.json")
     st = load_state(state_file)
     last_checked_ms = int(st.get("last_checked_5m_ms", 0))
     last_align = st.get("last_alignment", "NONE")
     last_alerted_ms = int(st.get("last_alerted_ms", 0))
 
-    completed_5m = series_by_tf["5m"][:-1]
-    latest_5m = completed_5m[-1]
-    latest_close_ms = latest_5m["close_ms"]
-
     triggered = None
     triggered_ms = 0
-    is_delayed = False
     is_forming_trigger = False
 
-    if last_checked_ms <= 0:
-        if closed_res["alignment"] != "NONE" and closed_res["alignment"] != last_align and latest_close_ms > last_alerted_ms:
-            triggered = closed_res
-            triggered_ms = latest_close_ms
-    else:
-        unchecked = [b for b in completed_5m if b["close_ms"] > last_checked_ms]
-        prev = last_align
-        best_res = None
-        best_ms = 0
-        for bar in unchecked:
-            b_ms = bar["close_ms"] + 1
-            snap = {}
-            ok = True
-            for tf in selected_tfs:
-                if tf == "5m":
-                    snap[tf] = bar["state"]
-                else:
-                    pt = latest_closed_at(series_by_tf[tf], b_ms)
-                    if pt is None:
-                        ok = False
-                        break
-                    snap[tf] = pt["state"]
-            if not ok:
-                continue
-            r = eval_alignment(snap, selected_tfs, buy_states, sell_states)
-            age_ms = latest_close_ms - bar["close_ms"]
-            if r["alignment"] != "NONE" and r["alignment"] != prev and age_ms <= 15 * 60_000 and bar["close_ms"] > last_alerted_ms:
-                best_res = r
-                best_ms = bar["close_ms"]
-            prev = r["alignment"]
-        if best_res is not None:
-            if closed_res["alignment"] == best_res["alignment"]:
+    if closed_res["alignment"] != "NONE" and latest_close_ms > last_alerted_ms:
+        if last_checked_ms <= 0:
+            if closed_res["alignment"] != last_align:
                 triggered = closed_res
                 triggered_ms = latest_close_ms
-                is_delayed = False
+        else:
+            unchecked = [b for b in completed_5m if b["close_ms"] > last_checked_ms]
+            if not unchecked:
+                if closed_res["alignment"] != last_align:
+                    triggered = closed_res
+                    triggered_ms = latest_close_ms
             else:
-                triggered = best_res
-                triggered_ms = best_ms
-                is_delayed = True
+                prev = last_align
+                saw_fresh_entry = False
+                for bar in unchecked:
+                    b_ms = bar["close_ms"] + 1
+                    snap = {}
+                    ok = True
+                    for tf in selected_tfs:
+                        if tf == "5m":
+                            snap[tf] = bar["state"]
+                        else:
+                            pt = latest_closed_at(series_by_tf[tf], b_ms)
+                            if pt is None:
+                                ok = False
+                                break
+                            snap[tf] = pt["state"]
+                    if not ok:
+                        continue
+                    r = eval_alignment(snap, selected_tfs, buy_states, sell_states)
+                    if r["alignment"] == closed_res["alignment"] and prev != closed_res["alignment"]:
+                        saw_fresh_entry = True
+                    prev = r["alignment"]
+                if saw_fresh_entry:
+                    triggered = closed_res
+                    triggered_ms = latest_close_ms
 
     if triggered is None and args.include_forming and closed_res["alignment"] == "NONE" and forming_res["alignment"] != "NONE":
         now_ms = int(local_now.timestamp() * 1000)
@@ -561,16 +568,14 @@ def run_once(args, symbol: str, selected_tfs: list, buy_states: set, sell_states
     if triggered is not None:
         is_buy = triggered["alignment"] == "ALL_BUY"
         tag = f"ALL-{n} BUY" if is_buy else f"ALL-{n} SELL"
-        prefix = "Forming · " if is_forming_trigger else ""
-        title = f"{prefix}{tag} ALIGNED · {symbol} (${live_px:,.2f})"
         if is_forming_trigger:
-            subtitle = f"Forming candles aligned ({n} TF)"
-        elif is_delayed:
-            c_time = datetime.datetime.fromtimestamp((triggered_ms + 1) / 1000).astimezone().strftime("%H:%M")
-            subtitle = f"Closed aligned at {c_time} (catch-up)"
+            title = f"Forming · {tag} · {symbol} (${live_px:,.2f})"
+            subtitle = f"Live forming bar ({n} TF, not yet closed)"
         else:
-            subtitle = f"All {n} selected TFs closed aligned"
-        body = f"{'BUY (' + buy_lbl + ')' if is_buy else 'SELL (' + sell_lbl + ')'}: {triggered['summary']}"
+            c_time = datetime.datetime.fromtimestamp((triggered_ms + 1) / 1000).astimezone().strftime("%H:%M %Z")
+            title = f"{tag} · {symbol} ${closed_px:,.2f} · {c_time}"
+            subtitle = f"Closed {c_time} (${closed_px:,.2f} · Live ${live_px:,.2f})"
+        body = f"{triggered['summary']} · {'BUY (' + buy_lbl + ')' if is_buy else 'SELL (' + sell_lbl + ')'}"
 
         notified = False if args.no_notify else send_desktop_notification(title, subtitle, body)
         chimed = False if args.no_sound else play_chime(is_buy)

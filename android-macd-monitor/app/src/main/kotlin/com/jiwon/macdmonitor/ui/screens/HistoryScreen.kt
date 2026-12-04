@@ -19,14 +19,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jiwon.macdmonitor.engine.AlignmentCandidates
 import com.jiwon.macdmonitor.engine.MacdState
 import com.jiwon.macdmonitor.engine.PlaybookRouter
+import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.TurnHistoryRow
+import com.jiwon.macdmonitor.engine.UnanimousAlignment
 import com.jiwon.macdmonitor.ui.MacdUiState
 import com.jiwon.macdmonitor.ui.components.HtmlAccentCard
 import com.jiwon.macdmonitor.ui.components.HtmlPill
@@ -54,6 +58,8 @@ private fun formatLocalHm(epochMs: Long): String =
 @Composable
 fun HistoryScreen(uiState: MacdUiState) {
     val baseSym = uiState.config.symbol.removeSuffix("USDT")
+    val candidates = uiState.config.alignmentCandidates
+    val tfSummary = candidates.orderedTimeframes.joinToString("·") { it.label }
 
     LazyColumn(
         modifier = Modifier
@@ -80,10 +86,18 @@ fun HistoryScreen(uiState: MacdUiState) {
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "Strictly causal · Engine: ${uiState.config.engineMode.label} · Closed candles only (local time)",
+                    text = "Strictly causal closed candles · Engine: ${uiState.config.engineMode.label}",
                     fontFamily = HtmlSansFont,
                     color = TerminalMuted,
                     fontSize = 11.5.sp,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Alignment ($tfSummary): BUY ${candidates.buyStatesLabel} · SELL ${candidates.sellStatesLabel}",
+                    fontFamily = HtmlMonoFont,
+                    color = TerminalAccent,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         }
@@ -109,24 +123,41 @@ fun HistoryScreen(uiState: MacdUiState) {
             }
         } else {
             items(uiState.historyRows, key = { it.closeTimeMs }) { row ->
-                HistoryRowCard(row)
+                HistoryRowCard(row = row, candidates = candidates)
             }
         }
     }
 }
 
 @Composable
-private fun HistoryRowCard(row: TurnHistoryRow) {
+private fun HistoryRowCard(
+    row: TurnHistoryRow,
+    candidates: AlignmentCandidates,
+) {
     val timeStr = formatLocalHm(row.closeTimeMs)
+    val rowStatesMap = mapOf(
+        Timeframe.D1 to row.d1.state,
+        Timeframe.H4 to row.h4.state,
+        Timeframe.H1 to row.h1.state,
+        Timeframe.M15 to row.m15.state,
+        Timeframe.M5 to row.m5.state,
+    )
+    val alignStatus = PlaybookRouter.evaluateAlignment(rowStatesMap, candidates)
+    val hasAlign = alignStatus.alignment != UnanimousAlignment.NONE
     val hasEntry = row.entryLabel != "—"
-    val accent = when (row.entryLabel) {
-        "LONG_ENTER" -> BullBright
-        "SHORT_ENTER" -> BearBright
+
+    val accent = when {
+        alignStatus.alignment == UnanimousAlignment.ALL_BUY -> BullBright
+        alignStatus.alignment == UnanimousAlignment.ALL_SELL -> BearBright
+        row.entryLabel == "LONG_ENTER" -> BullBright
+        row.entryLabel == "SHORT_ENTER" -> BearBright
         else -> Color(row.m5.state.accentHex)
     }
-    val cardBg = when (row.entryLabel) {
-        "LONG_ENTER" -> BullBright.copy(alpha = 0.12f)
-        "SHORT_ENTER" -> BearBright.copy(alpha = 0.12f)
+    val cardBg = when {
+        alignStatus.alignment == UnanimousAlignment.ALL_BUY -> BullBright.copy(alpha = 0.14f)
+        alignStatus.alignment == UnanimousAlignment.ALL_SELL -> BearBright.copy(alpha = 0.14f)
+        row.entryLabel == "LONG_ENTER" -> BullBright.copy(alpha = 0.10f)
+        row.entryLabel == "SHORT_ENTER" -> BearBright.copy(alpha = 0.10f)
         else -> TerminalCard
     }
 
@@ -150,18 +181,27 @@ private fun HistoryRowCard(row: TurnHistoryRow) {
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Bold,
             )
-            if (hasEntry) {
-                HtmlPill(
-                    text = row.entryLabel,
-                    backgroundColor = if (row.entryLabel == "LONG_ENTER") Color(0xFF059669) else Color(0xFFE11D48),
-                )
-            } else {
-                Text(
-                    text = "No fresh cross",
-                    fontFamily = HtmlSansFont,
-                    color = TerminalMuted,
-                    fontSize = 11.sp,
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (hasAlign) {
+                    HtmlPill(
+                        text = alignStatus.alignmentHeadline,
+                        backgroundColor = if (alignStatus.alignment == UnanimousAlignment.ALL_BUY) Color(0xFF059669) else Color(0xFFDC2626),
+                    )
+                }
+                if (hasEntry) {
+                    HtmlPill(
+                        text = row.entryLabel,
+                        backgroundColor = if (row.entryLabel == "LONG_ENTER") Color(0xFF0D9488) else Color(0xFFE11D48),
+                    )
+                }
+                if (!hasAlign && !hasEntry) {
+                    Text(
+                        text = "${alignStatus.buyCount}/${alignStatus.totalCount}B · ${alignStatus.sellCount}/${alignStatus.totalCount}S",
+                        fontFamily = HtmlMonoFont,
+                        color = TerminalMuted,
+                        fontSize = 10.5.sp,
+                    )
+                }
             }
         }
 
@@ -171,11 +211,11 @@ private fun HistoryRowCard(row: TurnHistoryRow) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            TinyStateBadge("1D", row.d1.state)
-            TinyStateBadge("4H", row.h4.state)
-            TinyStateBadge("1H", row.h1.state)
-            TinyStateBadge("15m", row.m15.state)
-            TinyStateBadge("5m", row.m5.state)
+            TinyStateBadge("1D", row.d1.state, active = Timeframe.D1 in candidates.timeframes)
+            TinyStateBadge("4H", row.h4.state, active = Timeframe.H4 in candidates.timeframes)
+            TinyStateBadge("1H", row.h1.state, active = Timeframe.H1 in candidates.timeframes)
+            TinyStateBadge("15m", row.m15.state, active = Timeframe.M15 in candidates.timeframes)
+            TinyStateBadge("5m", row.m5.state, active = Timeframe.M5 in candidates.timeframes)
         }
 
         Spacer(Modifier.height(5.dp))
@@ -216,9 +256,14 @@ private fun HistoryRowCard(row: TurnHistoryRow) {
 }
 
 @Composable
-private fun TinyStateBadge(tfLabel: String, state: MacdState) {
+private fun TinyStateBadge(
+    tfLabel: String,
+    state: MacdState,
+    active: Boolean = true,
+) {
     Box(
         modifier = Modifier
+            .alpha(if (active) 1f else 0.45f)
             .clip(RoundedCornerShape(5.dp))
             .background(Color(state.badgeHex))
             .padding(horizontal = 6.dp, vertical = 2.dp),

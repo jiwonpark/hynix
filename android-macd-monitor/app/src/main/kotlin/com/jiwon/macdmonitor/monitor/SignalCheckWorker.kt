@@ -166,9 +166,9 @@ class SignalCheckWorker(
 
             return try {
                 val repo = BinanceRepository()
-                val bundle = repo.fetchAllTimeframes(cfg.symbol, limit = 200)
+                val bundle = repo.fetchAllTimeframes(cfg.symbol, limit = 250)
 
-                // 1. Evaluate 4-TF Unanimous Buy / Sell Alignment with Doze catch-up
+                // 1. Evaluate multi-TF Unanimous Buy / Sell Alignment (strictly active closed bar)
                 cfg = evaluateAndNotifyUnanimous(
                     context = appCtx,
                     prefs = prefs,
@@ -197,19 +197,20 @@ class SignalCheckWorker(
                         supportLow = cfg.supportLow,
                     )
 
-                    val localTime = formatNowLocal()
                     val closedTs = m5.candle.closeTimeMs
+                    val closedTimeLabel = formatEpochLocal(closedTs + 1L)
                     val shouldNotify = (decision.action.isAlertWorthy || decision.priceAlerts.isNotEmpty()) &&
                         closedTs > cfg.lastAlertedCandleMs &&
                         canPostNotifications(appCtx)
 
                     if (shouldNotify) {
                         val extra = if (decision.priceAlerts.isNotEmpty()) " · ${decision.priceAlerts.joinToString(", ")}" else ""
-                        val summary = "$localTime · ${cfg.symbol} ${PlaybookRouter.formatPrice(bundle.livePrice)} · ${decision.headline}$extra"
+                        val closePx = PlaybookRouter.formatPrice(m5.candle.close)
+                        val summary = "$closedTimeLabel close · ${cfg.symbol} $closePx · ${decision.headline}$extra"
                         postSignalAlert(
                             context = appCtx,
-                            title = "${cfg.symbol}: ${decision.headline}",
-                            body = "${PlaybookRouter.formatPrice(bundle.livePrice)} — ${decision.detail}$extra",
+                            title = "${cfg.symbol}: ${decision.headline} ($closedTimeLabel)",
+                            body = "Closed $closePx (Live ${PlaybookRouter.formatPrice(bundle.livePrice)}) — ${decision.detail}$extra",
                         )
                         cfg = cfg.copy(lastAlertedCandleMs = closedTs, lastAlertSummary = summary)
                     }
@@ -334,8 +335,8 @@ class SignalCheckWorker(
 
         /**
          * Shared thread-safe evaluator for multi-TF unanimous alignment using user-selected candidate
-         * timeframes and BUY/SELL states. Checks closed candles with up to 15m Doze catch-up,
-         * plus optional forming-bar alerts.
+         * timeframes and BUY/SELL states. Only notifies when the LATEST completed 5m candle is actively
+         * aligned (never fires stale alerts for already-broken candles), matching 5m Log 1:1.
          */
         fun evaluateAndNotifyUnanimous(
             context: Context,
@@ -358,28 +359,24 @@ class SignalCheckWorker(
 
             var updated = fresh
 
-            // 1. Primary: Closed-candle unanimous alignment (with Doze catch-up)
+            // 1. Primary: Active closed-candle unanimous alignment (1:1 match with latest closed 5m row)
             val triggered = catchUp.triggeredStatus
             if (triggered != null && fresh.unanimousAlertEnabled) {
                 if (!canPostNotifications(context)) {
                     // Do NOT advance alignment state while permission is denied; retry once allowed
                     return@synchronized fresh
                 }
-                val candleTimeLabel = if (catchUp.isDelayedCatchUp) {
-                    formatEpochLocal(catchUp.triggeredCandleCloseMs + 1L)
-                } else {
-                    null
-                }
+                val candleTimeLabel = formatEpochLocal(catchUp.triggeredCandleCloseMs + 1L)
+                val candleClosePrice = catchUp.triggeredCandleClosePrice
                 postUnanimousAlert(
                     context = context,
                     symbol = fresh.symbol,
+                    candleClosePrice = candleClosePrice,
                     livePrice = bundle.livePrice,
                     status = triggered,
-                    delayedCandleTime = candleTimeLabel,
+                    closedCandleTime = candleTimeLabel,
                 )
-                val nowStr = formatNowLocal()
-                val tag = if (candleTimeLabel != null) " (${candleTimeLabel} close)" else ""
-                val summary = "$nowStr · ${fresh.symbol} ${PlaybookRouter.formatPrice(bundle.livePrice)} · ${triggered.alignmentHeadline}$tag (${triggered.summaryLine})"
+                val summary = "$candleTimeLabel close · ${fresh.symbol} ${PlaybookRouter.formatPrice(candleClosePrice)} · ${triggered.alignmentHeadline} (${triggered.summaryLine})"
                 updated = updated.copy(
                     lastUnanimousAlignment = catchUp.latest.alignment.name,
                     lastChecked5mCloseMs = catchUp.latest5mCloseMs,
@@ -415,12 +412,13 @@ class SignalCheckWorker(
                     postUnanimousAlert(
                         context = context,
                         symbol = fresh.symbol,
+                        candleClosePrice = bundle.livePrice,
                         livePrice = bundle.livePrice,
                         status = formingStatus,
                         isFormingPreview = true,
                     )
                     val nowStr = formatNowLocal()
-                    val summary = "$nowStr · ${fresh.symbol} ${PlaybookRouter.formatPrice(bundle.livePrice)} · Forming ${formingStatus.alignmentHeadline} (${formingStatus.summaryLine})"
+                    val summary = "$nowStr (forming) · ${fresh.symbol} ${PlaybookRouter.formatPrice(bundle.livePrice)} · ${formingStatus.alignmentHeadline} (${formingStatus.summaryLine})"
                     updated = updated.copy(
                         lastFormingAlertMs = nowMs,
                         lastAlertSummary = summary,
@@ -439,11 +437,12 @@ class SignalCheckWorker(
         fun postUnanimousAlert(
             context: Context,
             symbol: String,
-            livePrice: Double,
+            candleClosePrice: Double,
+            livePrice: Double = candleClosePrice,
             status: AlignmentStatus,
             isTest: Boolean = false,
             isFormingPreview: Boolean = false,
-            delayedCandleTime: String? = null,
+            closedCandleTime: String? = null,
         ) {
             if (!canPostNotifications(context)) return
             ensureAlertChannels(context)
@@ -455,14 +454,17 @@ class SignalCheckWorker(
                 isFormingPreview -> "Forming · "
                 else -> ""
             }
-            val title = "${prefix}${status.alignmentHeadline} ALIGNED · $symbol (${PlaybookRouter.formatPrice(livePrice)})"
+            val timeTag = closedCandleTime?.let { " · $it" } ?: ""
+            val priceStr = PlaybookRouter.formatPrice(candleClosePrice)
+            val title = "${prefix}${status.alignmentHeadline} · $symbol $priceStr$timeTag"
             val timingNote = when {
-                isFormingPreview -> "Forming candles align (${status.totalCount} TF)"
-                delayedCandleTime != null -> "Closed aligned at $delayedCandleTime (delayed wake)"
-                else -> "All ${status.totalCount} selected TFs closed aligned"
+                isTest -> "Sample alignment preview"
+                isFormingPreview -> "Live forming bar (not yet closed)"
+                closedCandleTime != null -> "Closed $closedCandleTime ($priceStr · Live ${PlaybookRouter.formatPrice(livePrice)})"
+                else -> "Closed candles aligned"
             }
             val statesDesc = if (isBuy) "BUY (${status.buyStatesLabel})" else "SELL (${status.sellStatesLabel})"
-            val body = "$timingNote in $statesDesc: ${status.summaryLine}"
+            val body = "$timingNote · ${status.summaryLine} · $statesDesc"
 
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val n = NotificationCompat.Builder(context, channelId)
