@@ -18,15 +18,13 @@ import math
 import threading
 import time
 from datetime import datetime, timezone, timedelta
+from http.client import HTTPSConnection, HTTPException
 from typing import Any, Optional
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 logger = logging.getLogger(__name__)
 
 KST = timezone(timedelta(hours=9))
-REST = "https://api.upbit.com"
 BOOK_LEVELS = 5
 KEEP_SECONDS = 20 * 60
 SPARK_SECONDS = 15 * 60
@@ -37,11 +35,11 @@ READING = (
     "An offer that grows, or a bid that steps down, counts as sell flow. "
     "Tilt is the top of the book right now: green is more bid KRW, red is more ask KRW. "
     "Since 09:00 is Upbit's own day change, which resets at 09:00 KST. "
-    "The book is sampled once a second, so a change between samples is not counted. "
+    "The book is sampled every 2 seconds, so a change between samples is not counted. "
     "Read only. No orders."
 )
-SAMPLE_SECONDS = 1.0
-SOURCE = "Upbit public order book, sampled once a second"
+SAMPLE_SECONDS = 2.0
+SOURCE = "Upbit public order book, sampled every 2 seconds"
 
 
 def _finite(value: Any) -> Optional[float]:
@@ -414,69 +412,81 @@ class UpbitBookMonitor:
                     return
 
     def _blocking_poll(self) -> None:
-        markets = _fetch_json(f"{REST}/v1/market/all", {"is_details": "true"}, 20)
-        if not isinstance(markets, list):
-            raise RuntimeError("Upbit market list was not a list")
-        self.set_names(markets)
-        with self._lock:
-            codes = list(self.names)
-        if not codes:
-            raise RuntimeError("Upbit returned no KRW markets")
-        ticker_stop = threading.Event()
-        ticker = threading.Thread(
-            target=self._ticker_loop, args=(ticker_stop,), name="upbit-book-day", daemon=True,
-        )
-        ticker.start()
+        client = _UpbitHTTP()
         try:
-            self.connected = True
-            self.error = ""
-            logger.info("Upbit book monitor polling %s KRW books once a second", len(codes))
-            while not self._stop.is_set():
-                started = time.monotonic()
-                rows = _fetch_json(f"{REST}/v1/orderbook", {"markets": ",".join(codes)}, 12)
-                if not isinstance(rows, list):
-                    raise RuntimeError("Upbit order book response was not a list")
-                prepared = []
-                for row in rows:
-                    if not isinstance(row, dict):
-                        continue
-                    units = row.get("orderbook_units")
-                    if isinstance(units, list) and len(units) > BOOK_LEVELS:
-                        row = {**row, "orderbook_units": units[:BOOK_LEVELS]}
-                    market = str(row.get("market") or "")
-                    stamp = int(row.get("timestamp") or 0)
-                    if stamp <= 0:
-                        stamp = int(time.time() * 1000)
-                    prepared.append((market, row, stamp))
-                with self._lock:
-                    for market, row, stamp in prepared:
-                        self._apply_book(market, row, stamp)
-                delay = SAMPLE_SECONDS - (time.monotonic() - started)
-                if delay > 0 and self._stop.wait(delay):
-                    return
+            markets = client.get("/v1/market/all", {"is_details": "true"}, 20)
+            if not isinstance(markets, list):
+                raise RuntimeError("Upbit market list was not a list")
+            self.set_names(markets)
+            with self._lock:
+                codes = list(self.names)
+            if not codes:
+                raise RuntimeError("Upbit returned no KRW markets")
+            ticker_stop = threading.Event()
+            ticker = threading.Thread(
+                target=self._ticker_loop, args=(ticker_stop,), name="upbit-book-day", daemon=True,
+            )
+            ticker.start()
+            try:
+                self._poll_books(client, codes)
+            finally:
+                self.connected = False
+                ticker_stop.set()
+                ticker.join(timeout=2)
         finally:
-            self.connected = False
-            ticker_stop.set()
-            ticker.join(timeout=2)
+            client.close()
+
+    def _poll_books(self, client: "_UpbitHTTP", codes: list[str]) -> None:
+        self.connected = True
+        self.error = ""
+        logger.info("Upbit book monitor polling %s KRW books every 2 seconds", len(codes))
+        query = ",".join(codes)
+        while not self._stop.is_set():
+            started = time.monotonic()
+            rows = client.get("/v1/orderbook", {"markets": query}, 12)
+            if not isinstance(rows, list):
+                raise RuntimeError("Upbit order book response was not a list")
+            prepared = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                units = row.get("orderbook_units")
+                if isinstance(units, list) and len(units) > BOOK_LEVELS:
+                    row = {**row, "orderbook_units": units[:BOOK_LEVELS]}
+                market = str(row.get("market") or "")
+                stamp = int(row.get("timestamp") or 0)
+                if stamp <= 0:
+                    stamp = int(time.time() * 1000)
+                prepared.append((market, row, stamp))
+            with self._lock:
+                for market, row, stamp in prepared:
+                    self._apply_book(market, row, stamp)
+            delay = SAMPLE_SECONDS - (time.monotonic() - started)
+            if delay > 0 and self._stop.wait(delay):
+                return
 
     def _ticker_loop(self, ticker_stop: threading.Event) -> None:
-        while not ticker_stop.is_set() and not self._stop.is_set():
-            try:
-                with self._lock:
-                    codes = list(self.names)
-                for start in range(0, len(codes), 50):
-                    if ticker_stop.is_set() or self._stop.is_set():
-                        return
-                    chunk = codes[start:start + 50]
-                    rows = _fetch_json(f"{REST}/v1/ticker", {"markets": ",".join(chunk)}, 12)
-                    if isinstance(rows, list):
-                        self.apply_tickers(rows)
-                    if ticker_stop.wait(0.12):
-                        return
-            except Exception as exc:
-                logger.warning("Upbit day-change refresh failed: %s", exc)
-            if ticker_stop.wait(15):
-                return
+        client = _UpbitHTTP()
+        try:
+            while not ticker_stop.is_set() and not self._stop.is_set():
+                try:
+                    with self._lock:
+                        codes = list(self.names)
+                    for start in range(0, len(codes), 50):
+                        if ticker_stop.is_set() or self._stop.is_set():
+                            return
+                        chunk = codes[start:start + 50]
+                        rows = client.get("/v1/ticker", {"markets": ",".join(chunk)}, 12)
+                        if isinstance(rows, list):
+                            self.apply_tickers(rows)
+                        if ticker_stop.wait(0.12):
+                            return
+                except Exception as exc:
+                    logger.warning("Upbit day-change refresh failed: %s", exc)
+                if ticker_stop.wait(15):
+                    return
+        finally:
+            client.close()
 
     def _on_message(self, payload: Any) -> None:
         if isinstance(payload, (bytes, bytearray)):
@@ -496,21 +506,52 @@ class UpbitBookMonitor:
         self.apply_book(market, message, now_ms)
 
 
-def _fetch_json(url: str, params: dict, timeout: float) -> Any:
-    """Blocking public GET. The socket wait does not hold the interpreter lock."""
-    query = urlencode(params)
-    request = Request(
-        f"{url}?{query}" if query else url,
-        headers={"Accept": "application/json", "User-Agent": "SKHynix-BookMonitor/1.0"},
-    )
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            payload = response.read()
-    except HTTPError as exc:
-        raise RuntimeError(f"Upbit HTTP {exc.code}") from None
-    except URLError as exc:
-        raise RuntimeError(f"Upbit request failed: {exc.reason}") from None
-    return json.loads(payload)
+class _UpbitHTTP:
+    """One keep-alive connection. A new TLS handshake every sample was the slow part."""
+
+    def __init__(self) -> None:
+        self._conn: Optional[HTTPSConnection] = None
+
+    def close(self) -> None:
+        conn = self._conn
+        self._conn = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def get(self, path: str, params: dict, timeout: float) -> Any:
+        query = urlencode(params)
+        target = f"{path}?{query}" if query else path
+        failure: Optional[BaseException] = None
+        for _ in range(2):
+            try:
+                conn = self._conn
+                if conn is None:
+                    conn = HTTPSConnection("api.upbit.com", timeout=timeout)
+                    self._conn = conn
+                conn.timeout = timeout
+                conn.request(
+                    "GET",
+                    target,
+                    headers={
+                        "Accept": "application/json",
+                        "User-Agent": "SKHynix-BookMonitor/1.0",
+                    },
+                )
+                response = conn.getresponse()
+                payload = response.read()
+                if response.status != 200:
+                    self.close()
+                    raise RuntimeError(f"Upbit HTTP {response.status}")
+                return json.loads(payload)
+            except RuntimeError:
+                raise
+            except (HTTPException, OSError, TimeoutError, json.JSONDecodeError) as exc:
+                self.close()
+                failure = exc
+        raise RuntimeError(f"Upbit request failed: {failure}") from None
 
 
 def _public_row(row: dict) -> dict:

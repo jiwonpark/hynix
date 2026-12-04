@@ -406,7 +406,7 @@
           </div>
           <div class="ubp-meta">
             <div>${esc(payload.server_time_kst || "KST clock waiting")}</div>
-            <div>${esc(payload.source || "Upbit public order book, sampled once a second")}</div>
+            <div>${esc(payload.source || "Upbit public order book, sampled every 2 seconds")}</div>
             <div class="${stale ? "ubp-stale" : ""}">Last book ${esc(age)} · ${Number(payload.markets_with_books) || 0} of ${Number(payload.markets_watched) || this.watched || 0} books</div>
           </div>
         </div>
