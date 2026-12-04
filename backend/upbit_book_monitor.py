@@ -15,11 +15,13 @@ import asyncio
 import json
 import logging
 import math
+import threading
 import time
 from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
-
-import aiohttp
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 logger = logging.getLogger(__name__)
 
@@ -166,8 +168,15 @@ class UpbitBookMonitor:
         self.watched = 0
         self._frames = 0
         self._task: Optional[asyncio.Task] = None
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
 
     def apply_book(self, market: str, message: dict, now_ms: int) -> None:
+        with self._lock:
+            self._apply_book(market, message, now_ms)
+
+    def _apply_book(self, market: str, message: dict, now_ms: int) -> None:
         if not market.startswith("KRW-"):
             return
         parsed_bids: list[tuple[float, float]] = []
@@ -229,6 +238,10 @@ class UpbitBookMonitor:
         bucket[4] = state.tilt
 
     def apply_tickers(self, rows: list[dict]) -> None:
+        with self._lock:
+            self._apply_tickers(rows)
+
+    def _apply_tickers(self, rows: list[dict]) -> None:
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -238,6 +251,10 @@ class UpbitBookMonitor:
                 self.day_change[market] = rate
 
     def set_names(self, rows: list[dict]) -> None:
+        with self._lock:
+            self._set_names(rows)
+
+    def _set_names(self, rows: list[dict]) -> None:
         names = {}
         for row in rows:
             market = str(row.get("market") or "")
@@ -254,6 +271,10 @@ class UpbitBookMonitor:
             self.watched = len(names)
 
     def snapshot(self, window_seconds: int, market: Optional[str], now_ms: int, now: datetime) -> dict:
+        with self._lock:
+            return self._snapshot(window_seconds, market, now_ms, now)
+
+    def _snapshot(self, window_seconds: int, market: Optional[str], now_ms: int, now: datetime) -> dict:
         window = 300 if int(window_seconds) >= 180 else 60
         now_s = now_ms // 1000
         start = now_s - window
@@ -266,8 +287,9 @@ class UpbitBookMonitor:
             hits = 0.0
             base_mid = None
             base_second = None
-            for second, bucket in state.buckets.items():
-                if second < start or second > now_s:
+            for second in range(start, now_s + 1):
+                bucket = state.buckets.get(second)
+                if bucket is None:
                     continue
                 flow += bucket[0]
                 lifts += bucket[1]
@@ -360,38 +382,61 @@ class UpbitBookMonitor:
         }
 
     async def run(self) -> None:
-        timeout = aiohttp.ClientTimeout(total=20, sock_connect=10)
-        while True:
+        """Keep the sampler off the trading loop.
+
+        A blocking read releases the GIL while the socket waits, so a long
+        save on the server cannot stall the next book. The route still reads
+        the in-process snapshot.
+        """
+        self._stop.clear()
+        thread = threading.Thread(target=self._thread_main, name="upbit-book", daemon=True)
+        self._thread = thread
+        thread.start()
+        try:
+            while thread.is_alive():
+                await asyncio.sleep(0.5)
+            logger.warning("Upbit book thread exited")
+        except asyncio.CancelledError:
+            self._stop.set()
+            self.connected = False
+            thread.join(timeout=2)
+            raise
+
+    def _thread_main(self) -> None:
+        while not self._stop.is_set():
             try:
-                async with aiohttp.ClientSession(timeout=timeout) as session:
-                    await self._poll(session)
-            except asyncio.CancelledError:
-                self.connected = False
-                raise
+                self._blocking_poll()
             except Exception as exc:
                 self.connected = False
                 self.error = str(exc)
                 logger.warning("Upbit book monitor reconnecting: %s", exc)
-                await asyncio.sleep(3)
+                if self._stop.wait(3):
+                    return
 
-    async def _poll(self, session: aiohttp.ClientSession) -> None:
-        markets = await _get_json(session, f"{REST}/v1/market/all", {"is_details": "true"}, 20)
+    def _blocking_poll(self) -> None:
+        markets = _fetch_json(f"{REST}/v1/market/all", {"is_details": "true"}, 20)
         if not isinstance(markets, list):
             raise RuntimeError("Upbit market list was not a list")
         self.set_names(markets)
-        codes = list(self.names)
+        with self._lock:
+            codes = list(self.names)
         if not codes:
             raise RuntimeError("Upbit returned no KRW markets")
-        ticker_task = asyncio.create_task(self._tickers(session, codes))
+        ticker_stop = threading.Event()
+        ticker = threading.Thread(
+            target=self._ticker_loop, args=(ticker_stop,), name="upbit-book-day", daemon=True,
+        )
+        ticker.start()
         try:
             self.connected = True
             self.error = ""
             logger.info("Upbit book monitor polling %s KRW books once a second", len(codes))
-            while True:
+            while not self._stop.is_set():
                 started = time.monotonic()
-                rows = await _get_json(session, f"{REST}/v1/orderbook", {"markets": ",".join(codes)}, 15)
+                rows = _fetch_json(f"{REST}/v1/orderbook", {"markets": ",".join(codes)}, 12)
                 if not isinstance(rows, list):
                     raise RuntimeError("Upbit order book response was not a list")
+                prepared = []
                 for row in rows:
                     if not isinstance(row, dict):
                         continue
@@ -402,27 +447,36 @@ class UpbitBookMonitor:
                     stamp = int(row.get("timestamp") or 0)
                     if stamp <= 0:
                         stamp = int(time.time() * 1000)
-                    self.apply_book(market, row, stamp)
-                await asyncio.sleep(max(0.2, SAMPLE_SECONDS - (time.monotonic() - started)))
+                    prepared.append((market, row, stamp))
+                with self._lock:
+                    for market, row, stamp in prepared:
+                        self._apply_book(market, row, stamp)
+                delay = SAMPLE_SECONDS - (time.monotonic() - started)
+                if delay > 0 and self._stop.wait(delay):
+                    return
         finally:
             self.connected = False
-            ticker_task.cancel()
-            await asyncio.gather(ticker_task, return_exceptions=True)
+            ticker_stop.set()
+            ticker.join(timeout=2)
 
-    async def _tickers(self, session: aiohttp.ClientSession, markets: list[str]) -> None:
-        while True:
+    def _ticker_loop(self, ticker_stop: threading.Event) -> None:
+        while not ticker_stop.is_set() and not self._stop.is_set():
             try:
-                for start in range(0, len(markets), 50):
-                    chunk = markets[start:start + 50]
-                    rows = await _get_json(session, f"{REST}/v1/ticker", {"markets": ",".join(chunk)}, 15)
+                with self._lock:
+                    codes = list(self.names)
+                for start in range(0, len(codes), 50):
+                    if ticker_stop.is_set() or self._stop.is_set():
+                        return
+                    chunk = codes[start:start + 50]
+                    rows = _fetch_json(f"{REST}/v1/ticker", {"markets": ",".join(chunk)}, 12)
                     if isinstance(rows, list):
                         self.apply_tickers(rows)
-                    await asyncio.sleep(0.12)
-            except asyncio.CancelledError:
-                raise
+                    if ticker_stop.wait(0.12):
+                        return
             except Exception as exc:
                 logger.warning("Upbit day-change refresh failed: %s", exc)
-            await asyncio.sleep(15)
+            if ticker_stop.wait(15):
+                return
 
     def _on_message(self, payload: Any) -> None:
         if isinstance(payload, (bytes, bytearray)):
@@ -442,12 +496,21 @@ class UpbitBookMonitor:
         self.apply_book(market, message, now_ms)
 
 
-async def _get_json(session: aiohttp.ClientSession, url: str, params: dict, timeout: float) -> Any:
-    async def _read() -> Any:
-        async with session.get(url, params=params) as response:
-            return await response.json(content_type=None)
-
-    return await asyncio.wait_for(_read(), timeout)
+def _fetch_json(url: str, params: dict, timeout: float) -> Any:
+    """Blocking public GET. The socket wait does not hold the interpreter lock."""
+    query = urlencode(params)
+    request = Request(
+        f"{url}?{query}" if query else url,
+        headers={"Accept": "application/json", "User-Agent": "SKHynix-BookMonitor/1.0"},
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            payload = response.read()
+    except HTTPError as exc:
+        raise RuntimeError(f"Upbit HTTP {exc.code}") from None
+    except URLError as exc:
+        raise RuntimeError(f"Upbit request failed: {exc.reason}") from None
+    return json.loads(payload)
 
 
 def _public_row(row: dict) -> dict:
