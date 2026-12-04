@@ -15,6 +15,8 @@ import asyncio
 import json
 import logging
 import math
+import threading
+import time
 from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
 
@@ -169,6 +171,105 @@ class _Market:
         self.updated_ms = 0
         self.buckets: dict[int, list[float]] = {}
         self.seen = False
+
+
+class _BookFeed(threading.Thread):
+    """Reads the public book on its own loop so the trading loop is not starved."""
+
+    def __init__(self) -> None:
+        super().__init__(name="upbit-book-feed", daemon=True)
+        self._lock = threading.Lock()
+        self._latest: dict[str, Any] = {}
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._stopping = False
+        self.frames = 0
+        self.connected = False
+        self.error = ""
+        self.watched = 0
+        self.names: dict[str, dict[str, Any]] = {}
+
+    def close(self) -> None:
+        self._stopping = True
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(loop.stop)
+
+    def take(self) -> tuple[list[Any], int]:
+        with self._lock:
+            batch = list(self._latest.values())
+            self._latest.clear()
+            frames = self.frames
+            self.frames = 0
+        return batch, frames
+
+    def run(self) -> None:
+        try:
+            asyncio.run(self._run())
+        except Exception as exc:
+            self.connected = False
+            self.error = str(exc)
+            logger.warning("Upbit book feed stopped: %s", exc)
+
+    async def _run(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        while not self._stopping:
+            try:
+                await self._session()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.connected = False
+                self.error = str(exc)
+                logger.warning("Upbit book monitor reconnecting: %s", exc)
+                if self._stopping:
+                    break
+                await asyncio.sleep(3)
+
+    async def _session(self) -> None:
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=20, sock_read=None)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            markets = await _get_json(session, f"{REST}/v1/market/all", {"is_details": "true"}, 20)
+            if not isinstance(markets, list):
+                raise RuntimeError("Upbit market list was not a list")
+            names: dict[str, dict[str, Any]] = {}
+            codes: list[str] = []
+            for row in markets:
+                if not isinstance(row, dict):
+                    continue
+                market = str(row.get("market") or "")
+                if not market.startswith("KRW-"):
+                    continue
+                event = row.get("market_event") if isinstance(row.get("market_event"), dict) else {}
+                names[market] = {
+                    "ko": str(row.get("korean_name") or ""),
+                    "en": str(row.get("english_name") or ""),
+                    "warning": bool(event.get("warning")),
+                }
+                codes.append(f"{market}.{BOOK_LEVELS}")
+            self.names = names
+            self.watched = len(codes)
+            async with session.ws_connect(WS_URL, heartbeat=20, receive_timeout=45) as socket:
+                await socket.send_json([
+                    {"ticket": "book-pressure"},
+                    {"type": "orderbook", "codes": codes, "is_only_realtime": False},
+                    {"format": "DEFAULT"},
+                ])
+                self.connected = True
+                self.error = ""
+                logger.info("Upbit book monitor watching %s KRW books", len(codes))
+                async for message in socket:
+                    if self._stopping:
+                        break
+                    if message.type not in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
+                        if message.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                            break
+                        continue
+                    market = _peek_code(message.data)
+                    with self._lock:
+                        self.frames += 1
+                        if market:
+                            self._latest[market] = message.data
+            self.connected = False
 
 
 class UpbitBookMonitor:
@@ -376,73 +477,46 @@ class UpbitBookMonitor:
         }
 
     async def run(self) -> None:
-        while True:
-            try:
-                await self._session()
-            except asyncio.CancelledError:
-                self.connected = False
-                raise
-            except Exception as exc:
-                self.connected = False
-                self.error = str(exc)
-                logger.warning("Upbit book monitor reconnecting: %s", exc)
-                await asyncio.sleep(3)
-
-    async def _session(self) -> None:
-        # sock_read stays open: a total or read timeout would close the book socket.
+        feed = _BookFeed()
+        feed.start()
+        ticker_task: Optional[asyncio.Task] = None
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=20, sock_read=None)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            markets = await _get_json(session, f"{REST}/v1/market/all", {"is_details": "true"}, 20)
-            if not isinstance(markets, list):
-                raise RuntimeError("Upbit market list was not a list")
-            self.set_names(markets)
-            codes = [f"{row['market']}.{BOOK_LEVELS}" for row in markets if str(row.get("market", "")).startswith("KRW-")]
-            self.watched = len(codes)
-            ticker_task = asyncio.create_task(self._tickers(session, [code.split(".", 1)[0] for code in codes]))
-            pending: dict[str, Any] = {}
-            drain_task = asyncio.create_task(self._drain(pending))
-            try:
-                async with session.ws_connect(WS_URL, heartbeat=20, receive_timeout=45) as socket:
-                    await socket.send_json([
-                        {"ticket": "book-pressure"},
-                        {"type": "orderbook", "codes": codes, "is_only_realtime": False},
-                        {"format": "DEFAULT"},
-                    ])
-                    self.connected = True
-                    self.error = ""
-                    self._frames = 0
-                    logger.info("Upbit book monitor watching %s KRW books", len(codes))
-                    async for message in socket:
-                        if message.type in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
-                            self._frames += 1
-                            market = _peek_code(message.data)
-                            if market:
-                                pending[market] = message.data
-                        elif message.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                            break
-            finally:
-                self.connected = False
-                drain_task.cancel()
+        last_log = time.monotonic()
+        frame_count = 0
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                while True:
+                    await asyncio.sleep(SAMPLE_SECONDS)
+                    self.connected = feed.connected
+                    if feed.error:
+                        self.error = feed.error
+                    elif self.connected:
+                        self.error = ""
+                    if feed.names and feed.names is not self.names:
+                        self.names = feed.names
+                        self.watched = len(feed.names)
+                        if ticker_task is None:
+                            ticker_task = asyncio.create_task(self._tickers(session, list(feed.names)))
+                    elif feed.watched:
+                        self.watched = feed.watched
+                    batch, frames = feed.take()
+                    frame_count += frames
+                    now = time.monotonic()
+                    if now - last_log >= 60:
+                        logger.info("Upbit book monitor received %s frames in the last minute", frame_count)
+                        frame_count = 0
+                        last_log = now
+                    for market, message, stamp in _coalesce_books(batch):
+                        self.apply_book(market, message, stamp)
+        except asyncio.CancelledError:
+            self.connected = False
+            raise
+        finally:
+            if ticker_task is not None:
                 ticker_task.cancel()
-                await asyncio.gather(drain_task, ticker_task, return_exceptions=True)
-
-    async def _drain(self, pending: dict[str, Any]) -> None:
-        """Parse the newest frame per market, off the trading loop."""
-        last_log = 0.0
-        while True:
-            await asyncio.sleep(SAMPLE_SECONDS)
-            now = asyncio.get_running_loop().time()
-            if now - last_log >= 60:
-                logger.info("Upbit book monitor received %s frames in the last minute", self._frames)
-                self._frames = 0
-                last_log = now
-            if not pending:
-                continue
-            batch = list(pending.values())
-            pending.clear()
-            latest = await asyncio.to_thread(_coalesce_books, batch)
-            for market, message, stamp in latest:
-                self.apply_book(market, message, stamp)
+                await asyncio.gather(ticker_task, return_exceptions=True)
+            feed.close()
+            await asyncio.to_thread(feed.join, 5)
 
     async def _tickers(self, session: aiohttp.ClientSession, markets: list[str]) -> None:
         while True:
