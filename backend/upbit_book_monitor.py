@@ -35,11 +35,11 @@ READING = (
     "An offer that grows, or a bid that steps down, counts as sell flow. "
     "Tilt is the top of the book right now: green is more bid KRW, red is more ask KRW. "
     "Since 09:00 is Upbit's own day change, which resets at 09:00 KST. "
-    "The book is sampled every 2 seconds, so a change between samples is not counted. "
+    "The book is sampled every 5 seconds, so a change between samples is not counted. "
     "Read only. No orders."
 )
-SAMPLE_SECONDS = 2.0
-SOURCE = "Upbit public order book, sampled every 2 seconds"
+SAMPLE_SECONDS = 5.0
+SOURCE = "Upbit public order book, sampled every 5 seconds"
 
 
 def _finite(value: Any) -> Optional[float]:
@@ -439,7 +439,7 @@ class UpbitBookMonitor:
     def _poll_books(self, client: "_UpbitHTTP", codes: list[str]) -> None:
         self.connected = True
         self.error = ""
-        logger.info("Upbit book monitor polling %s KRW books every 2 seconds", len(codes))
+        logger.info("Upbit book monitor polling %s KRW books every 5 seconds", len(codes))
         query = ",".join(codes)
         while not self._stop.is_set():
             started = time.monotonic()
@@ -458,9 +458,11 @@ class UpbitBookMonitor:
                 if stamp <= 0:
                     stamp = int(time.time() * 1000)
                 prepared.append((market, row, stamp))
-            with self._lock:
-                for market, row, stamp in prepared:
+            for index, (market, row, stamp) in enumerate(prepared):
+                with self._lock:
                     self._apply_book(market, row, stamp)
+                if index % 25 == 24:
+                    time.sleep(0)
             delay = SAMPLE_SECONDS - (time.monotonic() - started)
             if delay > 0 and self._stop.wait(delay):
                 return

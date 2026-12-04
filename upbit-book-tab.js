@@ -375,7 +375,7 @@
       const selected = detail?.market || this.market;
       const windowLabel = payload.window_seconds === 300 || this.windowSeconds === 300 ? "5 minutes" : "60 seconds";
       const age = formatAge(payload.last_message_age_ms);
-      const stale = Number(payload.last_message_age_ms) > 8000;
+      const stale = Number(payload.last_message_age_ms) > 15000;
       const morning = Boolean(payload.morning);
       const pinned = Boolean(this.market);
       const error = this.streamError
@@ -406,7 +406,7 @@
           </div>
           <div class="ubp-meta">
             <div>${esc(payload.server_time_kst || "KST clock waiting")}</div>
-            <div>${esc(payload.source || "Upbit public order book, sampled every 2 seconds")}</div>
+            <div>${esc(payload.source || "Upbit public order book, sampled every 5 seconds")}</div>
             <div class="${stale ? "ubp-stale" : ""}">Last book ${esc(age)} · ${Number(payload.markets_with_books) || 0} of ${Number(payload.markets_watched) || this.watched || 0} books</div>
           </div>
         </div>
