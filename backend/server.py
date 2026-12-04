@@ -5,7 +5,7 @@ import logging
 import math
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Dict, Any, List, Optional
@@ -81,6 +81,7 @@ from .terminal_auth import router as terminal_auth_router, authorized as termina
 from starlette.responses import JSONResponse
 from .strategy_lab import run_ma_stack_backtest, strategy_execution_engine
 from .upbit_scanner import forecast_coin, rank_universe, walk_forward_trades
+from .upbit_book_monitor import UpbitBookMonitor, accepted_market
 from .forecast_validation import update_forward_validation
 
 STATE_FILE = Path(__file__).parent / "auto_tranche_state.json"
@@ -212,6 +213,7 @@ logger = logging.getLogger("skhynix-daemon")
 binance_client = BinanceFuturesClient()
 crypto_bot = CryptoBot(binance_client)
 upbit_client = UpbitClient()
+upbit_book_monitor = UpbitBookMonitor()
 lighter_client = LighterClient()
 lighter_pair_bot = LighterPairBot(lighter_client)
 lighter_crypto_bot = LighterCryptoBot(lighter_client)
@@ -920,6 +922,7 @@ async def lifespan(app: FastAPI):
             asyncio.create_task(lighter_crypto_bot_worker()),
             asyncio.create_task(forecast_bot_worker()),
             asyncio.create_task(lighter_micro_worker()),
+            asyncio.create_task(upbit_book_monitor.run()),
             asyncio.create_task(realized_history_worker(_refresh_crypto_history_snapshot)),
             asyncio.create_task(realized_history_worker(_refresh_lighter_crypto_history_snapshot)),
         ]
@@ -5225,6 +5228,19 @@ async def get_upbit_account() -> Dict[str, Any]:
             "summary": {},
             "assets": []
         }
+
+
+@app.get("/api/upbit/book-pressure")
+async def get_upbit_book_pressure(
+    window: int = Query(60, ge=1, le=3600),
+    market: str = "",
+) -> Dict[str, Any]:
+    """Live KRW book flow. Read only: this route does not place an order."""
+    chosen = accepted_market(market) if str(market or "").strip() else None
+    if str(market or "").strip() and chosen is None:
+        return {"ok": False, "error": "Market must look like KRW-BTC"}
+    now = datetime.now(timezone.utc)
+    return upbit_book_monitor.snapshot(window, chosen, int(now.timestamp() * 1000), now)
 
 
 @app.get("/api/upbit/coin-rankings")
