@@ -80,6 +80,22 @@ def _bare_market(value: str) -> str:
     return market
 
 
+def _peek_code(payload: Any) -> Optional[str]:
+    """Read the market code without parsing the whole book frame."""
+    raw = payload.encode("utf-8") if isinstance(payload, str) else bytes(payload)
+    for key in (b'"code":"', b'"code": "', b'"cd":"', b'"cd": "'):
+        start = raw.find(key)
+        if start < 0:
+            continue
+        start += len(key)
+        end = raw.find(b'"', start)
+        if end <= start:
+            return None
+        market = _bare_market(raw[start:end].decode("ascii", "replace"))
+        return market if market.startswith("KRW-") else None
+    return None
+
+
 def _same_price(left: float, right: float) -> bool:
     return abs(left - right) <= PRICE_TOL
 
@@ -164,6 +180,7 @@ class UpbitBookMonitor:
         self.error = ""
         self.last_message_ms = 0
         self.watched = 0
+        self._frames = 0
         self._task: Optional[asyncio.Task] = None
 
     def apply_book(self, market: str, message: dict, now_ms: int) -> None:
@@ -382,7 +399,7 @@ class UpbitBookMonitor:
             codes = [f"{row['market']}.{BOOK_LEVELS}" for row in markets if str(row.get("market", "")).startswith("KRW-")]
             self.watched = len(codes)
             ticker_task = asyncio.create_task(self._tickers(session, [code.split(".", 1)[0] for code in codes]))
-            pending: list[Any] = []
+            pending: dict[str, Any] = {}
             drain_task = asyncio.create_task(self._drain(pending))
             try:
                 async with session.ws_connect(WS_URL, heartbeat=20, receive_timeout=45) as socket:
@@ -393,10 +410,14 @@ class UpbitBookMonitor:
                     ])
                     self.connected = True
                     self.error = ""
+                    self._frames = 0
                     logger.info("Upbit book monitor watching %s KRW books", len(codes))
                     async for message in socket:
                         if message.type in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
-                            pending.append(message.data)
+                            self._frames += 1
+                            market = _peek_code(message.data)
+                            if market:
+                                pending[market] = message.data
                         elif message.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                             break
             finally:
@@ -405,17 +426,19 @@ class UpbitBookMonitor:
                 ticker_task.cancel()
                 await asyncio.gather(drain_task, ticker_task, return_exceptions=True)
 
-    async def _drain(self, pending: list[Any]) -> None:
-        """Parse off the trading loop, and keep only the latest book per market."""
+    async def _drain(self, pending: dict[str, Any]) -> None:
+        """Parse the newest frame per market, off the trading loop."""
+        last_log = 0.0
         while True:
             await asyncio.sleep(SAMPLE_SECONDS)
-            if len(pending) > 20000:
-                overflow = len(pending) - 5000
-                del pending[:overflow]
-                logger.warning("Upbit book monitor dropped %s queued frames", overflow)
+            now = asyncio.get_running_loop().time()
+            if now - last_log >= 60:
+                logger.info("Upbit book monitor received %s frames in the last minute", self._frames)
+                self._frames = 0
+                last_log = now
             if not pending:
                 continue
-            batch = pending[:]
+            batch = list(pending.values())
             pending.clear()
             latest = await asyncio.to_thread(_coalesce_books, batch)
             for market, message, stamp in latest:

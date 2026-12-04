@@ -6,6 +6,7 @@ from pathlib import Path
 from backend.upbit_book_monitor import (
     UpbitBookMonitor,
     _coalesce_books,
+    _peek_code,
     accepted_market,
     in_morning_window,
     level1_ofi_krw,
@@ -100,6 +101,12 @@ class BookPressureTests(unittest.TestCase):
         monitor._on_message(payload)
         self.assertIn("KRW-DDD", monitor.books)
         self.assertAlmostEqual(monitor.books["KRW-DDD"].tilt, (10 - 22) / (10 + 22))
+
+    def test_peek_reads_the_market_without_the_levels(self):
+        self.assertEqual(_peek_code(b'{"type":"orderbook","code":"KRW-BTC","timestamp":1}'), "KRW-BTC")
+        self.assertEqual(_peek_code(b'{"cd": "KRW-ETH.5"}'), "KRW-ETH")
+        self.assertIsNone(_peek_code(b'{"code":"USDT-BTC"}'))
+        self.assertIsNone(_peek_code(b"{}"))
 
     def test_coalesce_keeps_the_latest_book_per_market(self):
         first = json.dumps({"code": "KRW-BTC", "timestamp": 1000, "orderbook_units": [
