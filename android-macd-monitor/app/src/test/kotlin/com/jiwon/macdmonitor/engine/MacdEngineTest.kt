@@ -169,6 +169,56 @@ class MacdEngineTest {
     }
 
     @Test
+    fun progressiveChimesCountOnlyConsecutiveNarrowestMatches() {
+        val frames = listOf(Timeframe.M5, Timeframe.M15, Timeframe.H1, Timeframe.H4, Timeframe.D1)
+        val candidates = AlignmentCandidates(timeframes = frames.toSet())
+        for ((direction, state) in listOf(UnanimousAlignment.ALL_BUY to MacdState.S3,
+                UnanimousAlignment.ALL_SELL to MacdState.S7)) {
+            for (count in 1..5) {
+                val states = frames.associateWith { if (frames.indexOf(it) < count) state else MacdState.S1 }
+                val actual = PlaybookRouter.evaluateNarrowestAlignment(states, candidates)
+                assertEquals(direction, actual.alignment)
+                assertEquals(count, actual.totalCount)
+            }
+        }
+        // A wider match beyond a gap cannot increase the chime tier.
+        val gap = mapOf(Timeframe.M5 to MacdState.S3, Timeframe.M15 to MacdState.S1,
+            Timeframe.H1 to MacdState.S3, Timeframe.H4 to MacdState.S3)
+        assertEquals(1, PlaybookRouter.evaluateNarrowestAlignment(gap).totalCount)
+        assertEquals(0, PlaybookRouter.evaluateNarrowestAlignment(gap - Timeframe.M5).totalCount)
+        val subset = AlignmentCandidates(timeframes = setOf(Timeframe.M15, Timeframe.H1))
+        assertEquals(2, PlaybookRouter.evaluateNarrowestAlignment(
+            mapOf(Timeframe.M15 to MacdState.S7, Timeframe.H1 to MacdState.S5), subset).totalCount)
+    }
+
+    @Test
+    fun progressiveCatchUpNotifiesStageChangesOnceAndIgnoresForming() {
+        val five = 300_000L
+        val hour = 3_600_000L
+        val boundary = 4 * hour
+        val m5 = List(4) { makeTimedPoint(MacdState.S3, boundary + it * five, five) }
+        val m15 = listOf(makeTimedPoint(MacdState.S1, boundary - 900_000L, 900_000L),
+            makeTimedPoint(MacdState.S3, boundary, 900_000L),
+            makeTimedPoint(MacdState.S3, boundary + 900_000L, 900_000L))
+        val series = mapOf(
+            Timeframe.M5 to m5, Timeframe.M15 to m15,
+            Timeframe.H1 to listOf(makeTimedPoint(MacdState.S1, boundary - hour, hour)),
+            Timeframe.H4 to listOf(makeTimedPoint(MacdState.S1, 0L, boundary)))
+        val stamp = m5[2].candle.closeTimeMs
+        fun result(priorCount: Int, alerted: Long = m5[1].candle.closeTimeMs) =
+            PlaybookRouter.evaluateAlignmentWithCatchUp(series, m5[1].candle.closeTimeMs,
+                UnanimousAlignment.ALL_BUY, alerted, progressive = true, lastAlignedCount = priorCount)!!
+        assertEquals(2, result(1).triggeredStatus?.totalCount)
+        assertEquals(null, result(2).triggeredStatus)
+        assertEquals(null, result(1, stamp).triggeredStatus)
+        // Replacing the still-forming 15m value leaves the completed tier unchanged.
+        val changed = series + (Timeframe.M15 to (m15.dropLast(1) + m15.last().copy(state = MacdState.S7)))
+        val actual = PlaybookRouter.evaluateAlignmentWithCatchUp(changed, 0L,
+            UnanimousAlignment.NONE, 0L, progressive = true)!!
+        assertEquals(2, actual.latest.totalCount)
+    }
+
+    @Test
     fun unanimousFourTfAlignmentDetectsAllBuyAllSellAndMixed() {
         val allBuy = PlaybookRouter.evaluateFourTfAlignment(
             h4 = MacdState.S2,

@@ -175,6 +175,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
             symbol = clean,
             lastAlertedCandleMs = 0L,
             lastUnanimousAlignment = UnanimousAlignment.NONE.name,
+            lastAlignedCount = 0,
             lastChecked5mCloseMs = 0L,
             lastUnanimousCandleMs = 0L,
             lastFormingAlertMs = 0L,
@@ -210,6 +211,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         val current = prefs.load()
         val next = current.copy(
             unanimousAlertEnabled = enabled,
+            lastAlignedCount = if (enabled) 0 else current.lastAlignedCount,
             lastUnanimousAlignment = if (enabled) UnanimousAlignment.NONE.name else current.lastUnanimousAlignment,
             lastChecked5mCloseMs = if (enabled) 0L else current.lastChecked5mCloseMs,
             lastUnanimousCandleMs = if (enabled) 0L else current.lastUnanimousCandleMs,
@@ -239,6 +241,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         val current = prefs.load()
         val updated = transform(current).copy(
             lastUnanimousAlignment = UnanimousAlignment.NONE.name,
+            lastAlignedCount = 0,
             lastChecked5mCloseMs = 0L,
             lastUnanimousCandleMs = 0L,
             lastFormingAlertMs = 0L,
@@ -313,13 +316,24 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var buyToneTestCount = 0
+    private var sellToneTestCount = 0
+
     fun sendTestAlignmentRingtone(isBuy: Boolean) {
         val app = getApplication<Application>()
         val st = _uiState.value
         val cfg = st.config
         val px = st.bundle?.livePrice ?: 60000.0
         val candidates = cfg.alignmentCandidates
-        val orderedTfs = candidates.orderedTimeframes
+        val selected = candidates.orderedTimeframes.reversed()
+        val count = if (isBuy) {
+            buyToneTestCount = buyToneTestCount % selected.size + 1
+            buyToneTestCount
+        } else {
+            sellToneTestCount = sellToneTestCount % selected.size + 1
+            sellToneTestCount
+        }
+        val orderedTfs = selected.take(count)
         val samplePool = if (isBuy) {
             MacdState.entries.filter { it in candidates.buyStates }.ifEmpty { listOf(MacdState.S2, MacdState.S3, MacdState.S6) }
         } else {

@@ -145,8 +145,12 @@ fun AlertsScreen(
         uiState.config.backgroundIntervalMinutes >= 15 -> "15m"
         else -> "5m close"
     }
-    val closedAlign = uiState.closedAlignment
-    val formingAlign = uiState.formingAlignment
+    val closedAlign = uiState.bundle?.snapshots?.let { snapshots ->
+        PlaybookRouter.evaluateNarrowestAlignment(snapshots.mapValues { it.value.closed.state }, uiState.config.alignmentCandidates)
+    }
+    val formingAlign = uiState.bundle?.snapshots?.let { snapshots ->
+        PlaybookRouter.evaluateNarrowestAlignment(snapshots.mapValues { it.value.forming.state }, uiState.config.alignmentCandidates)
+    }
     val candidates = uiState.config.alignmentCandidates
     val isDefaultCandidates = uiState.config.alignmentTimeframes == PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES &&
         uiState.config.alignmentBuyStates == PlaybookRouter.BUY_STATES &&
@@ -332,7 +336,7 @@ fun AlertsScreen(
                     )
                 }
 
-                // Multi-TF Unanimous Buy / Sell Alignment Ringtone & Candidate Selector Card
+                // Multi-TF Progressive Buy / Sell Chimes & Candidate Selector Card
                 val alignAccent = when (closedAlign?.alignment) {
                     UnanimousAlignment.ALL_BUY -> BullBright
                     UnanimousAlignment.ALL_SELL -> BearBright
@@ -352,7 +356,7 @@ fun AlertsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Unanimous Buy / Sell Alignment Ringtone",
+                                text = "Progressive Buy / Sell Chimes",
                                 fontFamily = HtmlSansFont,
                                 color = TerminalText,
                                 fontSize = 13.5.sp,
@@ -360,7 +364,7 @@ fun AlertsScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Select which symbol, timeframes, and S1–S8 states qualify for ascending BUY or descending SELL alignment alerts.",
+                                text = "Start at the narrowest selected timeframe. One match: ding-dong (2 notes); two: ding-dong-deng (3 notes); each wider match adds a note. A mismatch stops the count. BUY rises, SELL falls. Chime on count or direction changes.",
                                 fontFamily = HtmlSansFont,
                                 color = TerminalMuted,
                                 fontSize = 11.5.sp,
@@ -515,9 +519,9 @@ fun AlertsScreen(
                         Spacer(Modifier.height(7.dp))
                         val n = closedAlign.totalCount
                         val statusText = when (closedAlign.alignment) {
-                            UnanimousAlignment.ALL_BUY -> "CLOSED ACTIVE: ${closedAlign.alignmentHeadline} · ${closedAlign.summaryLine}"
-                            UnanimousAlignment.ALL_SELL -> "CLOSED ACTIVE: ${closedAlign.alignmentHeadline} · ${closedAlign.summaryLine}"
-                            UnanimousAlignment.NONE -> "Closed: ${closedAlign.buyCount}/$n BUY · ${closedAlign.sellCount}/$n SELL (${closedAlign.summaryLine})"
+                            UnanimousAlignment.ALL_BUY -> "CLOSED: Narrowest $n ${if (closedAlign.alignment == UnanimousAlignment.ALL_BUY) "BUY" else "SELL"} · ${n + 1} notes · ${closedAlign.summaryLine}"
+                            UnanimousAlignment.ALL_SELL -> "CLOSED: Narrowest $n ${if (closedAlign.alignment == UnanimousAlignment.ALL_BUY) "BUY" else "SELL"} · ${n + 1} notes · ${closedAlign.summaryLine}"
+                            UnanimousAlignment.NONE -> "Closed: no consecutive BUY / SELL match from the narrowest selected timeframe"
                         }
                         val statusColor = when (closedAlign.alignment) {
                             UnanimousAlignment.ALL_BUY -> BullBright
@@ -545,14 +549,14 @@ fun AlertsScreen(
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         HtmlButton(
-                            label = "♪ Test BUY Tone",
+                            label = "♪ BUY · Cycle Tiers",
                             textColor = BullBright,
                             backgroundColor = BullGreen.copy(alpha = 0.18f),
                             modifier = Modifier.weight(1f),
                             onClick = { runWithNotifPermission { onTestAlignmentTone(true) } },
                         )
                         HtmlButton(
-                            label = "♪ Test SELL Tone",
+                            label = "♪ SELL · Cycle Tiers",
                             textColor = BearBright,
                             backgroundColor = BearRed.copy(alpha = 0.18f),
                             modifier = Modifier.weight(1f),

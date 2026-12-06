@@ -155,6 +155,27 @@ object PlaybookRouter {
         )
     }
 
+    /** Count consecutive selected timeframes from narrowest, stopping at the first mismatch. */
+    fun evaluateNarrowestAlignment(
+        statesByTf: Map<Timeframe, MacdState>,
+        candidates: AlignmentCandidates = AlignmentCandidates(),
+    ): AlignmentStatus {
+        val narrowest = candidates.orderedTimeframes.reversed()
+        val first = statesByTf[narrowest.first()]
+        val eligible = when {
+            first == null -> emptySet()
+            first in candidates.buyStates -> candidates.buyStates
+            first in candidates.sellStates -> candidates.sellStates
+            else -> emptySet()
+        }
+        val matching = narrowest.takeWhile { statesByTf[it] in eligible }
+        if (matching.isEmpty()) {
+            return AlignmentStatus(UnanimousAlignment.NONE, 0, 0, 0, emptyList(),
+                candidates.buyStates, candidates.sellStates)
+        }
+        return evaluateAlignment(statesByTf, candidates.copy(timeframes = matching.toSet()))
+    }
+
     fun evaluateFourTfAlignment(
         h4: MacdState,
         h1: MacdState,
@@ -190,6 +211,8 @@ object PlaybookRouter {
         lastUnanimousAlignment: UnanimousAlignment,
         lastAlertedCandleMs: Long,
         candidates: AlignmentCandidates = AlignmentCandidates(),
+        progressive: Boolean = false,
+        lastAlignedCount: Int = 0,
     ): UnanimousCatchUpResult? {
         val s5 = seriesByTf[Timeframe.M5] ?: return null
         if (s5.size < 2) return null
@@ -208,11 +231,12 @@ object PlaybookRouter {
                 val st = if (tf == Timeframe.M5) {
                     m5.state
                 } else {
-                    MacdEngine.latestClosedAt(seriesByTf.getValue(tf), boundaryMs)?.state ?: return null
+                    MacdEngine.latestClosedAt(seriesByTf.getValue(tf), boundaryMs)?.state
+                        ?: if (progressive) continue else return null
                 }
                 stateMap[tf] = st
             }
-            return evaluateAlignment(stateMap, candidates)
+            return if (progressive) evaluateNarrowestAlignment(stateMap, candidates) else evaluateAlignment(stateMap, candidates)
         }
 
         val latestStatus = statusAt(latest5m) ?: return null
@@ -233,7 +257,7 @@ object PlaybookRouter {
 
         // First check after install/symbol/candidate reset or same closed candle after permission grant
         if (lastChecked5mCloseMs <= 0L) {
-            val shouldTrigger = latestStatus.alignment != lastUnanimousAlignment
+            val shouldTrigger = (latestStatus.alignment != lastUnanimousAlignment || (progressive && latestStatus.totalCount != lastAlignedCount))
             return UnanimousCatchUpResult(
                 latest = latestStatus,
                 latest5mCloseMs = latestCloseMs,
@@ -246,7 +270,7 @@ object PlaybookRouter {
 
         val unchecked = completed5m.filter { it.candle.closeTimeMs > lastChecked5mCloseMs }
         if (unchecked.isEmpty()) {
-            val shouldTrigger = latestStatus.alignment != lastUnanimousAlignment
+            val shouldTrigger = (latestStatus.alignment != lastUnanimousAlignment || (progressive && latestStatus.totalCount != lastAlignedCount))
             return UnanimousCatchUpResult(
                 latest = latestStatus,
                 latest5mCloseMs = latestCloseMs,
@@ -260,13 +284,16 @@ object PlaybookRouter {
         // Walk unchecked completed bars to detect if we transitioned into latestStatus.alignment
         // (even if Doze slept through a brief break-and-re-entry episode)
         var prevAlign = lastUnanimousAlignment
+        var prevCount = lastAlignedCount
         var sawFreshEntryIntoLatest = false
         for (bar in unchecked) {
             val st = statusAt(bar) ?: continue
-            if (st.alignment == latestStatus.alignment && prevAlign != latestStatus.alignment) {
+            if (st.alignment == latestStatus.alignment && st.totalCount == latestStatus.totalCount &&
+                (prevAlign != latestStatus.alignment || (progressive && prevCount != latestStatus.totalCount))) {
                 sawFreshEntryIntoLatest = true
             }
             prevAlign = st.alignment
+            prevCount = st.totalCount
         }
 
         return UnanimousCatchUpResult(

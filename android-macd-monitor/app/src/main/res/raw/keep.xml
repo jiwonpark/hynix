@@ -1,3 +1,3 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@raw/tone_buy_align,@raw/tone_sell_align" />
+    tools:keep="@raw/tone_buy_align,@raw/tone_sell_align,@raw/tone_buy_1,@raw/tone_buy_2,@raw/tone_buy_3,@raw/tone_buy_4,@raw/tone_buy_5,@raw/tone_sell_1,@raw/tone_sell_2,@raw/tone_sell_3,@raw/tone_sell_4,@raw/tone_sell_5" />

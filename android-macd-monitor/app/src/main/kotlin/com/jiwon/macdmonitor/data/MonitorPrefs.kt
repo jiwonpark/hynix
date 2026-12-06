@@ -22,6 +22,7 @@ data class MonitorConfig(
     val alignmentBuyStates: Set<MacdState> = PlaybookRouter.BUY_STATES,
     val alignmentSellStates: Set<MacdState> = PlaybookRouter.SELL_STATES,
     val lastUnanimousAlignment: String = "NONE",
+    val lastAlignedCount: Int = 0,
     val lastChecked5mCloseMs: Long = 0L,
     val lastUnanimousCandleMs: Long = 0L,
     val lastFormingAlertMs: Long = 0L,
@@ -87,6 +88,7 @@ class MonitorPrefs(context: Context) {
         alignmentTimeframes = parseTimeframes(prefs.getString("align_timeframes", null)),
         alignmentBuyStates = parseStates(prefs.getString("align_buy_states", null), PlaybookRouter.BUY_STATES),
         alignmentSellStates = parseStates(prefs.getString("align_sell_states", null), PlaybookRouter.SELL_STATES),
+        lastAlignedCount = prefs.getInt("last_aligned_count", 0),
         lastUnanimousAlignment = prefs.getString("last_unanimous_align", "NONE") ?: "NONE",
         lastChecked5mCloseMs = prefs.getLong("last_checked_5m_ms", 0L),
         lastUnanimousCandleMs = prefs.getLong("last_unanimous_candle_ms", 0L),
@@ -121,6 +123,7 @@ class MonitorPrefs(context: Context) {
             MacdState.entries.filter { it in config.alignmentSellStates }.joinToString(",") { it.name },
         )
         .putString("last_unanimous_align", config.lastUnanimousAlignment)
+        .putInt("last_aligned_count", config.lastAlignedCount)
         .putLong("last_checked_5m_ms", config.lastChecked5mCloseMs)
         .putLong("last_unanimous_candle_ms", config.lastUnanimousCandleMs)
         .putLong("last_forming_alert_ms", config.lastFormingAlertMs)

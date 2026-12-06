@@ -268,6 +268,18 @@ class SignalCheckWorker(
             return Uri.parse("android.resource://${context.packageName}/raw/$entryName")
         }
 
+        private fun stageChannelId(isBuy: Boolean, count: Int) =
+            "macd_progressive_${if (isBuy) "buy" else "sell"}_${count}_v1"
+
+        private fun stageTone(isBuy: Boolean, count: Int): Int {
+            val tones = if (isBuy) listOf(
+                R.raw.tone_buy_1, R.raw.tone_buy_2, R.raw.tone_buy_3, R.raw.tone_buy_4, R.raw.tone_buy_5,
+            ) else listOf(
+                R.raw.tone_sell_1, R.raw.tone_sell_2, R.raw.tone_sell_3, R.raw.tone_sell_4, R.raw.tone_sell_5,
+            )
+            return tones[count.coerceIn(1, 5) - 1]
+        }
+
         fun ensureAlertChannels(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -315,6 +327,20 @@ class SignalCheckWorker(
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
 
+                for (isBuy in listOf(true, false)) {
+                    for (count in 1..5) {
+                        val direction = if (isBuy) "BUY" else "SELL"
+                        val stage = NotificationChannel(stageChannelId(isBuy, count),
+                            "Narrowest $count $direction · ${count + 1} notes",
+                            NotificationManager.IMPORTANCE_HIGH).apply {
+                            description = "Consecutive matching selected timeframes, starting at the narrowest"
+                            setSound(rawToneUri(context, stageTone(isBuy, count)), notifSoundAttrs)
+                            enableVibration(true)
+                            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                        }
+                        nm.createNotificationChannel(stage)
+                    }
+                }
                 nm.createNotificationChannel(alerts)
                 nm.createNotificationChannel(buyAlign)
                 nm.createNotificationChannel(sellAlign)
@@ -334,7 +360,7 @@ class SignalCheckWorker(
         }
 
         /**
-         * Shared thread-safe evaluator for multi-TF unanimous alignment using user-selected candidate
+         * Shared thread-safe evaluator for consecutive alignment using user-selected candidate
          * timeframes and BUY/SELL states. Only notifies when the LATEST completed 5m candle is actively
          * aligned (never fires stale alerts for already-broken candles), matching 5m Log 1:1.
          */
@@ -345,6 +371,7 @@ class SignalCheckWorker(
             syncPersist: Boolean = false,
         ): MonitorConfig = synchronized(evalLock) {
             val fresh = prefs.load()
+            if (bundle.symbol != fresh.symbol) return@synchronized fresh
             val candidates = fresh.alignmentCandidates
             val prevAlign = runCatching { UnanimousAlignment.valueOf(fresh.lastUnanimousAlignment) }
                 .getOrDefault(UnanimousAlignment.NONE)
@@ -355,11 +382,13 @@ class SignalCheckWorker(
                 lastUnanimousAlignment = prevAlign,
                 lastAlertedCandleMs = fresh.lastUnanimousCandleMs,
                 candidates = candidates,
+                progressive = true,
+                lastAlignedCount = fresh.lastAlignedCount,
             ) ?: return@synchronized fresh
 
             var updated = fresh
 
-            // 1. Primary: Active closed-candle unanimous alignment (1:1 match with latest closed 5m row)
+            // 1. Primary: active consecutive alignment from the narrowest selected completed timeframe
             val triggered = catchUp.triggeredStatus
             if (triggered != null && fresh.unanimousAlertEnabled) {
                 if (!canPostNotifications(context)) {
@@ -379,6 +408,7 @@ class SignalCheckWorker(
                 val summary = "$candleTimeLabel close · ${fresh.symbol} ${PlaybookRouter.formatPrice(candleClosePrice)} · ${triggered.alignmentHeadline} (${triggered.summaryLine})"
                 updated = updated.copy(
                     lastUnanimousAlignment = catchUp.latest.alignment.name,
+                    lastAlignedCount = catchUp.latest.totalCount,
                     lastChecked5mCloseMs = catchUp.latest5mCloseMs,
                     lastUnanimousCandleMs = catchUp.triggeredCandleCloseMs,
                     lastAlertSummary = summary,
@@ -389,10 +419,12 @@ class SignalCheckWorker(
 
             // Advance baseline closed candle tracking when no closed alert fired
             val baselineChanged = updated.lastUnanimousAlignment != catchUp.latest.alignment.name ||
+                updated.lastAlignedCount != catchUp.latest.totalCount ||
                 updated.lastChecked5mCloseMs != catchUp.latest5mCloseMs
             if (baselineChanged) {
                 updated = updated.copy(
                     lastUnanimousAlignment = catchUp.latest.alignment.name,
+                    lastAlignedCount = catchUp.latest.totalCount,
                     lastChecked5mCloseMs = catchUp.latest5mCloseMs,
                 )
             }
@@ -404,7 +436,7 @@ class SignalCheckWorker(
                 canPostNotifications(context)
             ) {
                 val formingMap = bundle.snapshots.mapValues { (_, snap) -> snap.forming.state }
-                val formingStatus = PlaybookRouter.evaluateAlignment(formingMap, candidates)
+                val formingStatus = PlaybookRouter.evaluateNarrowestAlignment(formingMap, candidates)
                 val nowMs = System.currentTimeMillis()
                 if (formingStatus.alignment != UnanimousAlignment.NONE &&
                     nowMs - updated.lastFormingAlertMs >= FORMING_COOLDOWN_MS
@@ -447,8 +479,9 @@ class SignalCheckWorker(
             if (!canPostNotifications(context)) return
             ensureAlertChannels(context)
             val isBuy = status.alignment == UnanimousAlignment.ALL_BUY
-            val channelId = if (isBuy) BUY_ALIGN_CHANNEL_ID else SELL_ALIGN_CHANNEL_ID
-            val soundUri = rawToneUri(context, if (isBuy) R.raw.tone_buy_align else R.raw.tone_sell_align)
+            val count = status.totalCount.coerceIn(1, 5)
+            val channelId = stageChannelId(isBuy, count)
+            val soundUri = rawToneUri(context, stageTone(isBuy, count))
             val prefix = when {
                 isTest -> "Test · "
                 isFormingPreview -> "Forming · "
@@ -456,7 +489,7 @@ class SignalCheckWorker(
             }
             val timeTag = closedCandleTime?.let { " · $it" } ?: ""
             val priceStr = PlaybookRouter.formatPrice(candleClosePrice)
-            val title = "${prefix}${status.alignmentHeadline} · $symbol $priceStr$timeTag"
+            val title = "${prefix}Narrowest $count ${if (isBuy) "BUY" else "SELL"} · $symbol $priceStr$timeTag"
             val timingNote = when {
                 isTest -> "Sample alignment preview"
                 isFormingPreview -> "Live forming bar (not yet closed)"
