@@ -44,6 +44,7 @@ import com.jiwon.macdmonitor.engine.ActionDecision
 import com.jiwon.macdmonitor.engine.AlignmentStatus
 import com.jiwon.macdmonitor.engine.EngineMode
 import com.jiwon.macdmonitor.engine.MacdState
+import com.jiwon.macdmonitor.engine.MacdEngine
 import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.PositionSide
 import com.jiwon.macdmonitor.engine.MacroRegime
@@ -79,6 +80,48 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+@Composable
+private fun ParabolicForecastPanel(uiState: MacdUiState) {
+    val bundle = uiState.bundle
+    val kst = DateTimeFormatter.ofPattern("MM-dd HH:mm 'KST'").withZone(ZoneId.of("Asia/Seoul"))
+    fun stamp(ms: Long) = kst.format(Instant.ofEpochMilli(ms))
+    fun value(x: Double) = String.format(java.util.Locale.US, "%.4f", x)
+    Text("Next-candle estimate: x̂ = x + Δx + ½Δ²x. Uses completed candles only. " +
+        "Forecasts are provisional; alerts and playbook decisions use their existing actual-candle basis.",
+        color = TerminalMuted, fontSize = 12.sp)
+    if (bundle == null) {
+        Text("Waiting for market data", color = TerminalMuted)
+        return
+    }
+    Text("${bundle.symbol} · ${bundle.sourceHost} · fetched ${stamp(bundle.fetchedAtMs)}" +
+        if (uiState.errorMessage != null) " · CACHED: refresh failed" else "",
+        color = TerminalMuted, fontSize = 11.sp)
+    Timeframe.entries.forEach { tf ->
+        // Use the repository's confirmed closed boundary: a fetch crossing a candle
+        // boundary must not promote a partially fetched forming candle to completed.
+        val boundary = bundle.snapshots[tf]?.closed?.candle?.closeTimeMs?.plus(1L)
+        val forecast = boundary?.let {
+            MacdEngine.predictParabolic(bundle.seriesByTf[tf].orEmpty(), it)
+        }
+        if (forecast == null) {
+            Text("${tf.label}: insufficient completed history", color = TerminalMuted)
+        } else {
+            HtmlAccentCard(accentColor = Color(forecast.state.accentHex), backgroundColor = TerminalSurface, cornerRadius = 9.dp) {
+                Text("${tf.label} · Predicted S${forecast.state.id} · ${forecast.state.title}",
+                    color = Color(forecast.state.accentHex), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("S ${value(forecast.signal)} · H ${value(forecast.hist)}\n" +
+                    "ΔS ${value(forecast.deltaSignal)} · ΔH ${value(forecast.deltaHist)}",
+                    color = TerminalText, fontSize = 12.sp)
+                Text("Source close ${stamp(forecast.sourceCloseTimeMs)}\nTarget close ${stamp(forecast.targetCloseTimeMs)}",
+                    color = TerminalMuted, fontSize = 11.sp)
+                if (System.currentTimeMillis() >= forecast.targetCloseTimeMs) {
+                    Text("STALE forecast window · refresh for the next candle", color = WarnGold, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
 private fun formatLocalTime(epochMs: Long): String =
     DateTimeFormatter.ofPattern("HH:mm:ss z")
         .withZone(ZoneId.systemDefault())
@@ -104,6 +147,7 @@ fun DashboardScreen(
     var subView by remember { mutableStateOf(DashboardSubView.STATES) }
     var mathDrawerOpen by remember { mutableStateOf(false) }
     var playbookDrawerOpen by remember { mutableStateOf(false) }
+    var predictionOpen by remember { mutableStateOf(false) }
 
     val orderedStates = when (uiState.sortOrder) {
         SortOrder.CYCLE -> MacdState.entries.sortedBy { it.id }
@@ -229,6 +273,15 @@ fun DashboardScreen(
                         }
                         HtmlTfCard(snapshots.getValue(Timeframe.M5), Modifier.fillMaxWidth())
                     }
+                }
+
+                HtmlDetailsDrawer(
+                    title = "Predict · Parabolic Taylor",
+                    hint = "Next candle · all 5 timeframes",
+                    expanded = predictionOpen,
+                    onToggle = { predictionOpen = !predictionOpen },
+                ) {
+                    ParabolicForecastPanel(uiState)
                 }
 
                 // 4. HTML .verdict bar (REGIME + action verdict + 4-TF alignment + live price)

@@ -8,6 +8,43 @@ import kotlin.math.sin
 
 class MacdEngineTest {
 
+    @Test
+    fun parabolicForecastCanCrossZeroAndRejectsGaps() {
+        val prior = makePoint(s = -4.0, h = -4.0, dh = 1.0).copy(
+            candle = Candle(0L, 299_999L, 1.0, 1.0, 1.0, 1.0, 1.0), signalPrev = -5.0)
+        val last = makePoint(s = -1.0, h = -1.0, dh = 3.0, dhPrev = 1.0).copy(
+            candle = Candle(300_000L, 599_999L, 1.0, 1.0, 1.0, 1.0, 1.0), signalPrev = -4.0)
+        val forecast = MacdEngine.predictParabolic(listOf(prior, last), 600_000L)!!
+        assertEquals(3.0, forecast.signal, 0.0)
+        assertEquals(3.0, forecast.hist, 0.0)
+        assertEquals(MacdState.S3, forecast.state)
+        val gap = last.copy(candle = last.candle.copy(openTimeMs = 300_001L))
+        assertEquals(null, MacdEngine.predictParabolic(listOf(prior, gap), 600_000L))
+        val invalid = last.copy(signal = Double.NaN)
+        assertEquals(null, MacdEngine.predictParabolic(listOf(prior, invalid), 600_000L))
+    }
+
+    @Test
+    fun parabolicForecastUsesClosedDerivativesAndIgnoresFormingValues() {
+        val candles = syntheticCandles()
+        val series = MacdEngine.computeSeries(candles)
+        val boundary = candles.last().openTimeMs
+        val forecast = MacdEngine.predictParabolic(series, boundary)!!
+        val last = series[series.lastIndex - 1]
+        val prior = series[series.lastIndex - 2]
+        val expectedDs = last.deltaSignal + 0.5 * (last.deltaSignal - prior.deltaSignal)
+        val expectedDh = last.deltaHist + 0.5 * (last.deltaHist - last.deltaHistPrev)
+        assertEquals(last.signal + expectedDs, forecast.signal, 1e-12)
+        assertEquals(last.hist + expectedDh, forecast.hist, 1e-12)
+        assertEquals(MacdState.classify(forecast.signal, forecast.hist, expectedDh), forecast.state)
+        assertEquals(boundary, forecast.sourceCloseTimeMs)
+        assertEquals(boundary + 300_000L, forecast.targetCloseTimeMs)
+        val changed = series.dropLast(1) + series.last().copy(signal = 1e9, hist = -1e9)
+        assertEquals(forecast, MacdEngine.predictParabolic(changed, boundary))
+        assertEquals(forecast, MacdEngine.predictParabolic(series.dropLast(1), boundary))
+        assertEquals(null, MacdEngine.predictParabolic(listOf(last), boundary))
+    }
+
     private fun syntheticCandles(n: Int = 150): List<Candle> {
         var price = 60000.0
         return List(n) { i ->

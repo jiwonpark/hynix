@@ -153,6 +153,16 @@ data class MacdPoint(
     val bounceTurnDown: Boolean get() = deltaHistPrev >= 0.0 && deltaHist < 0.0 && hist > 0.0
 }
 
+data class MacdForecast(
+    val sourceCloseTimeMs: Long,
+    val targetCloseTimeMs: Long,
+    val signal: Double,
+    val hist: Double,
+    val deltaSignal: Double,
+    val deltaHist: Double,
+    val state: MacdState,
+)
+
 data class TimeframeSnapshot(
     val tf: Timeframe,
     val closed: MacdPoint,
@@ -175,6 +185,27 @@ data class TurnHistoryRow(
 )
 
 object MacdEngine {
+
+    /** Forecast the next candle using completed points only; never read its forming values. */
+    fun predictParabolic(series: List<MacdPoint>, boundaryMs: Long): MacdForecast? {
+        val completed = series.filter { it.candle.closeTimeMs < boundaryMs }
+        if (completed.size < 2) return null
+        val last = completed.last()
+        val prior = completed[completed.lastIndex - 1]
+        val duration = last.candle.closeTimeMs - last.candle.openTimeMs + 1L
+        if (duration <= 0L || prior.candle.closeTimeMs + 1L != last.candle.openTimeMs) return null
+        val ds = last.deltaSignal + 0.5 * (last.deltaSignal - prior.deltaSignal)
+        val dh = last.deltaHist + 0.5 * (last.deltaHist - last.deltaHistPrev)
+        val signal = last.signal + ds
+        val hist = last.hist + dh
+        if (!listOf(signal, hist, ds, dh).all { it.isFinite() }) return null
+        return MacdForecast(
+            sourceCloseTimeMs = last.candle.closeTimeMs + 1L,
+            targetCloseTimeMs = last.candle.closeTimeMs + 1L + duration,
+            signal = signal, hist = hist, deltaSignal = ds, deltaHist = dh,
+            state = MacdState.classify(signal, hist, dh),
+        )
+    }
 
     fun emaSeries(values: List<Double>, period: Int): List<Double?> {
         val out = MutableList<Double?>(values.size) { null }
