@@ -85,6 +85,16 @@ fun MacdApp(viewModel: MacdViewModel = viewModel()) {
         Unit
     }
 
+    val openExactAlarmSettings = {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.fromParts("package", context.packageName, null)))
+            }
+        }
+        Unit
+    }
+
     val openAppBatterySettings = {
         val intent = Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -212,6 +222,7 @@ fun MacdApp(viewModel: MacdViewModel = viewModel()) {
                     onRunManualBgCheck = viewModel::runManualBackgroundCheck,
                     onEnableNotifications = requestOrOpenNotifications,
                     onOpenBatterySettings = openAppBatterySettings,
+                    onOpenExactAlarmSettings = openExactAlarmSettings,
                     onPermissionUpdated = viewModel::onNotificationPermissionUpdated,
                 )
             }

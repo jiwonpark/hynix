@@ -133,6 +133,12 @@ class MonitorPrefs(context: Context) {
         .putString("last_bg_check_source", config.lastBgCheckSource)
         .putString("last_bg_error", config.lastBgError)
 
+    fun scheduledAlarmMs(): Long = prefs.getLong("scheduled_alarm_ms", 0L)
+
+    fun recordScheduledAlarm(timeMs: Long) {
+        prefs.edit().putLong("scheduled_alarm_ms", timeMs).apply()
+    }
+
     fun save(config: MonitorConfig) {
         populateEditor(config).apply()
     }

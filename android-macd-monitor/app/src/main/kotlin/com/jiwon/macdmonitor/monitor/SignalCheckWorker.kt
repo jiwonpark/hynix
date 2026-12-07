@@ -20,9 +20,11 @@ import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.workDataOf
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.jiwon.macdmonitor.MainActivity
@@ -47,7 +49,7 @@ class SignalCheckWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val ok = runBackgroundCheck(applicationContext, source = "workmanager")
+        val ok = runBackgroundCheck(applicationContext, source = inputData.getString("source") ?: "workmanager")
         return if (ok) Result.success() else Result.retry()
     }
 
@@ -67,8 +69,8 @@ class SignalCheckWorker(
         private val evalLock = Any()
 
         /**
-         * Synchronizes both the 5-minute candle-close AlarmManager chain (setAndAllowWhileIdle,
-         * Play-compliant without SCHEDULE_EXACT_ALARM) and the durable WorkManager watchdog.
+         * Exact candle-close checks when special access is granted, otherwise an
+         * explicitly delayed inexact fallback, plus the durable WorkManager watchdog.
          */
         fun syncSchedules(context: Context, config: MonitorConfig = MonitorPrefs(context).load()) {
             val appCtx = context.applicationContext
@@ -123,18 +125,29 @@ class SignalCheckWorker(
             val appCtx = context.applicationContext
             val am = appCtx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val triggerAtMs = nextFiveMinuteTriggerMs(nowMs)
-            am.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerAtMs,
-                alarmPendingIntent(appCtx),
-            )
+            try {
+                if (canScheduleExactChecks(appCtx)) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, alarmPendingIntent(appCtx))
+                } else {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, alarmPendingIntent(appCtx))
+                }
+            } catch (_: SecurityException) {
+                // Special access can be revoked between checking and scheduling.
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, alarmPendingIntent(appCtx))
+            }
+            MonitorPrefs(appCtx).recordScheduledAlarm(triggerAtMs)
             return triggerAtMs
         }
+
+        fun canScheduleExactChecks(context: Context): Boolean =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
 
         fun cancel5mAlarm(context: Context) {
             val appCtx = context.applicationContext
             val am = appCtx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             am.cancel(alarmPendingIntent(appCtx))
+            MonitorPrefs(appCtx).recordScheduledAlarm(0L)
         }
 
         fun enqueueConnectedRetry(context: Context) {
@@ -142,11 +155,17 @@ class SignalCheckWorker(
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
             val req = OneTimeWorkRequestBuilder<SignalCheckWorker>()
+                .setInputData(workDataOf("source" to "5m-alarm-job"))
                 .setConstraints(constraints)
+                .apply {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                    }
+                }
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                 RETRY_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
+                ExistingWorkPolicy.KEEP,
                 req,
             )
         }

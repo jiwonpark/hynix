@@ -46,6 +46,7 @@ data class MacdUiState(
     val lastFetchDurationMs: Long? = null,
     val notificationsAllowed: Boolean = true,
     val batteryUnrestricted: Boolean = false,
+    val exactAlarmsAllowed: Boolean = false,
     val nextAlarmMs: Long? = null,
 )
 
@@ -58,6 +59,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
             config = prefs.load(),
             notificationsAllowed = SignalCheckWorker.canPostNotifications(application),
             batteryUnrestricted = SignalCheckWorker.isBatteryUnrestricted(application),
+            exactAlarmsAllowed = SignalCheckWorker.canScheduleExactChecks(application),
         ),
     )
     val uiState: StateFlow<MacdUiState> = _uiState.asStateFlow()
@@ -81,7 +83,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         val allowed = SignalCheckWorker.canPostNotifications(app)
         val unrestricted = SignalCheckWorker.isBatteryUnrestricted(app)
         val nextAlarm = if (freshCfg.isAnyBackgroundAlertEnabled && freshCfg.shouldUseFiveMinuteAlarm) {
-            SignalCheckWorker.nextFiveMinuteTriggerMs()
+            prefs.scheduledAlarmMs().takeIf { it > 0L }
         } else {
             null
         }
@@ -91,6 +93,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
                     config = freshCfg,
                     notificationsAllowed = allowed,
                     batteryUnrestricted = unrestricted,
+                    exactAlarmsAllowed = SignalCheckWorker.canScheduleExactChecks(app),
                     nextAlarmMs = nextAlarm,
                 ),
             )
@@ -126,7 +129,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
                 val allowed = SignalCheckWorker.canPostNotifications(app)
                 val unrestricted = SignalCheckWorker.isBatteryUnrestricted(app)
                 val nextAlarm = if (updatedCfg.isAnyBackgroundAlertEnabled && updatedCfg.shouldUseFiveMinuteAlarm) {
-                    SignalCheckWorker.nextFiveMinuteTriggerMs()
+                    prefs.scheduledAlarmMs().takeIf { it > 0L }
                 } else {
                     null
                 }
@@ -140,6 +143,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
                             lastFetchDurationMs = elapsed,
                             notificationsAllowed = allowed,
                             batteryUnrestricted = unrestricted,
+                            exactAlarmsAllowed = SignalCheckWorker.canScheduleExactChecks(app),
                             nextAlarmMs = nextAlarm,
                         ),
                     )

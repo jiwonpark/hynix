@@ -93,6 +93,7 @@ fun AlertsScreen(
     onRunManualBgCheck: () -> Unit,
     onEnableNotifications: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onOpenExactAlarmSettings: () -> Unit,
     onPermissionUpdated: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -182,7 +183,7 @@ fun AlertsScreen(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "5m candle-close alarms + 15m WorkManager watchdog · Read-only public data · Zero API keys",
+                        text = "5m candle-close checks + 15m WorkManager backup · Read-only public data · Zero API keys",
                         fontFamily = HtmlSansFont,
                         color = TerminalMuted,
                         fontSize = 11.5.sp,
@@ -194,7 +195,7 @@ fun AlertsScreen(
                 val healthAccent = when {
                     !uiState.notificationsAllowed -> BearBright
                     !uiState.config.isAnyBackgroundAlertEnabled -> TerminalMuted
-                    !uiState.batteryUnrestricted -> WarnAmber
+                    !uiState.batteryUnrestricted || !uiState.exactAlarmsAllowed -> WarnAmber
                     else -> BullBright
                 }
                 HtmlAccentCard(
@@ -246,11 +247,32 @@ fun AlertsScreen(
 
                     Spacer(Modifier.height(6.dp))
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (uiState.exactAlarmsAllowed) "Precise alarms allowed"
+                                else "Precise alarms OFF · checks may be delayed",
+                            color = if (uiState.exactAlarmsAllowed) BullBright else WarnGold,
+                            fontSize = 11.sp,
+                        )
+                        if (!uiState.exactAlarmsAllowed) {
+                            HtmlButton(label = "Allow alarms", onClick = onOpenExactAlarmSettings)
+                        }
+                    }
+                    Text(
+                        text = "Screen-off delivery needs precise alarms and unrestricted battery access. Android can still defer checks in deep idle.",
+                        color = TerminalMuted, fontSize = 11.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+
                     val engineText = when {
                         !uiState.config.isAnyBackgroundAlertEnabled -> "PAUSED (turn on an alert below)"
                         uiState.config.shouldUseFiveMinuteAlarm -> {
                             val nextStr = uiState.nextAlarmMs?.let { SignalCheckWorker.formatEpochLocal(it) } ?: "pending"
-                            "ARMED · 5m close alarm + 15m backup (next $nextStr)"
+                            "${if (uiState.exactAlarmsAllowed) "EXACT" else "DELAYED · inexact"} · 5m alarm + 15m backup (scheduled $nextStr)"
                         }
                         else -> "ARMED · Every $intervalLabel (WorkManager)"
                     }
@@ -302,7 +324,7 @@ fun AlertsScreen(
                                 text = if (uiState.batteryUnrestricted) {
                                     "Unrestricted ✓ (on-time 5m wakes)"
                                 } else {
-                                    "Optimized · Set Battery → Unrestricted for instant screen-off 5m alerts"
+                                    "Optimized · Set Battery → Unrestricted to allow screen-off network checks"
                                 },
                                 fontFamily = HtmlSansFont,
                                 color = if (uiState.batteryUnrestricted) BullBright else WarnGold,
