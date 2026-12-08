@@ -49,7 +49,6 @@ import androidx.core.content.ContextCompat
 import com.jiwon.macdmonitor.BuildConfig
 import com.jiwon.macdmonitor.engine.MacdState
 import com.jiwon.macdmonitor.engine.PlaybookRouter
-import com.jiwon.macdmonitor.engine.ShortTrendSettings
 import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.UnanimousAlignment
 import com.jiwon.macdmonitor.monitor.SignalCheckWorker
@@ -77,64 +76,6 @@ private const val PRIVACY_POLICY_URL = "https://control.jiwonova.com/macd-8-stat
 private val ALIGNMENT_SYMBOLS = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT")
 
 @Composable
-private fun ShortTrendSettingsCard(
-    settings: ShortTrendSettings,
-    onSave: (ShortTrendSettings) -> Unit,
-) {
-    var fastInput by remember(settings.fastHours) { mutableStateOf(settings.fastHours.toString()) }
-    var slowInput by remember(settings.slowHours) { mutableStateOf(settings.slowHours.toString()) }
-    val fast = fastInput.toIntOrNull()
-    val slow = slowInput.toIntOrNull()
-    val valid = fast != null && slow != null && slow in 2..168 && fast in 1 until slow
-    val edited = fastInput != settings.fastHours.toString() || slowInput != settings.slowHours.toString()
-
-    HtmlAccentCard(accentColor = TerminalAccent, backgroundColor = TerminalSurface) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Short trend filter", color = TerminalText, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            Switch(
-                checked = settings.enabled,
-                onCheckedChange = { onSave(settings.copy(enabled = it)) },
-            )
-        }
-        Text(
-            "Blocks short entries, adds and SELL chimes when the latest completed 1H close is up over either lookback.",
-            color = TerminalMuted, fontSize = 11.sp,
-        )
-        if (settings.enabled) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = fastInput,
-                    onValueChange = { fastInput = it },
-                    label = { Text("Fast hours") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedTextField(
-                    value = slowInput,
-                    onValueChange = { slowInput = it },
-                    label = { Text("Slow hours") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (edited && !valid) {
-                Text("Use whole hours. Fast must be shorter than slow, up to 168h.", color = WarnGold, fontSize = 11.sp)
-            }
-            if (edited && valid) {
-                Spacer(Modifier.height(4.dp))
-                HtmlButton(label = "Save lookbacks", onClick = { onSave(settings.copy(fastHours = fast, slowHours = slow)) })
-            }
-        }
-    }
-}
-
-@Composable
 fun AlertsScreen(
     uiState: MacdUiState,
     onSelectSymbol: (String) -> Unit,
@@ -148,7 +89,6 @@ fun AlertsScreen(
     onToggleBackground: (Boolean) -> Unit,
     onSelectInterval: (Int) -> Unit,
     onSavePriceLevels: (Double?, Double?) -> Unit,
-    onSaveShortTrend: (ShortTrendSettings) -> Unit,
     onSendTestAlert: () -> Unit,
     onRunManualBgCheck: () -> Unit,
     onEnableNotifications: () -> Unit,
@@ -206,15 +146,13 @@ fun AlertsScreen(
         uiState.config.backgroundIntervalMinutes >= 15 -> "15m"
         else -> "5m close"
     }
+    val closedAlign = uiState.bundle?.snapshots?.let { snapshots ->
+        PlaybookRouter.evaluateNarrowestAlignment(snapshots.mapValues { it.value.closed.state }, uiState.config.alignmentCandidates)
+    }
+    val formingAlign = uiState.bundle?.snapshots?.let { snapshots ->
+        PlaybookRouter.evaluateNarrowestAlignment(snapshots.mapValues { it.value.forming.state }, uiState.config.alignmentCandidates)
+    }
     val candidates = uiState.config.alignmentCandidates
-    val shortTrend = uiState.shortTrend
-    val snapshots = uiState.bundle?.snapshots
-    val closedAlign = if (snapshots != null && shortTrend != null) {
-        PlaybookRouter.evaluateNarrowestAlignment(snapshots.mapValues { it.value.closed.state }, candidates, shortTrend)
-    } else null
-    val formingAlign = if (snapshots != null && shortTrend != null) {
-        PlaybookRouter.evaluateNarrowestAlignment(snapshots.mapValues { it.value.forming.state }, candidates, shortTrend)
-    } else null
     val isDefaultCandidates = uiState.config.alignmentTimeframes == PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES &&
         uiState.config.alignmentBuyStates == PlaybookRouter.BUY_STATES &&
         uiState.config.alignmentSellStates == PlaybookRouter.SELL_STATES
@@ -252,8 +190,6 @@ fun AlertsScreen(
                     )
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(TerminalBorder))
-
-                ShortTrendSettingsCard(uiState.config.shortTrendSettings, onSaveShortTrend)
 
                 // Delivery Health & Diagnostics Card
                 val healthAccent = when {
@@ -604,8 +540,7 @@ fun AlertsScreen(
                     if (closedAlign != null) {
                         Spacer(Modifier.height(7.dp))
                         val n = closedAlign.totalCount
-                        val statusText = if (closedAlign.shortBlocked) "CLOSED: SELL blocked by short trend filter"
-                        else when (closedAlign.alignment) {
+                        val statusText = when (closedAlign.alignment) {
                             UnanimousAlignment.ALL_BUY -> "CLOSED: Narrowest $n ${if (closedAlign.alignment == UnanimousAlignment.ALL_BUY) "BUY" else "SELL"} · ${n + 1} notes · ${closedAlign.summaryLine}"
                             UnanimousAlignment.ALL_SELL -> "CLOSED: Narrowest $n ${if (closedAlign.alignment == UnanimousAlignment.ALL_BUY) "BUY" else "SELL"} · ${n + 1} notes · ${closedAlign.summaryLine}"
                             UnanimousAlignment.NONE -> "Closed: no consecutive BUY / SELL match from the narrowest selected timeframe"

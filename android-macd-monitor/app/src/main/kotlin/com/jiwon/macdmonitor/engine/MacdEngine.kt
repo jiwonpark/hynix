@@ -179,8 +179,6 @@ data class TurnHistoryRow(
     val h1: MacdPoint,
     val m15: MacdPoint,
     val m5: MacdPoint,
-    val shortTrend: ShortTrendCheck,
-    val shortEntryBlocked: Boolean,
     val entryLabel: String,
     val ifShortAction: String,
     val ifLongAction: String,
@@ -324,7 +322,6 @@ object MacdEngine {
     fun buildCausal5mHistory(
         seriesByTf: Map<Timeframe, List<MacdPoint>>,
         engineMode: EngineMode,
-        shortTrendSettings: ShortTrendSettings,
         maxRows: Int = 24,
     ): List<TurnHistoryRow> {
         val s1d = seriesByTf[Timeframe.D1] ?: return emptyList()
@@ -344,8 +341,7 @@ object MacdEngine {
             val h1 = latestClosedAt(s1h, tMs) ?: continue
             val m15 = latestClosedAt(s15, tMs) ?: continue
 
-            val shortTrend = shortTrendSettings.evaluate(s1h, tMs)
-            val signals = PlaybookRouter.evaluateEntrySignals(d1, h1, m15, m5, engineMode, shortTrend)
+            val signals = PlaybookRouter.evaluateEntrySignals(d1, h1, m15, m5, engineMode)
             val entryLbl = when {
                 signals.longEnter -> "LONG_ENTER"
                 signals.shortEnter -> "SHORT_ENTER"
@@ -356,14 +352,12 @@ object MacdEngine {
                 side = PositionSide.SHORT,
                 livePrice = m5.candle.close,
                 engineMode = engineMode,
-                shortTrend = shortTrend,
             ).action.shortCode
             val ifLong = PlaybookRouter.evaluatePositionAction(
                 d1 = d1, h4 = h4, h1 = h1, m15 = m15, m5 = m5,
                 side = PositionSide.LONG,
                 livePrice = m5.candle.close,
                 engineMode = engineMode,
-                shortTrend = shortTrend,
             ).action.shortCode
 
             out.add(
@@ -377,8 +371,6 @@ object MacdEngine {
                     h1 = h1,
                     m15 = m15,
                     m5 = m5,
-                    shortTrend = shortTrend,
-                    shortEntryBlocked = signals.shortBlocked,
                     entryLabel = entryLbl,
                     ifShortAction = ifShort,
                     ifLongAction = ifLong,

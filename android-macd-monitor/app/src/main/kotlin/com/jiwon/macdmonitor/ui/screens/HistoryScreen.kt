@@ -142,7 +142,7 @@ private fun HistoryRowCard(
         Timeframe.M15 to row.m15.state,
         Timeframe.M5 to row.m5.state,
     )
-    val alignStatus = PlaybookRouter.evaluateAlignment(rowStatesMap, candidates, row.shortTrend)
+    val alignStatus = PlaybookRouter.evaluateAlignment(rowStatesMap, candidates)
     val hasAlign = alignStatus.alignment != UnanimousAlignment.NONE
     val hasEntry = row.entryLabel != "—"
 
@@ -194,7 +194,7 @@ private fun HistoryRowCard(
                         backgroundColor = if (row.entryLabel == "LONG_ENTER") Color(0xFF0D9488) else Color(0xFFE11D48),
                     )
                 }
-                if (!hasAlign && !hasEntry && !row.shortEntryBlocked && !alignStatus.shortBlocked) {
+                if (!hasAlign && !hasEntry) {
                     Text(
                         text = "${alignStatus.buyCount}/${alignStatus.totalCount}B · ${alignStatus.sellCount}/${alignStatus.totalCount}S",
                         fontFamily = HtmlMonoFont,
@@ -205,12 +205,6 @@ private fun HistoryRowCard(
             }
         }
 
-        if (row.shortEntryBlocked || alignStatus.shortBlocked) {
-            Text(
-                text = "${if (row.shortEntryBlocked) "Short entry" else "SELL alignment"} blocked · ${row.shortTrend.detail}",
-                color = TerminalMuted, fontSize = 10.5.sp,
-            )
-        }
         Spacer(Modifier.height(6.dp))
 
         Row(
@@ -244,8 +238,7 @@ private fun HistoryRowCard(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = if (row.ifShortAction == "HOLD" && !row.shortTrend.allowsShort)
-                    "If SHORT: Trend warning" else "If SHORT: ${row.ifShortAction}",
+                text = "If SHORT: ${row.ifShortAction}",
                 fontFamily = HtmlSansFont,
                 color = actionColor(row.ifShortAction),
                 fontSize = 11.sp,

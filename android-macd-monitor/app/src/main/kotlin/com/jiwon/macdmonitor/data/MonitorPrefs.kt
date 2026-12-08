@@ -6,7 +6,6 @@ import com.jiwon.macdmonitor.engine.EngineMode
 import com.jiwon.macdmonitor.engine.MacdState
 import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.PositionSide
-import com.jiwon.macdmonitor.engine.ShortTrendSettings
 import com.jiwon.macdmonitor.engine.Timeframe
 
 data class MonitorConfig(
@@ -15,7 +14,6 @@ data class MonitorConfig(
     val engineMode: EngineMode = EngineMode.PLAYBOOK_5TF,
     val invalidationHigh: Double? = null,
     val supportLow: Double? = null,
-    val shortTrendSettings: ShortTrendSettings = ShortTrendSettings(),
     val backgroundEnabled: Boolean = true,
     val backgroundIntervalMinutes: Int = 5,
     val unanimousAlertEnabled: Boolean = true,
@@ -77,13 +75,6 @@ class MonitorPrefs(context: Context) {
         }.getOrDefault(EngineMode.PLAYBOOK_5TF),
         invalidationHigh = prefs.getString("invalidation_high", null)?.toDoubleOrNull(),
         supportLow = prefs.getString("support_low", null)?.toDoubleOrNull(),
-        shortTrendSettings = runCatching {
-            ShortTrendSettings(
-                enabled = prefs.getBoolean("short_trend_enabled", true),
-                fastHours = prefs.getInt("short_trend_fast_hours", ShortTrendSettings.DEFAULT_FAST_HOURS),
-                slowHours = prefs.getInt("short_trend_slow_hours", ShortTrendSettings.DEFAULT_SLOW_HOURS),
-            )
-        }.getOrDefault(ShortTrendSettings()),
         backgroundEnabled = prefs.getBoolean("bg_enabled", true),
         backgroundIntervalMinutes = prefs.getInt("bg_interval_min", 5).let {
             when {
@@ -115,9 +106,6 @@ class MonitorPrefs(context: Context) {
         .putString("engine_mode", config.engineMode.name)
         .putString("invalidation_high", config.invalidationHigh?.toString())
         .putString("support_low", config.supportLow?.toString())
-        .putBoolean("short_trend_enabled", config.shortTrendSettings.enabled)
-        .putInt("short_trend_fast_hours", config.shortTrendSettings.fastHours)
-        .putInt("short_trend_slow_hours", config.shortTrendSettings.slowHours)
         .putBoolean("bg_enabled", config.backgroundEnabled)
         .putInt("bg_interval_min", config.backgroundIntervalMinutes)
         .putBoolean("unanimous_alert_enabled", config.unanimousAlertEnabled)

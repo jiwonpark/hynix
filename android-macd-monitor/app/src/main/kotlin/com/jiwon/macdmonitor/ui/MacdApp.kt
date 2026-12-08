@@ -218,7 +218,6 @@ fun MacdApp(viewModel: MacdViewModel = viewModel()) {
                     onToggleBackground = viewModel::setBackgroundMonitor,
                     onSelectInterval = viewModel::setBackgroundInterval,
                     onSavePriceLevels = viewModel::setPriceLevels,
-                    onSaveShortTrend = viewModel::setShortTrend,
                     onSendTestAlert = viewModel::sendTestNotification,
                     onRunManualBgCheck = viewModel::runManualBackgroundCheck,
                     onEnableNotifications = requestOrOpenNotifications,
