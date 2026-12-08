@@ -14,6 +14,8 @@ import com.jiwon.macdmonitor.engine.MacdEngine
 import com.jiwon.macdmonitor.engine.MacdState
 import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.PositionSide
+import com.jiwon.macdmonitor.engine.ShortTrendCheck
+import com.jiwon.macdmonitor.engine.ShortTrendSettings
 import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.TurnHistoryRow
 import com.jiwon.macdmonitor.engine.UnanimousAlignment
@@ -37,6 +39,7 @@ data class MacdUiState(
     val formingDecision: ActionDecision? = null,
     val closedAlignment: AlignmentStatus? = null,
     val formingAlignment: AlignmentStatus? = null,
+    val shortTrend: ShortTrendCheck? = null,
     val historyRows: List<TurnHistoryRow> = emptyList(),
     val selectedState: MacdState = MacdState.S2,
     val sortOrder: SortOrder = SortOrder.CYCLE,
@@ -198,6 +201,14 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setEngineMode(mode: EngineMode) {
         val next = prefs.load().copy(engineMode = mode)
+        prefs.save(next)
+        _uiState.update { recomputeDecisions(it.copy(config = next)) }
+    }
+
+    fun setShortTrend(settings: ShortTrendSettings) {
+        val current = prefs.load()
+        if (settings == current.shortTrendSettings) return
+        val next = current.copy(shortTrendSettings = settings)
         prefs.save(next)
         _uiState.update { recomputeDecisions(it.copy(config = next)) }
     }
@@ -423,12 +434,16 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         val h1f = bundle.snapshots.getValue(Timeframe.H1).forming
         val m15f = bundle.snapshots.getValue(Timeframe.M15).forming
         val m5f = bundle.snapshots.getValue(Timeframe.M5).forming
+        val shortTrend = cfg.shortTrendSettings.evaluate(
+            bundle.seriesByTf.getValue(Timeframe.H1), m5c.candle.closeTimeMs + 1L,
+        )
 
         val closedDecision = PlaybookRouter.evaluatePositionAction(
             d1 = d1c, h4 = h4c, h1 = h1c, m15 = m15c, m5 = m5c,
             side = cfg.positionSide,
             livePrice = bundle.livePrice,
             engineMode = cfg.engineMode,
+            shortTrend = shortTrend,
             invalidationHigh = cfg.invalidationHigh,
             supportLow = cfg.supportLow,
         )
@@ -437,19 +452,21 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
             side = cfg.positionSide,
             livePrice = bundle.livePrice,
             engineMode = cfg.engineMode,
+            shortTrend = shortTrend,
             invalidationHigh = cfg.invalidationHigh,
             supportLow = cfg.supportLow,
         )
         val closedStatesMap = bundle.snapshots.mapValues { (_, snap) -> snap.closed.state }
         val formingStatesMap = bundle.snapshots.mapValues { (_, snap) -> snap.forming.state }
-        val closedAlignment = PlaybookRouter.evaluateAlignment(closedStatesMap, cfg.alignmentCandidates)
-        val formingAlignment = PlaybookRouter.evaluateAlignment(formingStatesMap, cfg.alignmentCandidates)
-        val history = MacdEngine.buildCausal5mHistory(bundle.seriesByTf, cfg.engineMode, maxRows = 24)
+        val closedAlignment = PlaybookRouter.evaluateAlignment(closedStatesMap, cfg.alignmentCandidates, shortTrend)
+        val formingAlignment = PlaybookRouter.evaluateAlignment(formingStatesMap, cfg.alignmentCandidates, shortTrend)
+        val history = MacdEngine.buildCausal5mHistory(bundle.seriesByTf, cfg.engineMode, cfg.shortTrendSettings, maxRows = 24)
         return state.copy(
             closedDecision = closedDecision,
             formingDecision = formingDecision,
             closedAlignment = closedAlignment,
             formingAlignment = formingAlignment,
+            shortTrend = shortTrend,
             historyRows = history,
         )
     }

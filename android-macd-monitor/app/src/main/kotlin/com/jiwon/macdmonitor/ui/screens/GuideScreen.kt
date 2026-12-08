@@ -304,7 +304,7 @@ fun HtmlPlaybookContent() {
                         "15m" to "ΔH < 0 (S4/S8 topping, or S5/S7)",
                         "5m" to "H crosses 0 downward (H[t−1] ≥ 0 > H[t])",
                     ),
-                    note = "Blocked in 1D LONG-ONLY. Counter-trend scalps require small size + 1H ΔH < 0 + 15m H < 0.",
+                    note = "Blocked in 1D LONG-ONLY. When enabled, the short trend filter also blocks entries and SELL alerts when either price lookback is up.",
                 )
                 TableDivider()
                 PlaybookActionRow(
@@ -316,7 +316,7 @@ fun HtmlPlaybookContent() {
                         "15m" to "A) H crosses < 0 w/ ΔH < 0 (S5/S7), OR B) stays H < 0 on bounce",
                         "5m" to "A) H < 0 & ΔH < 0, OR B) bounces H > 0 then re-crosses H < 0",
                     ),
-                    note = "Strictly blocked in 1D LONG-ONLY. Also blocked whenever 15m ΔH > 0 or 5m ΔH > 0.",
+                    note = "Requires 1D SHORT-ONLY and a passing short trend filter when enabled.",
                 )
                 TableDivider()
                 PlaybookActionRow(
@@ -553,6 +553,7 @@ private fun HtmlBacktestContent() {
             color = BullBright,
         )
         Spacer(Modifier.height(6.dp))
+        Text("These historical runs used the original rules, before the short trend filter.", color = TerminalMuted, fontSize = 11.sp)
         BulletLine("1H Cross (365d @ 4bps):", "+26.62% vs BTC B&H −29.76% · MaxDD 21.0% · Both Long (+10.5%) & Short (+18.9%) positive.")
         BulletLine("1H Pullback (90d @ 4bps):", "+27.48% vs BTC B&H −20.85% · MaxDD 13.1% · 50% Win Rate · PF 1.67.")
         BulletLine("Why 5m Underperforms:", "120+ trades/month get eroded by fees (−12.6% over 30d); use 5m/15m for maker limit timing, not overtrading.")

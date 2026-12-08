@@ -50,6 +50,7 @@ import com.jiwon.macdmonitor.engine.PositionSide
 import com.jiwon.macdmonitor.engine.MacroRegime
 import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.TimeframeSnapshot
+import com.jiwon.macdmonitor.engine.ShortTrendCheck
 import com.jiwon.macdmonitor.engine.TradeAction
 import com.jiwon.macdmonitor.engine.UnanimousAlignment
 import com.jiwon.macdmonitor.ui.MacdUiState
@@ -292,6 +293,7 @@ fun DashboardScreen(
                     formingDecision = uiState.formingDecision,
                     closedAlignment = uiState.closedAlignment,
                     formingAlignment = uiState.formingAlignment,
+                    shortTrend = uiState.shortTrend.takeIf { uiState.bundle != null },
                     isLoading = uiState.isLoading,
                 )
 
@@ -542,6 +544,7 @@ private fun HtmlVerdictBar(
     formingDecision: ActionDecision?,
     closedAlignment: AlignmentStatus?,
     formingAlignment: AlignmentStatus?,
+    shortTrend: ShortTrendCheck?,
     isLoading: Boolean,
 ) {
     val baseSym = symbol.removeSuffix("USDT")
@@ -626,10 +629,19 @@ private fun HtmlVerdictBar(
             fontSize = 11.5.sp,
             color = TerminalMuted,
         )
+        if (shortTrend != null) {
+            val stamp = shortTrend.sourceCloseMs?.let { " · 1H close ${formatLocalTime(it)}" }.orEmpty()
+            Text(
+                text = "Short trend filter · ${shortTrend.detail}$stamp",
+                fontSize = 11.sp,
+                color = if (shortTrend.allowsShort) TerminalMuted else WarnGold,
+            )
+        }
         if (closedAlignment != null) {
             Spacer(Modifier.height(3.dp))
             val n = closedAlignment.totalCount
-            val alignText = when (closedAlignment.alignment) {
+            val alignText = if (closedAlignment.shortBlocked) "SELL alignment blocked (${closedAlignment.summaryLine})"
+            else when (closedAlignment.alignment) {
                 UnanimousAlignment.ALL_BUY -> "${n}-TF ALIGNMENT: ${closedAlignment.alignmentHeadline} (${closedAlignment.summaryLine})"
                 UnanimousAlignment.ALL_SELL -> "${n}-TF ALIGNMENT: ${closedAlignment.alignmentHeadline} (${closedAlignment.summaryLine})"
                 UnanimousAlignment.NONE -> {

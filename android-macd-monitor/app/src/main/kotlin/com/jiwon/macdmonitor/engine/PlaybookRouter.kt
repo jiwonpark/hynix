@@ -19,11 +19,11 @@ enum class EngineMode(val label: String, val subtitle: String) {
     ),
     SWING_1H_CROSS(
         label = "1H Cross",
-        subtitle = "Backtest #1 (365d +26.6% @ 4bps): 1D H bias + 1H H cross in/out",
+        subtitle = "1D histogram bias + 1H histogram cross",
     ),
     SWING_1H_PULLBACK(
         label = "1H Pullback",
-        subtitle = "Backtest #1 (90d +27.5% @ 4bps): 1D H bias + 1H S1/S6 turn → 1H cross out",
+        subtitle = "1D histogram bias + 1H pullback turn",
     ),
 }
 
@@ -44,6 +44,7 @@ data class EntrySignals(
     val regime: MacroRegime,
     val longEnter: Boolean,
     val shortEnter: Boolean,
+    val shortBlocked: Boolean = false,
 )
 
 data class ActionDecision(
@@ -86,6 +87,7 @@ data class AlignmentStatus(
     val statesByTf: List<Pair<Timeframe, MacdState>>,
     val buyStates: Set<MacdState> = PlaybookRouter.BUY_STATES,
     val sellStates: Set<MacdState> = PlaybookRouter.SELL_STATES,
+    val shortBlocked: Boolean = false,
 ) {
     val summaryLine: String
         get() = statesByTf.joinToString(" · ") { (tf, st) -> "${tf.label}:${st.name}" }
@@ -94,7 +96,7 @@ data class AlignmentStatus(
         get() = when (alignment) {
             UnanimousAlignment.ALL_BUY -> "ALL-$totalCount BUY"
             UnanimousAlignment.ALL_SELL -> "ALL-$totalCount SELL"
-            UnanimousAlignment.NONE -> "MIXED"
+            UnanimousAlignment.NONE -> if (shortBlocked) "SELL blocked" else "MIXED"
         }
 
     val buyStatesLabel: String
@@ -132,6 +134,7 @@ object PlaybookRouter {
     fun evaluateAlignment(
         statesByTf: Map<Timeframe, MacdState>,
         candidates: AlignmentCandidates = AlignmentCandidates(),
+        shortTrend: ShortTrendCheck,
     ): AlignmentStatus {
         val ordered = candidates.orderedTimeframes.mapNotNull { tf ->
             statesByTf[tf]?.let { tf to it }
@@ -144,14 +147,16 @@ object PlaybookRouter {
             total > 0 && candidates.sellStates.isNotEmpty() && sells == total -> UnanimousAlignment.ALL_SELL
             else -> UnanimousAlignment.NONE
         }
+        val shortBlocked = alignment == UnanimousAlignment.ALL_SELL && !shortTrend.allowsShort
         return AlignmentStatus(
-            alignment = alignment,
+            alignment = if (shortBlocked) UnanimousAlignment.NONE else alignment,
             buyCount = buys,
             sellCount = sells,
             totalCount = total,
             statesByTf = ordered,
             buyStates = candidates.buyStates,
             sellStates = candidates.sellStates,
+            shortBlocked = shortBlocked,
         )
     }
 
@@ -159,6 +164,7 @@ object PlaybookRouter {
     fun evaluateNarrowestAlignment(
         statesByTf: Map<Timeframe, MacdState>,
         candidates: AlignmentCandidates = AlignmentCandidates(),
+        shortTrend: ShortTrendCheck,
     ): AlignmentStatus {
         val narrowest = candidates.orderedTimeframes.reversed()
         val first = statesByTf[narrowest.first()]
@@ -173,7 +179,7 @@ object PlaybookRouter {
             return AlignmentStatus(UnanimousAlignment.NONE, 0, 0, 0, emptyList(),
                 candidates.buyStates, candidates.sellStates)
         }
-        return evaluateAlignment(statesByTf, candidates.copy(timeframes = matching.toSet()))
+        return evaluateAlignment(statesByTf, candidates.copy(timeframes = matching.toSet()), shortTrend)
     }
 
     fun evaluateFourTfAlignment(
@@ -183,6 +189,7 @@ object PlaybookRouter {
         m5: MacdState,
         buyStates: Set<MacdState> = BUY_STATES,
         sellStates: Set<MacdState> = SELL_STATES,
+        shortTrend: ShortTrendCheck,
     ): AlignmentStatus = evaluateAlignment(
         statesByTf = mapOf(
             Timeframe.H4 to h4,
@@ -195,6 +202,7 @@ object PlaybookRouter {
             buyStates = buyStates,
             sellStates = sellStates,
         ),
+        shortTrend = shortTrend,
     )
 
     /**
@@ -213,6 +221,7 @@ object PlaybookRouter {
         candidates: AlignmentCandidates = AlignmentCandidates(),
         progressive: Boolean = false,
         lastAlignedCount: Int = 0,
+        shortTrendSettings: ShortTrendSettings,
     ): UnanimousCatchUpResult? {
         val s5 = seriesByTf[Timeframe.M5] ?: return null
         if (s5.size < 2) return null
@@ -236,7 +245,9 @@ object PlaybookRouter {
                 }
                 stateMap[tf] = st
             }
-            return if (progressive) evaluateNarrowestAlignment(stateMap, candidates) else evaluateAlignment(stateMap, candidates)
+            val shortTrend = shortTrendSettings.evaluate(seriesByTf[Timeframe.H1].orEmpty(), boundaryMs)
+            return if (progressive) evaluateNarrowestAlignment(stateMap, candidates, shortTrend)
+            else evaluateAlignment(stateMap, candidates, shortTrend)
         }
 
         val latestStatus = statusAt(latest5m) ?: return null
@@ -321,9 +332,10 @@ object PlaybookRouter {
         m15: MacdPoint,
         m5: MacdPoint,
         engineMode: EngineMode,
+        shortTrend: ShortTrendCheck,
     ): EntrySignals {
         val regime = getMacroRegime(d1)
-        return when (engineMode) {
+        val signals = when (engineMode) {
             EngineMode.PLAYBOOK_5TF -> {
                 val longGate = regime == MacroRegime.LONG_ONLY || (regime == MacroRegime.TRANSITION && h1.hist > 0.0)
                 val shortGate = regime == MacroRegime.SHORT_ONLY || (regime == MacroRegime.TRANSITION && h1.hist < 0.0)
@@ -344,6 +356,9 @@ object PlaybookRouter {
                 shortEnter = d1.hist < 0.0 && h1.bounceTurnDown,
             )
         }
+        return if (signals.shortEnter && !shortTrend.allowsShort) {
+            signals.copy(shortEnter = false, shortBlocked = true)
+        } else signals
     }
 
     fun evaluatePositionAction(
@@ -355,11 +370,11 @@ object PlaybookRouter {
         side: PositionSide,
         livePrice: Double,
         engineMode: EngineMode,
+        shortTrend: ShortTrendCheck,
         invalidationHigh: Double? = null,
         supportLow: Double? = null,
     ): ActionDecision {
-        val regime = getMacroRegime(d1)
-        val signals = evaluateEntrySignals(d1, h1, m15, m5, engineMode)
+        val signals = evaluateEntrySignals(d1, h1, m15, m5, engineMode, shortTrend)
         val alerts = mutableListOf<String>()
         if (invalidationHigh != null && livePrice >= invalidationHigh) {
             alerts.add("INVALIDATION >= ${formatPrice(invalidationHigh)}")
@@ -368,12 +383,35 @@ object PlaybookRouter {
             alerts.add("SUPPORT <= ${formatPrice(supportLow)}")
         }
 
-        // Swing 1D + 1H Engine modes
-        if (engineMode != EngineMode.PLAYBOOK_5TF) {
-            return evaluateSwing1h(d1, h4, h1, side, livePrice, engineMode, regime, signals, alerts, invalidationHigh, supportLow)
+        val decision = if (engineMode != EngineMode.PLAYBOOK_5TF) {
+            evaluateSwing1h(d1, h4, h1, side, livePrice, engineMode, signals.regime, signals, alerts, invalidationHigh, supportLow)
+        } else {
+            evaluateFiveTf(d1, h4, h1, m15, m5, side, livePrice, invalidationHigh, supportLow, signals, alerts, shortTrend)
         }
+        return when {
+            decision.action == TradeAction.WAIT && signals.shortBlocked ->
+                decision.copy(headline = "WAIT — SHORT BLOCKED", detail = shortTrend.detail)
+            decision.action == TradeAction.HOLD && side == PositionSide.SHORT && !shortTrend.allowsShort ->
+                decision.copy(headline = "OPEN SHORT — PRICE TREND WARNING", detail = shortTrend.detail)
+            else -> decision
+        }
+    }
 
-        // --- 5-TF PLAYBOOK MODE ---
+    private fun evaluateFiveTf(
+        d1: MacdPoint,
+        h4: MacdPoint,
+        h1: MacdPoint,
+        m15: MacdPoint,
+        m5: MacdPoint,
+        side: PositionSide,
+        livePrice: Double,
+        invalidationHigh: Double?,
+        supportLow: Double?,
+        signals: EntrySignals,
+        alerts: List<String>,
+        shortTrend: ShortTrendCheck,
+    ): ActionDecision {
+        val regime = signals.regime
         return when (side) {
             PositionSide.FLAT -> when {
                 signals.longEnter -> ActionDecision(
@@ -477,7 +515,7 @@ object PlaybookRouter {
                     detail = "15m exhausting (${m15.state.name}) + 5m turning up",
                     regime = regime, entrySignals = signals, priceAlerts = alerts,
                 )
-                regime == MacroRegime.SHORT_ONLY && h1.hist < 0.0 && m15.deltaHist < 0.0 && (
+                shortTrend.allowsShort && regime == MacroRegime.SHORT_ONLY && h1.hist < 0.0 && m15.deltaHist < 0.0 && (
                     (m15.histCrossDown && m5.hist < 0.0 && m5.deltaHist < 0.0) ||
                         (m15.hist < 0.0 && m5.histCrossDown)
                     ) -> ActionDecision(

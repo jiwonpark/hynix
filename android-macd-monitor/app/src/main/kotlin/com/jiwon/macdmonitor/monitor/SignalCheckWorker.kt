@@ -202,6 +202,9 @@ class SignalCheckWorker(
                     val h1 = bundle.snapshots.getValue(Timeframe.H1).closed
                     val m15 = bundle.snapshots.getValue(Timeframe.M15).closed
                     val m5 = bundle.snapshots.getValue(Timeframe.M5).closed
+                    val shortTrend = cfg.shortTrendSettings.evaluate(
+                        bundle.seriesByTf.getValue(Timeframe.H1), m5.candle.closeTimeMs + 1L,
+                    )
 
                     val decision = PlaybookRouter.evaluatePositionAction(
                         d1 = d1,
@@ -212,6 +215,7 @@ class SignalCheckWorker(
                         side = cfg.positionSide,
                         livePrice = bundle.livePrice,
                         engineMode = cfg.engineMode,
+                        shortTrend = shortTrend,
                         invalidationHigh = cfg.invalidationHigh,
                         supportLow = cfg.supportLow,
                     )
@@ -403,6 +407,7 @@ class SignalCheckWorker(
                 candidates = candidates,
                 progressive = true,
                 lastAlignedCount = fresh.lastAlignedCount,
+                shortTrendSettings = fresh.shortTrendSettings,
             ) ?: return@synchronized fresh
 
             var updated = fresh
@@ -455,7 +460,10 @@ class SignalCheckWorker(
                 canPostNotifications(context)
             ) {
                 val formingMap = bundle.snapshots.mapValues { (_, snap) -> snap.forming.state }
-                val formingStatus = PlaybookRouter.evaluateNarrowestAlignment(formingMap, candidates)
+                val shortTrend = fresh.shortTrendSettings.evaluate(
+                    bundle.seriesByTf.getValue(Timeframe.H1), catchUp.latest5mCloseMs + 1L,
+                )
+                val formingStatus = PlaybookRouter.evaluateNarrowestAlignment(formingMap, candidates, shortTrend)
                 val nowMs = System.currentTimeMillis()
                 if (formingStatus.alignment != UnanimousAlignment.NONE &&
                     nowMs - updated.lastFormingAlertMs >= FORMING_COOLDOWN_MS

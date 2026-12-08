@@ -9,6 +9,58 @@ import kotlin.math.sin
 class MacdEngineTest {
 
     @Test
+    fun risingClosedHourBlocksShortEntriesAddsAndAlignmentButLeavesExitsAvailable() {
+        val hour = 3_600_000L
+        val five = 300_000L
+        val closeTime = 54 * hour
+        val hourly = (0L..54L).map { n ->
+            val point = makeTimedPoint(MacdState.S7, n * hour, hour)
+            point.copy(candle = point.candle.copy(close = when (n) {
+                29L, 49L -> 120.0 // Falling over 4h and 24h, still rising over 48h.
+                53L -> 110.0
+                54L -> 90.0 // Still forming at the evaluated 5m close.
+                else -> 100.0
+            }))
+        }
+        val settings = ShortTrendSettings()
+        val rising = settings.evaluate(hourly, closeTime + five)
+        val falling = settings.evaluate(hourly, closeTime + hour)
+        assertFalse(rising.allowsShort)
+        assertEquals(closeTime, rising.sourceCloseMs)
+        assertTrue(falling.allowsShort)
+        assertFalse(settings.evaluate(hourly, closeTime + 2 * hour).allowsShort)
+
+        val bear = makePoint(s = -2.0, h = -1.0, dh = -2.0, hPrev = 1.0)
+        fun decision(side: PositionSide, trend: ShortTrendCheck, stop: Double? = null) =
+            PlaybookRouter.evaluatePositionAction(
+                bear, bear, bear, bear, bear, side, 110.0, EngineMode.PLAYBOOK_5TF,
+                trend, invalidationHigh = stop,
+            )
+        assertEquals(TradeAction.SHORT_ENTER, decision(PositionSide.FLAT, falling).action)
+        assertEquals(TradeAction.SHORT_INCREASE, decision(PositionSide.SHORT, falling).action)
+        assertTrue(decision(PositionSide.FLAT, rising).entrySignals.shortBlocked)
+        assertEquals(TradeAction.WAIT, decision(PositionSide.FLAT, rising).action)
+        assertEquals("OPEN SHORT — PRICE TREND WARNING", decision(PositionSide.SHORT, rising).headline)
+        assertEquals(TradeAction.SHORT_EXIT, decision(PositionSide.SHORT, rising, stop = 109.0).action)
+
+        val m5 = List(2) { makeTimedPoint(MacdState.S7, closeTime + it * five, five) }
+        val series = mapOf(
+            Timeframe.H1 to hourly,
+            Timeframe.M5 to m5,
+            Timeframe.M15 to listOf(makeTimedPoint(MacdState.S7, closeTime - 3 * five, 3 * five)),
+            Timeframe.H4 to listOf(makeTimedPoint(MacdState.S7, closeTime - 4 * hour, 4 * hour)),
+        )
+        fun catchUp(filter: ShortTrendSettings) = PlaybookRouter.evaluateAlignmentWithCatchUp(
+            series, 0L, UnanimousAlignment.NONE, 0L, progressive = true, shortTrendSettings = filter,
+        )!!
+        assertEquals(UnanimousAlignment.ALL_SELL, catchUp(settings.copy(enabled = false)).triggeredStatus?.alignment)
+        assertTrue(catchUp(settings).latest.shortBlocked)
+        assertEquals(null, catchUp(settings).triggeredStatus)
+        val buy = PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES.associateWith { MacdState.S3 }
+        assertEquals(UnanimousAlignment.ALL_BUY, PlaybookRouter.evaluateAlignment(buy, shortTrend = rising).alignment)
+    }
+
+    @Test
     fun parabolicForecastCanCrossZeroAndRejectsGaps() {
         val prior = makePoint(s = -4.0, h = -4.0, dh = 1.0).copy(
             candle = Candle(0L, 299_999L, 1.0, 1.0, 1.0, 1.0, 1.0), signalPrev = -5.0)
@@ -120,10 +172,10 @@ class MacdEngineTest {
         val m5 = makePoint(s = -0.2, h = +8.6, dh = +10.4, hPrev = -1.8) // S2 cross up
 
         val flatDecision = PlaybookRouter.evaluatePositionAction(
-            d1, h4, h1, m15, m5, PositionSide.FLAT, 60585.0, EngineMode.PLAYBOOK_5TF,
+            d1, h4, h1, m15, m5, PositionSide.FLAT, 60585.0, EngineMode.PLAYBOOK_5TF, ShortTrendCheck.OFF,
         )
         val shortDecision = PlaybookRouter.evaluatePositionAction(
-            d1, h4, h1, m15, m5, PositionSide.SHORT, 60585.0, EngineMode.PLAYBOOK_5TF,
+            d1, h4, h1, m15, m5, PositionSide.SHORT, 60585.0, EngineMode.PLAYBOOK_5TF, ShortTrendCheck.OFF,
         )
 
         assertEquals(MacroRegime.LONG_ONLY, flatDecision.regime)
@@ -144,7 +196,7 @@ class MacdEngineTest {
         val m5 = makePoint(s = +50.0, h = -5.0, dh = -6.0, hPrev = +1.0)
 
         val shortDec = PlaybookRouter.evaluatePositionAction(
-            d1, h4, h1, m15, m5, PositionSide.SHORT, 60400.0, EngineMode.PLAYBOOK_5TF,
+            d1, h4, h1, m15, m5, PositionSide.SHORT, 60400.0, EngineMode.PLAYBOOK_5TF, ShortTrendCheck.OFF,
         )
         assertEquals(TradeAction.HOLD, shortDec.action)
     }
@@ -157,13 +209,13 @@ class MacdEngineTest {
         val dummy = makePoint(s = 0.0, h = 0.0, dh = 0.0)
 
         val enterDec = PlaybookRouter.evaluatePositionAction(
-            d1, h4, h1Turn, dummy, dummy, PositionSide.FLAT, 60500.0, EngineMode.SWING_1H_PULLBACK,
+            d1, h4, h1Turn, dummy, dummy, PositionSide.FLAT, 60500.0, EngineMode.SWING_1H_PULLBACK, ShortTrendCheck.OFF,
         )
         assertEquals(TradeAction.LONG_ENTER, enterDec.action)
 
         val h1CrossDown = makePoint(s = +50.0, h = -2.0, dh = -6.0, hPrev = +4.0)
         val exitDec = PlaybookRouter.evaluatePositionAction(
-            d1, h4, h1CrossDown, dummy, dummy, PositionSide.LONG, 61000.0, EngineMode.SWING_1H_PULLBACK,
+            d1, h4, h1CrossDown, dummy, dummy, PositionSide.LONG, 61000.0, EngineMode.SWING_1H_PULLBACK, ShortTrendCheck.OFF,
         )
         assertEquals(TradeAction.LONG_EXIT, exitDec.action)
     }
@@ -176,7 +228,7 @@ class MacdEngineTest {
                 UnanimousAlignment.ALL_SELL to MacdState.S7)) {
             for (count in 1..5) {
                 val states = frames.associateWith { if (frames.indexOf(it) < count) state else MacdState.S1 }
-                val actual = PlaybookRouter.evaluateNarrowestAlignment(states, candidates)
+                val actual = PlaybookRouter.evaluateNarrowestAlignment(states, candidates, ShortTrendCheck.OFF)
                 assertEquals(direction, actual.alignment)
                 assertEquals(count, actual.totalCount)
             }
@@ -184,11 +236,11 @@ class MacdEngineTest {
         // A wider match beyond a gap cannot increase the chime tier.
         val gap = mapOf(Timeframe.M5 to MacdState.S3, Timeframe.M15 to MacdState.S1,
             Timeframe.H1 to MacdState.S3, Timeframe.H4 to MacdState.S3)
-        assertEquals(1, PlaybookRouter.evaluateNarrowestAlignment(gap).totalCount)
-        assertEquals(0, PlaybookRouter.evaluateNarrowestAlignment(gap - Timeframe.M5).totalCount)
+        assertEquals(1, PlaybookRouter.evaluateNarrowestAlignment(gap, shortTrend = ShortTrendCheck.OFF).totalCount)
+        assertEquals(0, PlaybookRouter.evaluateNarrowestAlignment(gap - Timeframe.M5, shortTrend = ShortTrendCheck.OFF).totalCount)
         val subset = AlignmentCandidates(timeframes = setOf(Timeframe.M15, Timeframe.H1))
         assertEquals(2, PlaybookRouter.evaluateNarrowestAlignment(
-            mapOf(Timeframe.M15 to MacdState.S7, Timeframe.H1 to MacdState.S5), subset).totalCount)
+            mapOf(Timeframe.M15 to MacdState.S7, Timeframe.H1 to MacdState.S5), subset, ShortTrendCheck.OFF).totalCount)
     }
 
     @Test
@@ -207,14 +259,14 @@ class MacdEngineTest {
         val stamp = m5[2].candle.closeTimeMs
         fun result(priorCount: Int, alerted: Long = m5[1].candle.closeTimeMs) =
             PlaybookRouter.evaluateAlignmentWithCatchUp(series, m5[1].candle.closeTimeMs,
-                UnanimousAlignment.ALL_BUY, alerted, progressive = true, lastAlignedCount = priorCount)!!
+                UnanimousAlignment.ALL_BUY, alerted, progressive = true, lastAlignedCount = priorCount, shortTrendSettings = ShortTrendSettings(enabled = false))!!
         assertEquals(2, result(1).triggeredStatus?.totalCount)
         assertEquals(null, result(2).triggeredStatus)
         assertEquals(null, result(1, stamp).triggeredStatus)
         // Replacing the still-forming 15m value leaves the completed tier unchanged.
         val changed = series + (Timeframe.M15 to (m15.dropLast(1) + m15.last().copy(state = MacdState.S7)))
         val actual = PlaybookRouter.evaluateAlignmentWithCatchUp(changed, 0L,
-            UnanimousAlignment.NONE, 0L, progressive = true)!!
+            UnanimousAlignment.NONE, 0L, progressive = true, shortTrendSettings = ShortTrendSettings(enabled = false))!!
         assertEquals(2, actual.latest.totalCount)
     }
 
@@ -225,6 +277,7 @@ class MacdEngineTest {
             h1 = MacdState.S6,
             m15 = MacdState.S3,
             m5 = MacdState.S2,
+            shortTrend = ShortTrendCheck.OFF,
         )
         assertEquals(UnanimousAlignment.ALL_BUY, allBuy.alignment)
         assertEquals(4, allBuy.buyCount)
@@ -235,6 +288,7 @@ class MacdEngineTest {
             h1 = MacdState.S5,
             m15 = MacdState.S7,
             m5 = MacdState.S5,
+            shortTrend = ShortTrendCheck.OFF,
         )
         assertEquals(UnanimousAlignment.ALL_SELL, allSell.alignment)
         assertEquals(0, allSell.buyCount)
@@ -246,6 +300,7 @@ class MacdEngineTest {
             h1 = MacdState.S6,
             m15 = MacdState.S2,
             m5 = MacdState.S3,
+            shortTrend = ShortTrendCheck.OFF,
         )
         assertEquals(UnanimousAlignment.NONE, mixedBuy.alignment)
         assertEquals(3, mixedBuy.buyCount)
@@ -257,6 +312,7 @@ class MacdEngineTest {
             h1 = MacdState.S5,
             m15 = MacdState.S7,
             m5 = MacdState.S1,
+            shortTrend = ShortTrendCheck.OFF,
         )
         assertEquals(UnanimousAlignment.NONE, mixedSell.alignment)
         assertEquals(0, mixedSell.buyCount)
@@ -319,6 +375,7 @@ class MacdEngineTest {
             lastChecked5mCloseMs = 0L,
             lastUnanimousAlignment = UnanimousAlignment.NONE,
             lastAlertedCandleMs = 0L,
+            shortTrendSettings = ShortTrendSettings(enabled = false),
         )!!
         assertEquals(UnanimousAlignment.NONE, fresh.latest.alignment)
         assertEquals(null, fresh.triggeredStatus)
@@ -329,6 +386,7 @@ class MacdEngineTest {
             lastChecked5mCloseMs = m5Broken[0].candle.closeTimeMs,
             lastUnanimousAlignment = UnanimousAlignment.NONE,
             lastAlertedCandleMs = 0L,
+            shortTrendSettings = ShortTrendSettings(enabled = false),
         )!!
         assertEquals(UnanimousAlignment.NONE, broken.latest.alignment)
         assertEquals(null, broken.triggeredStatus)
@@ -345,6 +403,7 @@ class MacdEngineTest {
             lastChecked5mCloseMs = m5Live[0].candle.closeTimeMs,
             lastUnanimousAlignment = UnanimousAlignment.NONE,
             lastAlertedCandleMs = 0L,
+            shortTrendSettings = ShortTrendSettings(enabled = false),
         )!!
         assertEquals(UnanimousAlignment.ALL_SELL, liveRes.triggeredStatus?.alignment)
         assertEquals(m5Live[2].candle.closeTimeMs, liveRes.triggeredCandleCloseMs)
@@ -356,6 +415,7 @@ class MacdEngineTest {
             lastChecked5mCloseMs = m5Live[1].candle.closeTimeMs,
             lastUnanimousAlignment = UnanimousAlignment.ALL_SELL,
             lastAlertedCandleMs = m5Live[1].candle.closeTimeMs,
+            shortTrendSettings = ShortTrendSettings(enabled = false),
         )!!
         assertEquals(null, contRes.triggeredStatus)
 
@@ -371,6 +431,7 @@ class MacdEngineTest {
             lastChecked5mCloseMs = m5ReEntry[0].candle.closeTimeMs,
             lastUnanimousAlignment = UnanimousAlignment.ALL_SELL,
             lastAlertedCandleMs = m5ReEntry[0].candle.closeTimeMs,
+            shortTrendSettings = ShortTrendSettings(enabled = false),
         )!!
         assertEquals(UnanimousAlignment.ALL_SELL, reEntryRes.triggeredStatus?.alignment)
         assertEquals(m5ReEntry[2].candle.closeTimeMs, reEntryRes.triggeredCandleCloseMs)
@@ -387,7 +448,7 @@ class MacdEngineTest {
         )
 
         // Default 4-TF (4H·1H·15m·5m) with BUY={S2,S3,S6} is MIXED (2/4 BUY)
-        val defaultStatus = PlaybookRouter.evaluateAlignment(stateMap)
+        val defaultStatus = PlaybookRouter.evaluateAlignment(stateMap, shortTrend = ShortTrendCheck.OFF)
         assertEquals(UnanimousAlignment.NONE, defaultStatus.alignment)
         assertEquals(2, defaultStatus.buyCount)
         assertEquals(4, defaultStatus.totalCount)
@@ -398,7 +459,7 @@ class MacdEngineTest {
             buyStates = setOf(MacdState.S1, MacdState.S2, MacdState.S3, MacdState.S6),
             sellStates = setOf(MacdState.S5, MacdState.S7),
         )
-        val customStatus = PlaybookRouter.evaluateAlignment(stateMap, intradayCandidates)
+        val customStatus = PlaybookRouter.evaluateAlignment(stateMap, intradayCandidates, ShortTrendCheck.OFF)
         assertEquals(UnanimousAlignment.ALL_BUY, customStatus.alignment)
         assertEquals("ALL-3 BUY", customStatus.alignmentHeadline)
         assertEquals("1H:S1 · 15m:S2 · 5m:S3", customStatus.summaryLine)
@@ -411,7 +472,7 @@ class MacdEngineTest {
             buyStates = emptySet(),
             sellStates = setOf(MacdState.S7),
         )
-        val sellOnlyStatus = PlaybookRouter.evaluateAlignment(stateMap, sellOnlyCandidates)
+        val sellOnlyStatus = PlaybookRouter.evaluateAlignment(stateMap, sellOnlyCandidates, ShortTrendCheck.OFF)
         assertEquals(UnanimousAlignment.NONE, sellOnlyStatus.alignment)
         assertEquals(0, sellOnlyStatus.buyCount)
     }
