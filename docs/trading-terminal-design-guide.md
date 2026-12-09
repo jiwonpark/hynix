@@ -857,3 +857,16 @@ Entry arrows on the latest ten minutes come from `entry_signals`. An open fill
 may suppress another fill and must not suppress a signal. Funding and queue
 size ahead of the quote are not in the public print, so the through-fill is
 the queue handicap the replay can actually apply.
+
+## Historical Matches research tab
+
+Historical Matches is read-only analog research, with no account or trading controls.
+Its selected Binance spot/perpetual source is independent of the live bots. It compares
+completed multi-timeframe MACD states and ATR-normalized shapes with the current
+completed snapshot, excludes analogs whose full one-day outcome reaches the query,
+and ranks before reading subsequent returns. Outcomes assume the next 5m open,
+selected side, and the explicitly editable round-trip cost; funding is excluded.
+The 10 bps cost default is a research assumption, not an authenticated fee rate.
+Separated examples may still have overlapping outcomes and are not independent
+validation samples. Show the completed query time, source, load time, and bounded
+fetch errors. Price/MA and MACD plots share navigation inside this research tab.
