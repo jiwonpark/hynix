@@ -870,3 +870,16 @@ The 10 bps cost default is a research assumption, not an authenticated fee rate.
 Separated examples may still have overlapping outcomes and are not independent
 validation samples. Show the completed query time, source, load time, and bounded
 fetch errors. Price/MA and MACD plots share navigation inside this research tab.
+
+Historical Matches displays the current setup and **every returned match** together
+in a responsive chart gallery. All price/MA and MACD panes must share the common
+`StrategyExecutionChartController` time-scale and crosshair links. They use the
+same ordered 5m elapsed-time grid, with whitespace for unavailable quotes. The
+exact completed setup time is 0; coarser candles may straddle that line. Keep
+actual KST dates in each card and the hovered timestamp. Price axes remain
+independent because historical price levels differ. This elapsed-time axis is an
+intentional research-tab exception to the trading tabs' absolute KST time axes.
+Match selection, cost edits, resize, and navigation away/back must preserve the
+shared viewport. Interval changes must retain the same elapsed-time window.
+Dispose all charts, observers, and synchronization subscriptions when replacing
+the gallery; no detached or hidden charts may keep driving its viewport.

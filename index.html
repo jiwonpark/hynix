@@ -5511,7 +5511,7 @@
   <script src="mtf-alignment-tab.js?v=20261201_mtf_alignment"></script>
   <script src="lighter-spread-tab.js?v=20261201_lighter_spread_kst"></script>
   <script src="upbit-book-tab.js?v=20261204_book_pressure"></script>
-  <script src="historical-matches-tab.js?v=20261209_analogs"></script>
+  <script src="historical-matches-tab.js?v=20261209_gallery"></script>
   <script>
     // scripts/deploy_frontend.sh stamps these two fields in the deployed copy.
     // Keep one metadata source so the header, footer, and translations cannot drift.
@@ -11396,7 +11396,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       reversaltransformer: { id: "tabContentReversalTransformer", title: "ETH Alignment Research", parts: () => [progressPart("5m alignment tape", window.reversalTransformerTab?.artifact?.bars_5m?.length, `${window.reversalTransformerTab?.artifact?.bars_5m?.length || 0} bars`, Boolean(window.reversalTransformerTab?.errors?.artifact)), progressPart("Price + sign charts", Boolean(window.reversalTransformerTab?.priceSeries && window.reversalTransformerTab?.sign5Series && window.reversalTransformerTab?.equitySeries)), progressPart("Replay + signals", Boolean(window.reversalTransformerTab?.replay), window.reversalTransformerTab?.errors?.artifact || "", Boolean(window.reversalTransformerTab?.errors?.artifact))] },
       lighterspread: { id: "tabContentLighterSpread", title: "Lighter Spread Research", parts: () => [progressPart("Lighter ETH tape", window.lighterSpreadTab?.artifact?.prints?.length, `${window.lighterSpreadTab?.artifact?.prints?.length || 0} prints`, Boolean(window.lighterSpreadTab?.errors?.artifact)), progressPart("Price + equity charts", Boolean(window.lighterSpreadTab?.priceSeries && window.lighterSpreadTab?.equitySeries)), progressPart("Replay + signals", Boolean(window.lighterSpreadTab?.replay), window.lighterSpreadTab?.errors?.artifact || "", Boolean(window.lighterSpreadTab?.errors?.artifact))] },
       upbitbook: { id: "tabContentUpbitBook", title: "Upbit Book", parts: () => [progressPart("Order book stream", window.upbitBookTab?.connected && window.upbitBookTab?.watched > 0, `${window.upbitBookTab?.watched || 0} markets`, Boolean(window.upbitBookTab?.streamError)), progressPart("Live flow", window.upbitBookTab?.flowCount > 0, `${window.upbitBookTab?.flowCount || 0} names`), progressPart("Selected book", Boolean(window.upbitBookTab?.detailReady))] },
-      historicalmatches: { id: "tabContentHistoricalMatches", title: "Historical Matches", parts: () => [progressPart("Historical search + chart", Boolean(window.historicalMatchesTab?.loaded && !window.historicalMatchesTab?.loading), window.historicalMatchesTab?.error || "", Boolean(window.historicalMatchesTab?.error))] },
+      historicalmatches: { id: "tabContentHistoricalMatches", title: "Historical Matches", parts: () => [progressPart("Historical search + chart", Boolean(window.historicalMatchesTab?.loaded && !window.historicalMatchesTab?.loading && !window.historicalMatchesTab?.rendering), window.historicalMatchesTab?.error || "", Boolean(window.historicalMatchesTab?.error))] },
     };
 
     function renderMainTabProgress(container, config) {

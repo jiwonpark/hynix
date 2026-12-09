@@ -97,3 +97,22 @@ console.log('Historical analogs: causal completed snapshots, state depth, next-o
   assert.match(engine.error,/incomplete or stale/);assert(!engine.computed&&!engine.loading);
   console.log('Historical loading: bounded concurrency, contiguous pagination, coverage, and stale-data rejection passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+// Different actual dates and coarse-candle phases must share exactly one elapsed grid.
+const a=tab.relativeSeries(data['15m'],t,t+86400,900);
+const anchor2=t-3900;
+const b=tab.relativeSeries(data['15m'],anchor2,t,900);
+assert.deepEqual(a.map(p=>p.time),b.map(p=>p.time));
+assert.deepEqual(a.map(p=>p.time),tab.RELATIVE_GRID);
+for(const p of a.filter(p=>p.close!==undefined)){
+  const actual=t+p.time-tab.RELATIVE_ZERO;
+  assert.equal(actual%900,0);
+  assert.equal(p.close,data['15m'].find(b=>b.time===actual).close);
+}
+const now=tab.relativeSeries(data['5m'],t,t,300);
+assert(now.filter(p=>p.time>=tab.RELATIVE_ZERO).every(p=>p.close===undefined));
+assert(now.filter(p=>p.time<tab.RELATIVE_ZERO).some(p=>p.close!==undefined));
+assert.equal(tab.relativeLabel(tab.RELATIVE_ZERO),'0 · setup');
+assert.equal(tab.relativeLabel(tab.RELATIVE_ZERO+4500),'+1h15m');
+assert.equal(tab.relativeLabel(tab.RELATIVE_ZERO-300),'−5m');
+console.log('Historical gallery: elapsed alignment, coarse candle phases, and future whitespace passed');

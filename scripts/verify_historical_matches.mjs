@@ -128,78 +128,109 @@ async function run() {
   }
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   function check(value,message){if(!value)throw Error(message);}
-  async function screenshot(name){
-    await evaluate(`document.getElementById('hmChart').scrollIntoView({block:'center'})`);
-    await sleep(150);
+
+  async function screenshot(name,index=0){
+    await evaluate(`historicalMatchesTab.panels[${index}]?.host.scrollIntoView({block:'start'})`);
+    await sleep(180);
     const r=await send("Page.captureScreenshot",{format:"png"});
     fs.writeFileSync(`/tmp/historical_matches_${name}.png`,Buffer.from(r.result.data,"base64"));
   }
   async function diagnostics(){return evaluate(`(()=>{
-    const e=historicalMatchesTab,h=document.getElementById('hmChart'),c=e.chart,s=e.price;
-    const p=s?.data?.()[Math.floor((s?.data?.().length||0)/2)];
-    const x=p&&c.timeScale().timeToCoordinate(p.time),y=p&&s.priceToCoordinate(p.close);
-    return {loading:e.loading,error:e.error,rows:e.result?.rows.length,query:e.result?.asof,
+    const e=historicalMatchesTab,panels=e.panels||[],ranges=panels.flatMap(p=>[p.chart,p.macdChart]).map(c=>c.timeScale().getVisibleLogicalRange());
+    const sample=panels[1]||panels[0],h=sample?.host.querySelector('.hm-panel-price');
+    const price=sample?.price.data().filter(p=>p.close!==undefined)||[];
+    const point=price[Math.floor(price.length/2)],x=point&&sample.chart.timeScale().timeToCoordinate(point.time),y=point&&sample.price.priceToCoordinate(point.close);
+    const grid=e.RELATIVE_GRID,probes=[0,1,2,99,287,288,289,575,576];
+    const sameTimeline=panels.every(p=>[p.chart,p.macdChart].every(c=>probes.every(i=>{
+      const x=c.timeScale().logicalToCoordinate(i);return x!==null&&c.timeScale().coordinateToTime(x)===grid[i];
+    })));
+    return {loading:e.loading,rendering:e.rendering,error:e.error,rows:e.result?.rows.length,panels:panels.length,query:e.result?.asof,
       status:document.getElementById('hmStatus')?.textContent,now:Date.now()/1000,
-      period:document.getElementById('hmChartInterval')?.value,price:s?.data?.().length||0,
-      mas:e.mas?.map(m=>m.series.data().length),hist:e.hist?.data?.().length||0,
+      period:document.getElementById('hmChartInterval')?.value,
+      price:price.length,allHavePrice:panels.every(p=>p.price.data().filter(v=>v.close!==undefined).length>1),
+      allHaveMa:panels.every(p=>p.maSeries.every(m=>m.data().filter(v=>v.value!==undefined).length>1)),
+      allHaveMacd:panels.every(p=>p.hist.data().filter(v=>v.value!==undefined).length>1),
+      sameTimeline,
       chartVisible:Number.isFinite(x)&&Number.isFinite(y)&&x>=0&&x<=h.clientWidth&&y>=0&&y<=h.clientHeight,
       busy:document.getElementById('tabContentHistoricalMatches').getAttribute('aria-busy'),
       frames:e.result?.query.map(p=>({state:p.state,closeTime:p.closeTime})),
       macd:["hmFast","hmSlow","hmSignal"].map(id=>Number(document.getElementById(id)?.value)),side:Number(document.getElementById("hmSide")?.value),
       first:e.result?.rows[0]&&{time:e.result.rows[0].time,net:e.result.rows[0].outcomes[0]?.net},
-      range:c?.timeScale().getVisibleRange(),macdRange:e.macdChart?.timeScale().getVisibleRange()
+      range:ranges[0],sameRange:ranges.every(r=>r&&ranges[0]&&Math.abs(r.from-ranges[0].from)<0.01&&Math.abs(r.to-ranges[0].to)<0.01)
     };
   })()`);}
   async function ready(label,started){
     let d;
-    while(Date.now()-started<185000){
+    while(Date.now()-started<190000){
       d=await diagnostics();
-      if(!d.loading&&d.error)throw Error(`${label}: ${d.error}`);
-      if(!d.loading&&d.price>1&&d.hist>1&&d.mas?.every(n=>n>1)&&d.chartVisible&&d.busy==='false'){
+      if(!d.loading&&!d.rendering&&d.error)throw Error(`${label}: ${d.error}`);
+      if(!d.loading&&!d.rendering&&d.panels===d.rows+1&&d.allHavePrice&&d.allHaveMa&&d.allHaveMacd&&d.sameTimeline&&d.chartVisible&&d.sameRange&&d.busy==='false'){
         console.log(label,JSON.stringify({elapsedMs:Date.now()-started,...d}));return d;
       }
       await sleep(400);
     }
     throw Error(`${label} timed out: ${JSON.stringify(d)}`);
   }
+  async function assertSync(label){await sleep(180);const d=await diagnostics();check(d.sameRange,label+' lost shared range');return d;}
   try{
     await send("Page.addScriptToEvaluateOnNewDocument",{source:`localStorage.setItem('skhynix_active_tab','historicalMatches');`});
     let started=Date.now();await send('Page.navigate',{url:targetUrl});
-    // Wait for the page's script registration before polling readiness.
     while(Date.now()-started<20000&&!await evaluate(`Boolean(window.historicalMatchesTab?.mounted)`))await sleep(200);
-    const initial=await ready('Cold load',started);
-    check(initial.rows>0,'Expected populated matches');
-    check(initial.now-initial.query<650,'Stale query');
+    const initial=await ready('Cold gallery load',started);
+    check(initial.rows>0,'Expected populated matches');check(initial.now-initial.query<650,'Stale query');
     check(initial.frames.every(p=>p.closeTime<=initial.query),'Forming candle leaked into query');
-    await screenshot('5m');
-    const current=await evaluate(`(()=>{document.getElementById('hmViewCurrent').click();const e=historicalMatchesTab;return e.price.data().at(-1).time+300===e.result.asof;})()`);
-    check(current,'Current setup chart did not reach the completed query');
-    await screenshot('current');
-    await evaluate(`document.getElementById('hmViewMatch').click()`);
-    // Costs and side must change outcomes without changing the analog ranking.
+    const noFuture=await evaluate(`historicalMatchesTab.panels[0].price.data().filter(p=>p.time>=historicalMatchesTab.RELATIVE_ZERO).every(p=>p.close===undefined)`);
+    check(noFuture,'Current setup fabricated future prices');
+    await screenshot('gallery_first');await screenshot('gallery_last',initial.panels-1);
+    // Start from the last historical MACD pane and verify every price/MA/MACD pane follows.
+    await evaluate(`historicalMatchesTab.panels.at(-1).macdChart.timeScale().setVisibleLogicalRange({from:210.5,to:390.5})`);
+    let d=await assertSync('Last MACD pan');check(Math.abs(d.range.from-210.5)<0.01,'Last MACD was not the driver');
+    await screenshot('gallery_zoomed',initial.panels-1);
+    const pointer=await evaluate(`(()=>{const p=historicalMatchesTab.panels.at(-1),r=p.host.querySelector('.hm-panel-price').getBoundingClientRect();return {x:r.left+r.width*.55,y:r.top+120};})()`);
+    const before=await diagnostics();
+    await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:pointer.x,y:pointer.y,deltaX:0,deltaY:-120});
+    d=await assertSync('Wheel zoom');check(Math.abs((d.range.to-d.range.from)-(before.range.to-before.range.from))>0.1,'Wheel zoom did not change range');
+    const zoomed=d.range;
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',x:pointer.x,y:pointer.y,button:'left',buttons:1,clickCount:1});
+    for(let step=10;step<=60;step+=10){await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:pointer.x+step,y:pointer.y,buttons:1});await sleep(40);}
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:pointer.x+60,y:pointer.y,button:'left',buttons:0,clickCount:1});
+    d=await assertSync('Drag pan');check(Math.abs(d.range.from-zoomed.from)>0.1,'Drag pan did not move range');
+    const preserved=d.range;
+    await evaluate(`document.querySelector('#hmRows tr[data-match="1"] button')?.click()`);
+    d=await assertSync('Match selection');check(Math.abs(d.range.from-preserved.from)<0.01,'Selection reset the viewport');
     const cost=await evaluate(`(()=>{const e=historicalMatchesTab,old=e.result.rows[0].outcomes[0].net,time=e.result.rows[0].time;document.getElementById('hmCost').value=20;document.getElementById('hmCost').dispatchEvent(new Event('change'));return {difference:e.result.rows[0].outcomes[0].net-old,same:time===e.result.rows[0].time};})()`);
     check(cost.same&&Math.abs(cost.difference+0.1)<1e-8,'Cost control did not apply');
+    d=await assertSync('Cost change');check(Math.abs(d.range.from-preserved.from)<0.01,'Cost change reset the viewport');
+    await send('Emulation.setDeviceMetricsOverride',{width:900,height:1000,deviceScaleFactor:1,mobile:false});
+    d=await assertSync('Responsive resize');check(Math.abs(d.range.from-preserved.from)<0.01,'Resize reset the viewport');
+    await screenshot('gallery_narrow',initial.panels-1);
+    await send('Emulation.clearDeviceMetricsOverride');await sleep(200);
+    await evaluate(`document.getElementById('hmChartInterval').value='15m';document.getElementById('hmChartInterval').dispatchEvent(new Event('change'));`);
+    const switched=await ready('All-chart interval switch',Date.now());check(switched.period==='15m','Interval did not switch');
+    check(Math.abs(switched.range.from-preserved.from)<0.01,'Interval switch changed elapsed window');
+    await screenshot('gallery_15m');await screenshot('gallery_15m_last',initial.panels-1);
     await evaluate(`document.getElementById('hmSide').value='-1';document.getElementById('hmSide').dispatchEvent(new Event('change'));`);
-    const side=await diagnostics();check(side.side===-1,'Short control failed');
+    const side=await ready('Short side',Date.now());check(side.side===-1,'Short control failed');
     check(Math.abs(side.first.net+initial.first.net+0.3)<1e-8,'Short outcome did not invert gross return');
-    await evaluate(`document.querySelector('#hmRows tr[data-match="1"] button')?.click();document.getElementById('hmChartInterval').value='15m';document.getElementById('hmChartInterval').dispatchEvent(new Event('change'));`);
-    const switched=await ready('Analog and interval switch',Date.now());check(switched.period==='15m','Interval did not switch');
-    await screenshot('15m');
-    const sync=await evaluate(`(()=>{const e=historicalMatchesTab,r=e.chart.timeScale().getVisibleRange();e.chart.timeScale().setVisibleRange({from:r.from+3600,to:r.to-3600});return {a:e.chart.timeScale().getVisibleRange(),b:e.macdChart.timeScale().getVisibleRange()};})()`);
-    check(sync.a.from===sync.b.from&&sync.a.to===sync.b.to,'Price and MACD navigation not synchronized');
     await evaluate(`document.getElementById('hmFast').value=8;document.getElementById('hmFast').dispatchEvent(new Event('change'));`);
-    check((await diagnostics()).macd[0]===8,'MACD period did not apply');
+    await ready('MACD period',Date.now());
     await evaluate(`document.querySelectorAll('[name="hmFrame"]').forEach(n=>n.checked=false);historicalMatchesTab.recompute();`);
     check((await diagnostics()).error?.includes('Select at least'),'Invalid settings missing error');
-    await evaluate(`document.querySelectorAll('[name="hmFrame"]').forEach(n=>n.checked=n.value!=='1d');historicalMatchesTab.recompute();switchMainTab('multiSpan');`);
-    await sleep(500);started=Date.now();await evaluate(`switchMainTab('historicalMatches')`);
-    await sleep(150);await ready('Navigation return',started);
+    await evaluate(`document.querySelectorAll('[name="hmFrame"]').forEach(n=>n.checked=n.value!=='1d');historicalMatchesTab.recompute();`);
+    await ready('After invalid settings',Date.now());
+    await evaluate(`switchMainTab('multiSpan')`);await sleep(350);started=Date.now();await evaluate(`switchMainTab('historicalMatches')`);
+    await sleep(180);const returned=await ready('Navigation return',started);
+    check(Math.abs(returned.range.from-preserved.from)<0.01,'Navigation reset the shared view');
+    // Leaving while the gallery is being rebuilt must dispose partial panes and subscriptions.
+    await evaluate(`document.getElementById('hmChartInterval').value='1h';document.getElementById('hmChartInterval').dispatchEvent(new Event('change'));switchMainTab('multiSpan')`);
+    await sleep(250);await evaluate(`switchMainTab('historicalMatches')`);await sleep(180);
+    await ready('Interrupted gallery rebuild',Date.now());
     started=Date.now();await send('Page.reload',{ignoreCache:true});await sleep(700);
     while(Date.now()-started<20000&&!await evaluate(`Boolean(window.historicalMatchesTab?.mounted)`))await sleep(200);
     const reload=await ready('Reload',started);check(reload.macd[0]===8&&reload.side===-1,'Controls were not restored');
-    await screenshot('reload');
+    await screenshot('gallery_reload');
     check(!runtimeExceptions.length,`Browser exceptions: ${runtimeExceptions.join('; ')}`);
-    console.log('Historical Matches browser checks passed');
+    console.log('Historical Matches synchronized gallery browser checks passed');
   }finally{try{ws.close();}catch(_){}cleanup();}
 }
 run().catch(e=>{console.error(e);process.exit(1);});
