@@ -126,6 +126,7 @@ async function run() {
     if(reply.result?.exceptionDetails)throw Error(reply.result.exceptionDetails.exception?.description);
     return reply.result?.result?.value;
   }
+  if(targetUrl.startsWith("http://127.0.0.1"))await send("Network.setBlockedURLs",{urls:["https://fapi.binance.com/*","https://api.binance.com/*"]});
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   function check(value,message){if(!value)throw Error(message);}
 

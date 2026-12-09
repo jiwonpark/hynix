@@ -116,3 +116,28 @@ assert.equal(tab.relativeLabel(tab.RELATIVE_ZERO),'0 · setup');
 assert.equal(tab.relativeLabel(tab.RELATIVE_ZERO+4500),'+1h15m');
 assert.equal(tab.relativeLabel(tab.RELATIVE_ZERO-300),'−5m');
 console.log('Historical gallery: elapsed alignment, coarse candle phases, and future whitespace passed');
+
+(async()=>{
+  const engine=new tab.constructor(),nativeFetch=global.fetch,seen=[],rows=[[300000,100,102,99,101]];
+  global.fetch=async(url,options)=>{
+    seen.push({url:String(url),options});
+    if(String(url).startsWith('https:'))throw Error('Direct feed unavailable');
+    return {ok:true,json:async()=>rows};
+  };
+  try{
+    const controller=new AbortController();
+    assert.deepEqual(await engine.fetchPage({symbol:'BTCUSDT',market:'spot'},FRAMES[0],599999,controller.signal),rows);
+    assert(seen[0].url.startsWith('https://api.binance.com/api/v3/klines?'));
+    assert(seen[0].url.includes('limit=1000'));
+    const direct=new URL(seen[0].url),proxy=new URL(seen[1].url,'https://example.com/');
+    for(const key of ['symbol','interval','limit','endTime'])assert.equal(direct.searchParams.get(key),proxy.searchParams.get(key));
+    assert.equal(proxy.searchParams.get('market'),'spot');
+    assert(seen.every(r=>r.options.credentials==='omit'));
+    seen.length=0;controller.abort();
+    global.fetch=async(url,options)=>{seen.push(url);assert(options.signal.aborted);throw Error('Aborted');};
+    await assert.rejects(engine.fetchPage({symbol:'BTCUSDT',market:'futures'},FRAMES[0],599999,controller.signal),/Aborted/);
+    assert.equal(seen.length,1,'Canceled reads must not launch fallback requests');
+    assert(String(seen[0]).startsWith('https://fapi.binance.com/fapi/v1/klines?'));
+    console.log('Historical feed: venue-preserving fallback, omitted credentials, and cancellation passed');
+  }finally{global.fetch=nativeFetch;}
+})().catch(e=>{console.error(e);process.exitCode=1;});

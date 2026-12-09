@@ -883,3 +883,10 @@ Match selection, cost edits, resize, and navigation away/back must preserve the
 shared viewport. Interval changes must retain the same elapsed-time window.
 Dispose all charts, observers, and synchronization subscriptions when replacing
 the gallery; no detached or hidden charts may keep driving its viewport.
+
+The gallery reads public candles from the explicitly selected Binance spot or
+perpetual endpoint, with the site's candle proxy as fallback. Both paths must use
+the same symbol, interval, limit, and historical end time; never silently change
+market when retrying. Public requests omit account credentials. Parent cancellation,
+per-request deadlines, completed-candle validation, and the overall loading timeout
+apply to both paths. An empty proxy response is an error, not a valid empty chart.

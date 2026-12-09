@@ -197,17 +197,25 @@
       root.updateMainTabLoading?.("historicalMatches");
     }
     async fetchPage(settings,frame,end,signal) {
-      const params=new URLSearchParams({symbol:settings.symbol,interval:frame.id,market:settings.market,limit:settings.market==="spot"?"1000":"1500",endTime:String(end)});
-      const controller=new AbortController();
-      const relay=()=>controller.abort();
-      signal.addEventListener("abort",relay,{once:true});
-      if(signal.aborted) relay();
-      const timer=setTimeout(relay,30000);
-      try {
-        const response=await fetch(`api/klines?${params}`,{signal:controller.signal});
-        if(!response.ok) throw Error(`Candle request failed (${response.status})`);
-        return await response.json();
-      } finally { clearTimeout(timer);signal.removeEventListener("abort",relay); }
+      const params=new URLSearchParams({symbol:settings.symbol,interval:frame.id,limit:settings.market==="spot"?"1000":"1500",endTime:String(end)});
+      const read=async(url,deadline)=>{
+        const controller=new AbortController(),relay=()=>controller.abort();
+        signal.addEventListener("abort",relay,{once:true});if(signal.aborted)relay();
+        const timer=setTimeout(relay,deadline);
+        try{
+          const response=await fetch(url,{signal:controller.signal,credentials:"omit"});
+          if(!response.ok)throw Error(`Candle request failed (${response.status})`);
+          const rows=await response.json();
+          if(!Array.isArray(rows)||!rows.length)throw Error("Empty candle response");
+          return rows;
+        }finally{clearTimeout(timer);signal.removeEventListener("abort",relay);}
+      };
+      // Same public venue and end time on both paths; no account credentials involved.
+      const direct=settings.market==="spot"?"https://api.binance.com/api/v3/klines":"https://fapi.binance.com/fapi/v1/klines";
+      try{return await read(`${direct}?${params}`,6000);}
+      catch(error){if(signal.aborted)throw error;}
+      params.set("market",settings.market);
+      return read(`api/klines?${params}`,30000);
     }
     async load() {
       const seq=++this.sequence;
