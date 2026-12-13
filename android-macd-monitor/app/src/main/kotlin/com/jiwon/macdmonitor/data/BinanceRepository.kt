@@ -5,6 +5,7 @@ import com.jiwon.macdmonitor.engine.MacdEngine
 import com.jiwon.macdmonitor.engine.MacdPoint
 import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.TimeframeSnapshot
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -35,22 +36,24 @@ class BinanceRepository {
         val cleanSymbol = symbol.trim().uppercase()
         val deferreds = Timeframe.entries.map { tf ->
             async(Dispatchers.IO) {
-                val (candles, host) = fetchKlines(cleanSymbol, tf.binanceInterval, limit)
-                val series = MacdEngine.computeSeries(candles)
-                require(series.size >= 2) { "Insufficient MACD points for $cleanSymbol ${tf.label}" }
-                Triple(
-                    tf,
-                    TimeframeSnapshot(tf = tf, closed = series[series.size - 2], forming = series[series.size - 1]),
-                    Pair(series, host),
-                )
+                try {
+                    val (candles, host) = fetchKlines(cleanSymbol, tf.binanceInterval, limit)
+                    val series = MacdEngine.computeSeries(candles)
+                    require(series.size >= 2) { "Insufficient MACD points for $cleanSymbol ${tf.label}" }
+                    Triple(tf, series, host)
+                } catch (e: Exception) {
+                    if (e is CancellationException || tf != Timeframe.W1) throw e
+                    // A short listing history or weekly feed error can leave the weekly span unavailable.
+                    null
+                }
             }
         }
-        val results = deferreds.awaitAll()
+        val results = deferreds.awaitAll().filterNotNull()
         val seriesByTf = LinkedHashMap<Timeframe, List<MacdPoint>>()
         var hostUsed = hosts.first()
-        for ((tf, _, pair) in results) {
-            seriesByTf[tf] = pair.first
-            hostUsed = pair.second
+        for ((tf, series, host) in results) {
+            seriesByTf[tf] = series
+            hostUsed = host
         }
 
         // Single causal source of truth: anchor all closed snapshots to the latest completed 5m candle
@@ -61,12 +64,13 @@ class BinanceRepository {
 
         val snapshots = LinkedHashMap<Timeframe, TimeframeSnapshot>()
         for (tf in Timeframe.entries) {
-            val series = seriesByTf.getValue(tf)
+            val series = seriesByTf[tf] ?: continue
             val forming = series.last()
             val closed = if (tf == Timeframe.M5) {
                 latestClosed5m
             } else {
-                MacdEngine.latestClosedAt(series, closedBoundaryMs) ?: series[series.size - 2]
+                val atBoundary = MacdEngine.latestClosedAt(series, closedBoundaryMs)
+                atBoundary ?: if (tf == Timeframe.W1) continue else series[series.size - 2]
             }
             snapshots[tf] = TimeframeSnapshot(tf = tf, closed = closed, forming = forming)
         }
@@ -123,6 +127,7 @@ class BinanceRepository {
                         conn.disconnect()
                     }
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     lastError = e
                 }
             }

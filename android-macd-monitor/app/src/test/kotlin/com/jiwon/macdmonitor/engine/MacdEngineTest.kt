@@ -10,6 +10,32 @@ import kotlin.math.sin
 class MacdEngineTest {
 
     @Test
+    fun weeklyMinimumWaitsForTheClosedWeekAndAllLowerSpans() {
+        val cfg = MonitorConfig(minimumAlignmentSpan = Timeframe.W1)
+        assertEquals(listOf(Timeframe.M5, Timeframe.M15, Timeframe.H1, Timeframe.H4, Timeframe.D1, Timeframe.W1),
+            cfg.requiredAlignmentSpans)
+        val fiveMinutes = 300_000L
+        val week = 7 * 24 * 60 * 60_000L
+        val boundary = 2 * week
+        val lower = cfg.requiredAlignmentSpans.filter { it != Timeframe.W1 }.associateWith {
+            listOf(makeTimedPoint(MacdState.S3, boundary - fiveMinutes, fiveMinutes))
+        } + (Timeframe.M5 to List(2) { makeTimedPoint(MacdState.S3, boundary + it * fiveMinutes, fiveMinutes) })
+        val forming = makeTimedPoint(MacdState.S7, boundary, week)
+        val closed = makeTimedPoint(MacdState.S3, boundary - week, week)
+        fun result(weekly: List<MacdPoint>, minimum: Int) = PlaybookRouter.evaluateAlignmentWithCatchUp(
+            lower + (Timeframe.W1 to weekly), 0L, UnanimousAlignment.NONE, 0L,
+            candidates = cfg.alignmentCandidates, progressive = true, minimumMatches = minimum,
+        )!!
+        assertEquals(null, result(emptyList(), 6).triggeredStatus)
+        assertEquals(null, result(listOf(forming), 6).triggeredStatus)
+        assertEquals(5, result(emptyList(), 5).triggeredStatus?.totalCount)
+        val full = result(listOf(closed, forming), 6).triggeredStatus
+        assertEquals(6, full?.totalCount)
+        assertEquals(UnanimousAlignment.ALL_BUY, full?.alignment)
+        assertEquals(MacdState.S3, full?.statesByTf?.toMap()?.get(Timeframe.W1))
+    }
+
+    @Test
     fun hourlyMinimumRequiresFiveMinuteFifteenMinuteAndHourlyAgreement() {
         val cfg = MonitorConfig(minimumAlignmentSpan = Timeframe.H1, alignmentTimeframes = setOf(Timeframe.H4))
         assertEquals(listOf(Timeframe.M5, Timeframe.M15, Timeframe.H1), cfg.requiredAlignmentSpans)

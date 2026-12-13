@@ -293,10 +293,12 @@ class SignalCheckWorker(
         private fun stageTone(isBuy: Boolean, count: Int): Int {
             val tones = if (isBuy) listOf(
                 R.raw.tone_buy_1, R.raw.tone_buy_2, R.raw.tone_buy_3, R.raw.tone_buy_4, R.raw.tone_buy_5,
+                R.raw.tone_buy_6,
             ) else listOf(
                 R.raw.tone_sell_1, R.raw.tone_sell_2, R.raw.tone_sell_3, R.raw.tone_sell_4, R.raw.tone_sell_5,
+                R.raw.tone_sell_6,
             )
-            return tones[count.coerceIn(1, 5) - 1]
+            return tones[count.coerceIn(1, tones.size) - 1]
         }
 
         fun ensureAlertChannels(context: Context) {
@@ -347,7 +349,7 @@ class SignalCheckWorker(
                 }
 
                 for (isBuy in listOf(true, false)) {
-                    for (count in 1..5) {
+                    for (count in 1..Timeframe.entries.size) {
                         val direction = if (isBuy) "BUY" else "SELL"
                         val stage = NotificationChannel(stageChannelId(isBuy, count),
                             "Narrowest $count $direction · ${count + 1} notes",
@@ -501,7 +503,7 @@ class SignalCheckWorker(
             if (!canPostNotifications(context)) return
             ensureAlertChannels(context)
             val isBuy = status.alignment == UnanimousAlignment.ALL_BUY
-            val count = status.totalCount.coerceIn(1, 5)
+            val count = status.totalCount.coerceIn(1, Timeframe.entries.size)
             val channelId = stageChannelId(isBuy, count)
             val soundUri = rawToneUri(context, stageTone(isBuy, count))
             val prefix = when {

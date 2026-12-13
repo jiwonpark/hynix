@@ -154,7 +154,7 @@ fun DashboardScreen(
         SortOrder.STRENGTH -> MacdState.entries.sortedBy { it.bullRank }
     }
     val livePinsByState: Map<MacdState, List<Timeframe>> = uiState.bundle?.let { b ->
-        Timeframe.entries.groupBy { tf -> b.snapshots.getValue(tf).forming.state }
+        Timeframe.entries.filter { it in b.snapshots }.groupBy { tf -> b.snapshots.getValue(tf).forming.state }
     } ?: emptyMap()
 
     LazyColumn(
@@ -199,7 +199,7 @@ fun DashboardScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Notifications are OFF — 4-TF alignment ringtones cannot sound until allowed.",
+                                text = "Notifications are off. Allow them to hear alignment chimes.",
                                 fontFamily = HtmlSansFont,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -234,7 +234,7 @@ fun DashboardScreen(
                     }
                 }
 
-                // 3. HTML .tf-grid (5-TF cards right under header, with 4dp left accent bar)
+                // Timeframe cards
                 val snapshots = uiState.bundle?.snapshots
                 if (snapshots == null) {
                     Box(
@@ -264,20 +264,28 @@ fun DashboardScreen(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                            val weekly = snapshots[Timeframe.W1]
+                            if (weekly != null) {
+                                HtmlTfCard(weekly, Modifier.weight(1f))
+                            } else {
+                                Text("1W · data unavailable", Modifier.weight(1f), color = TerminalMuted, fontSize = 12.sp)
+                            }
                             HtmlTfCard(snapshots.getValue(Timeframe.D1), Modifier.weight(1f))
-                            HtmlTfCard(snapshots.getValue(Timeframe.H4), Modifier.weight(1f))
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                            HtmlTfCard(snapshots.getValue(Timeframe.H4), Modifier.weight(1f))
                             HtmlTfCard(snapshots.getValue(Timeframe.H1), Modifier.weight(1f))
-                            HtmlTfCard(snapshots.getValue(Timeframe.M15), Modifier.weight(1f))
                         }
-                        HtmlTfCard(snapshots.getValue(Timeframe.M5), Modifier.fillMaxWidth())
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                            HtmlTfCard(snapshots.getValue(Timeframe.M15), Modifier.weight(1f))
+                            HtmlTfCard(snapshots.getValue(Timeframe.M5), Modifier.weight(1f))
+                        }
                     }
                 }
 
                 HtmlDetailsDrawer(
                     title = "Predict · Parabolic Taylor",
-                    hint = "Next candle · all 5 timeframes",
+                    hint = "Next candle · 1W through 5m",
                     expanded = predictionOpen,
                     onToggle = { predictionOpen = !predictionOpen },
                 ) {

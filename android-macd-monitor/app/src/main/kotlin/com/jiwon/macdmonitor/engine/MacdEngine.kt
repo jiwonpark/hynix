@@ -8,6 +8,7 @@ enum class Timeframe(
     val binanceInterval: String,
     val role: String,
 ) {
+    W1("1W", "1w", "Week"),
     D1("1D", "1d", "Regime"),
     H4("4H", "4h", "Swing"),
     H1("1H", "1h", "Trend"),
@@ -182,6 +183,7 @@ data class TurnHistoryRow(
     val entryLabel: String,
     val ifShortAction: String,
     val ifLongAction: String,
+    val w1: MacdPoint? = null,
 )
 
 object MacdEngine {
@@ -329,6 +331,7 @@ object MacdEngine {
         val s1h = seriesByTf[Timeframe.H1] ?: return emptyList()
         val s15 = seriesByTf[Timeframe.M15] ?: return emptyList()
         val s5 = seriesByTf[Timeframe.M5] ?: return emptyList()
+        val sw = seriesByTf[Timeframe.W1].orEmpty()
         if (s5.size < 2) return emptyList()
 
         // Completed 5m candles only (exclude forming last bar)
@@ -374,6 +377,7 @@ object MacdEngine {
                     entryLabel = entryLbl,
                     ifShortAction = ifShort,
                     ifLongAction = ifLong,
+                    w1 = latestClosedAt(sw, tMs),
                 ),
             )
         }

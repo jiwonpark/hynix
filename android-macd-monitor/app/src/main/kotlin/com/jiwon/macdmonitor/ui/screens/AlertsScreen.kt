@@ -149,6 +149,8 @@ fun AlertsScreen(
     }
     val candidates = uiState.config.alignmentCandidates
     val requiredSpans = uiState.config.requiredAlignmentSpans
+    val missingRequiredWeek = Timeframe.W1 in requiredSpans &&
+        uiState.bundle?.snapshots?.containsKey(Timeframe.W1) == false
     val closedAlign = uiState.bundle?.snapshots?.let { snapshots ->
         PlaybookRouter.evaluateNarrowestAlignment(snapshots.mapValues { it.value.closed.state }, candidates, requiredSpans.size)
     }
@@ -570,7 +572,10 @@ fun AlertsScreen(
                         val statusText = when (closedAlign.alignment) {
                             UnanimousAlignment.ALL_BUY -> "CLOSED: Narrowest $n ${if (closedAlign.alignment == UnanimousAlignment.ALL_BUY) "BUY" else "SELL"} · ${n + 1} notes · ${closedAlign.summaryLine}"
                             UnanimousAlignment.ALL_SELL -> "CLOSED: Narrowest $n ${if (closedAlign.alignment == UnanimousAlignment.ALL_BUY) "BUY" else "SELL"} · ${n + 1} notes · ${closedAlign.summaryLine}"
-                            UnanimousAlignment.NONE -> "CLOSED: Waiting · $n/${requiredSpans.size} required spans match"
+                            UnanimousAlignment.NONE -> {
+                                if (missingRequiredWeek) "CLOSED: Waiting · 1W data unavailable"
+                                else "CLOSED: Waiting · $n/${requiredSpans.size} required spans match"
+                            }
                         }
                         val statusColor = when (closedAlign.alignment) {
                             UnanimousAlignment.ALL_BUY -> BullBright

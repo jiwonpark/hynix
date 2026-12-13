@@ -136,7 +136,7 @@ object PlaybookRouter {
         val ordered = candidates.orderedTimeframes.mapNotNull { tf ->
             statesByTf[tf]?.let { tf to it }
         }
-        val total = ordered.size
+        val total = candidates.orderedTimeframes.size
         val buys = ordered.count { (_, st) -> st in candidates.buyStates }
         val sells = ordered.count { (_, st) -> st in candidates.sellStates }
         val alignment = when {
@@ -222,7 +222,7 @@ object PlaybookRouter {
         if (s5.size < 2) return null
         val selectedTfs = candidates.orderedTimeframes
         for (tf in selectedTfs) {
-            if (seriesByTf[tf].isNullOrEmpty()) return null
+            if (!progressive && seriesByTf[tf].isNullOrEmpty()) return null
         }
 
         val completed5m = s5.dropLast(1)
@@ -235,7 +235,7 @@ object PlaybookRouter {
                 val st = if (tf == Timeframe.M5) {
                     m5.state
                 } else {
-                    MacdEngine.latestClosedAt(seriesByTf.getValue(tf), boundaryMs)?.state
+                    MacdEngine.latestClosedAt(seriesByTf[tf].orEmpty(), boundaryMs)?.state
                         ?: if (progressive) continue else return null
                 }
                 stateMap[tf] = st

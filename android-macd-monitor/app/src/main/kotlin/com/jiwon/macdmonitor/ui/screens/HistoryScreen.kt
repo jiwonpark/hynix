@@ -135,13 +135,14 @@ private fun HistoryRowCard(
     candidates: AlignmentCandidates,
 ) {
     val timeStr = formatLocalHm(row.closeTimeMs)
-    val rowStatesMap = mapOf(
-        Timeframe.D1 to row.d1.state,
-        Timeframe.H4 to row.h4.state,
-        Timeframe.H1 to row.h1.state,
-        Timeframe.M15 to row.m15.state,
-        Timeframe.M5 to row.m5.state,
-    )
+    val rowStatesMap = buildMap {
+        row.w1?.let { put(Timeframe.W1, it.state) }
+        put(Timeframe.D1, row.d1.state)
+        put(Timeframe.H4, row.h4.state)
+        put(Timeframe.H1, row.h1.state)
+        put(Timeframe.M15, row.m15.state)
+        put(Timeframe.M5, row.m5.state)
+    }
     val alignStatus = PlaybookRouter.evaluateAlignment(rowStatesMap, candidates)
     val hasAlign = alignStatus.alignment != UnanimousAlignment.NONE
     val hasEntry = row.entryLabel != "—"
@@ -211,6 +212,7 @@ private fun HistoryRowCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            TinyStateBadge("1W", row.w1?.state, active = Timeframe.W1 in candidates.timeframes)
             TinyStateBadge("1D", row.d1.state, active = Timeframe.D1 in candidates.timeframes)
             TinyStateBadge("4H", row.h4.state, active = Timeframe.H4 in candidates.timeframes)
             TinyStateBadge("1H", row.h1.state, active = Timeframe.H1 in candidates.timeframes)
@@ -258,18 +260,18 @@ private fun HistoryRowCard(
 @Composable
 private fun TinyStateBadge(
     tfLabel: String,
-    state: MacdState,
+    state: MacdState?,
     active: Boolean = true,
 ) {
     Box(
         modifier = Modifier
             .alpha(if (active) 1f else 0.45f)
             .clip(RoundedCornerShape(5.dp))
-            .background(Color(state.badgeHex))
+            .background(state?.let { Color(it.badgeHex) } ?: TerminalSurface)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Text(
-            text = "$tfLabel:${state.name}",
+            text = "$tfLabel:${state?.name ?: "—"}",
             fontFamily = HtmlSansFont,
             color = Color.White,
             fontSize = 10.sp,
