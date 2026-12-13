@@ -81,6 +81,7 @@ fun AlertsScreen(
     onSelectSymbol: (String) -> Unit,
     onToggleUnanimous: (Boolean) -> Unit,
     onToggleIncludeForming: (Boolean) -> Unit,
+    onSelectMinimumSpan: (Timeframe) -> Unit,
     onToggleAlignmentTimeframe: (Timeframe) -> Unit,
     onToggleAlignmentBuyState: (MacdState) -> Unit,
     onToggleAlignmentSellState: (MacdState) -> Unit,
@@ -146,14 +147,16 @@ fun AlertsScreen(
         uiState.config.backgroundIntervalMinutes >= 15 -> "15m"
         else -> "5m close"
     }
+    val candidates = uiState.config.alignmentCandidates
+    val requiredSpans = uiState.config.requiredAlignmentSpans
     val closedAlign = uiState.bundle?.snapshots?.let { snapshots ->
-        PlaybookRouter.evaluateNarrowestAlignment(snapshots.mapValues { it.value.closed.state }, uiState.config.alignmentCandidates)
+        PlaybookRouter.evaluateNarrowestAlignment(snapshots.mapValues { it.value.closed.state }, candidates, requiredSpans.size)
     }
     val formingAlign = uiState.bundle?.snapshots?.let { snapshots ->
-        PlaybookRouter.evaluateNarrowestAlignment(snapshots.mapValues { it.value.forming.state }, uiState.config.alignmentCandidates)
+        PlaybookRouter.evaluateNarrowestAlignment(snapshots.mapValues { it.value.forming.state }, candidates, requiredSpans.size)
     }
-    val candidates = uiState.config.alignmentCandidates
-    val isDefaultCandidates = uiState.config.alignmentTimeframes == PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES &&
+    val isDefaultCandidates = uiState.config.minimumAlignmentSpan == Timeframe.M5 &&
+        uiState.config.alignmentTimeframes == PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES &&
         uiState.config.alignmentBuyStates == PlaybookRouter.BUY_STATES &&
         uiState.config.alignmentSellStates == PlaybookRouter.SELL_STATES
 
@@ -386,7 +389,7 @@ fun AlertsScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Start at the narrowest selected timeframe. One match: ding-dong (2 notes); two: ding-dong-deng (3 notes); each wider match adds a note. A mismatch stops the count. BUY rises, SELL falls. Chime on count or direction changes.",
+                                text = "Chimes start at 5m and require agreement through the minimum span. Each additional matching span adds a note.",
                                 fontFamily = HtmlSansFont,
                                 color = TerminalMuted,
                                 fontSize = 11.5.sp,
@@ -435,14 +438,37 @@ fun AlertsScreen(
 
                     Spacer(Modifier.height(8.dp))
 
-                    // Candidate 2: Timeframes (multi-select, min 1)
+                    Text(
+                        text = "Minimum matching span",
+                        fontFamily = HtmlSansFont,
+                        color = TerminalText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    HtmlToggleGroup(
+                        options = Timeframe.entries.reversed(),
+                        selected = uiState.config.minimumAlignmentSpan,
+                        labelOf = { it.label },
+                        onSelect = onSelectMinimumSpan,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Requires ${requiredSpans.joinToString(" + ") { it.label }} in the same direction.",
+                        fontFamily = HtmlSansFont,
+                        color = TerminalMuted,
+                        fontSize = 11.5.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+
+                    // Required spans are pinned. Wider spans can extend the chime.
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Candidate Timeframes (${candidates.orderedTimeframes.size} selected)",
+                            text = "Chime spans (${candidates.orderedTimeframes.size} selected)",
                             fontFamily = HtmlSansFont,
                             color = TerminalMuted,
                             fontSize = 11.5.sp,
@@ -468,15 +494,16 @@ fun AlertsScreen(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Timeframe.entries.forEach { tf ->
-                            val selected = tf in uiState.config.alignmentTimeframes
+                            val required = tf in requiredSpans
                             CandidateChip(
                                 primary = tf.label,
-                                secondary = tf.role,
-                                selected = selected,
+                                secondary = if (required) "Required" else tf.role,
+                                selected = tf in candidates.timeframes,
                                 activeBorder = TerminalAccent,
                                 activeBg = TerminalAccent.copy(alpha = 0.20f),
                                 activeText = TerminalAccent,
                                 modifier = Modifier.weight(1f),
+                                enabled = !required,
                                 onClick = { onToggleAlignmentTimeframe(tf) },
                             )
                         }
@@ -543,7 +570,7 @@ fun AlertsScreen(
                         val statusText = when (closedAlign.alignment) {
                             UnanimousAlignment.ALL_BUY -> "CLOSED: Narrowest $n ${if (closedAlign.alignment == UnanimousAlignment.ALL_BUY) "BUY" else "SELL"} · ${n + 1} notes · ${closedAlign.summaryLine}"
                             UnanimousAlignment.ALL_SELL -> "CLOSED: Narrowest $n ${if (closedAlign.alignment == UnanimousAlignment.ALL_BUY) "BUY" else "SELL"} · ${n + 1} notes · ${closedAlign.summaryLine}"
-                            UnanimousAlignment.NONE -> "Closed: no consecutive BUY / SELL match from the narrowest selected timeframe"
+                            UnanimousAlignment.NONE -> "CLOSED: Waiting · $n/${requiredSpans.size} required spans match"
                         }
                         val statusColor = when (closedAlign.alignment) {
                             UnanimousAlignment.ALL_BUY -> BullBright
@@ -858,6 +885,7 @@ private fun CandidateChip(
     activeBg: Color,
     activeText: Color,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val bg = if (selected) activeBg else TerminalCard
@@ -870,7 +898,7 @@ private fun CandidateChip(
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

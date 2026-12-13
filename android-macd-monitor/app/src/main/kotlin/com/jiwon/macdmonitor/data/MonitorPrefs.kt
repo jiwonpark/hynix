@@ -18,6 +18,7 @@ data class MonitorConfig(
     val backgroundIntervalMinutes: Int = 5,
     val unanimousAlertEnabled: Boolean = true,
     val unanimousIncludeForming: Boolean = false,
+    val minimumAlignmentSpan: Timeframe = Timeframe.M5,
     val alignmentTimeframes: Set<Timeframe> = PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES,
     val alignmentBuyStates: Set<MacdState> = PlaybookRouter.BUY_STATES,
     val alignmentSellStates: Set<MacdState> = PlaybookRouter.SELL_STATES,
@@ -32,9 +33,12 @@ data class MonitorConfig(
     val lastBgCheckSource: String = "",
     val lastBgError: String? = null,
 ) {
+    val requiredAlignmentSpans: List<Timeframe>
+        get() = Timeframe.entries.drop(minimumAlignmentSpan.ordinal).reversed()
+
     val alignmentCandidates: AlignmentCandidates
         get() = AlignmentCandidates(
-            timeframes = alignmentTimeframes,
+            timeframes = alignmentTimeframes + requiredAlignmentSpans,
             buyStates = alignmentBuyStates,
             sellStates = alignmentSellStates,
         )
@@ -51,6 +55,7 @@ class MonitorPrefs(context: Context) {
 
     private fun parseTimeframes(raw: String?): Set<Timeframe> {
         if (raw == null) return PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES
+        if (raw.isBlank()) return emptySet()
         val parsed = raw.split(",")
             .mapNotNull { token -> runCatching { Timeframe.valueOf(token.trim()) }.getOrNull() }
             .toSet()
@@ -85,6 +90,9 @@ class MonitorPrefs(context: Context) {
         },
         unanimousAlertEnabled = prefs.getBoolean("unanimous_alert_enabled", true),
         unanimousIncludeForming = prefs.getBoolean("unanimous_include_forming", false),
+        minimumAlignmentSpan = Timeframe.entries.firstOrNull {
+            it.name == prefs.getString("min_alignment_span", null)
+        } ?: Timeframe.M5,
         alignmentTimeframes = parseTimeframes(prefs.getString("align_timeframes", null)),
         alignmentBuyStates = parseStates(prefs.getString("align_buy_states", null), PlaybookRouter.BUY_STATES),
         alignmentSellStates = parseStates(prefs.getString("align_sell_states", null), PlaybookRouter.SELL_STATES),
@@ -137,6 +145,11 @@ class MonitorPrefs(context: Context) {
 
     fun recordScheduledAlarm(timeMs: Long) {
         prefs.edit().putLong("scheduled_alarm_ms", timeMs).apply()
+    }
+
+    // The background worker saves alert state separately and cannot replace this setting.
+    fun saveMinimumAlignmentSpan(tf: Timeframe) {
+        prefs.edit().putString("min_alignment_span", tf.name).apply()
     }
 
     fun save(config: MonitorConfig) {

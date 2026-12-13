@@ -241,9 +241,19 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setMinimumAlignmentSpan(tf: Timeframe) {
+        val current = prefs.load()
+        if (tf == current.minimumAlignmentSpan) return
+        prefs.saveMinimumAlignmentSpan(tf)
+        val next = prefs.load()
+        _uiState.update { recomputeDecisions(it.copy(config = next)) }
+    }
+
     private fun applyAlignmentCandidates(transform: (MonitorConfig) -> MonitorConfig) {
         val current = prefs.load()
-        val updated = transform(current).copy(
+        val changed = transform(current)
+        if (changed == current) return
+        val updated = changed.copy(
             lastUnanimousAlignment = UnanimousAlignment.NONE.name,
             lastAlignedCount = 0,
             lastChecked5mCloseMs = 0L,
@@ -268,10 +278,9 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleAlignmentTimeframe(tf: Timeframe) {
         applyAlignmentCandidates { cur ->
+            if (tf in cur.requiredAlignmentSpans) return@applyAlignmentCandidates cur
             val nextSet = cur.alignmentTimeframes.toMutableSet()
             if (tf in nextSet) {
-                // Keep at least 1 timeframe selected
-                if (nextSet.size <= 1) return@applyAlignmentCandidates cur
                 nextSet.remove(tf)
             } else {
                 nextSet.add(tf)
@@ -311,6 +320,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetAlignmentCandidates() {
+        setMinimumAlignmentSpan(Timeframe.M5)
         applyAlignmentCandidates { cur ->
             cur.copy(
                 alignmentTimeframes = PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES,
@@ -330,12 +340,16 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         val px = st.bundle?.livePrice ?: 60000.0
         val candidates = cfg.alignmentCandidates
         val selected = candidates.orderedTimeframes.reversed()
+        val minimum = cfg.requiredAlignmentSpans.size
+        val tierCount = selected.size - minimum + 1
         val count = if (isBuy) {
-            buyToneTestCount = buyToneTestCount % selected.size + 1
-            buyToneTestCount
+            val tier = buyToneTestCount % tierCount
+            buyToneTestCount = (tier + 1) % tierCount
+            minimum + tier
         } else {
-            sellToneTestCount = sellToneTestCount % selected.size + 1
-            sellToneTestCount
+            val tier = sellToneTestCount % tierCount
+            sellToneTestCount = (tier + 1) % tierCount
+            minimum + tier
         }
         val orderedTfs = selected.take(count)
         val samplePool = if (isBuy) {

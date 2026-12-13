@@ -1,5 +1,6 @@
 package com.jiwon.macdmonitor.engine
 
+import com.jiwon.macdmonitor.data.MonitorConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -7,6 +8,27 @@ import org.junit.Test
 import kotlin.math.sin
 
 class MacdEngineTest {
+
+    @Test
+    fun hourlyMinimumRequiresFiveMinuteFifteenMinuteAndHourlyAgreement() {
+        val cfg = MonitorConfig(minimumAlignmentSpan = Timeframe.H1, alignmentTimeframes = setOf(Timeframe.H4))
+        assertEquals(listOf(Timeframe.M5, Timeframe.M15, Timeframe.H1), cfg.requiredAlignmentSpans)
+        assertEquals(PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES, cfg.alignmentCandidates.timeframes)
+        val allSell = cfg.alignmentCandidates.timeframes.associateWith { MacdState.S7 }
+        fun alert(states: Map<Timeframe, MacdState>) = PlaybookRouter.evaluateNarrowestAlignment(
+            states, cfg.alignmentCandidates, cfg.requiredAlignmentSpans.size,
+        )
+        val belowMinimum = alert(allSell + (Timeframe.H1 to MacdState.S3))
+        assertEquals(2, belowMinimum.totalCount)
+        assertEquals(UnanimousAlignment.NONE, belowMinimum.alignment)
+        assertEquals(UnanimousAlignment.NONE, alert(allSell - Timeframe.M15).alignment)
+        val qualifies = alert(allSell + (Timeframe.H4 to MacdState.S3))
+        assertEquals(3, qualifies.totalCount)
+        assertEquals(UnanimousAlignment.ALL_SELL, qualifies.alignment)
+        assertEquals(4, alert(allSell).totalCount)
+        assertEquals(UnanimousAlignment.ALL_BUY, alert(allSell.mapValues { MacdState.S3 }).alignment)
+    }
+
 
     @Test
     fun parabolicForecastCanCrossZeroAndRejectsGaps() {
@@ -205,10 +227,13 @@ class MacdEngineTest {
             Timeframe.H1 to listOf(makeTimedPoint(MacdState.S1, boundary - hour, hour)),
             Timeframe.H4 to listOf(makeTimedPoint(MacdState.S1, 0L, boundary)))
         val stamp = m5[2].candle.closeTimeMs
-        fun result(priorCount: Int, alerted: Long = m5[1].candle.closeTimeMs) =
+        fun result(priorCount: Int, alerted: Long = m5[1].candle.closeTimeMs, minimumMatches: Int = 1) =
             PlaybookRouter.evaluateAlignmentWithCatchUp(series, m5[1].candle.closeTimeMs,
-                UnanimousAlignment.ALL_BUY, alerted, progressive = true, lastAlignedCount = priorCount)!!
+                UnanimousAlignment.ALL_BUY, alerted, progressive = true, lastAlignedCount = priorCount,
+                minimumMatches = minimumMatches)!!
         assertEquals(2, result(1).triggeredStatus?.totalCount)
+        assertEquals(2, result(1, minimumMatches = 2).triggeredStatus?.totalCount)
+        assertEquals(null, result(1, minimumMatches = 3).triggeredStatus)
         assertEquals(null, result(2).triggeredStatus)
         assertEquals(null, result(1, stamp).triggeredStatus)
         // Replacing the still-forming 15m value leaves the completed tier unchanged.

@@ -159,6 +159,7 @@ object PlaybookRouter {
     fun evaluateNarrowestAlignment(
         statesByTf: Map<Timeframe, MacdState>,
         candidates: AlignmentCandidates = AlignmentCandidates(),
+        minimumMatches: Int = 1,
     ): AlignmentStatus {
         val narrowest = candidates.orderedTimeframes.reversed()
         val first = statesByTf[narrowest.first()]
@@ -173,7 +174,9 @@ object PlaybookRouter {
             return AlignmentStatus(UnanimousAlignment.NONE, 0, 0, 0, emptyList(),
                 candidates.buyStates, candidates.sellStates)
         }
-        return evaluateAlignment(statesByTf, candidates.copy(timeframes = matching.toSet()))
+        val status = evaluateAlignment(statesByTf, candidates.copy(timeframes = matching.toSet()))
+        return if (matching.size >= minimumMatches) status
+        else status.copy(alignment = UnanimousAlignment.NONE)
     }
 
     fun evaluateFourTfAlignment(
@@ -213,6 +216,7 @@ object PlaybookRouter {
         candidates: AlignmentCandidates = AlignmentCandidates(),
         progressive: Boolean = false,
         lastAlignedCount: Int = 0,
+        minimumMatches: Int = 1,
     ): UnanimousCatchUpResult? {
         val s5 = seriesByTf[Timeframe.M5] ?: return null
         if (s5.size < 2) return null
@@ -236,7 +240,8 @@ object PlaybookRouter {
                 }
                 stateMap[tf] = st
             }
-            return if (progressive) evaluateNarrowestAlignment(stateMap, candidates) else evaluateAlignment(stateMap, candidates)
+            return if (progressive) evaluateNarrowestAlignment(stateMap, candidates, minimumMatches)
+            else evaluateAlignment(stateMap, candidates)
         }
 
         val latestStatus = statusAt(latest5m) ?: return null

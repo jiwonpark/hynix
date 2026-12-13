@@ -210,6 +210,7 @@ fun MacdApp(viewModel: MacdViewModel = viewModel()) {
                     onSelectSymbol = viewModel::setSymbol,
                     onToggleUnanimous = viewModel::setUnanimousAlertEnabled,
                     onToggleIncludeForming = viewModel::setUnanimousIncludeForming,
+                    onSelectMinimumSpan = viewModel::setMinimumAlignmentSpan,
                     onToggleAlignmentTimeframe = viewModel::toggleAlignmentTimeframe,
                     onToggleAlignmentBuyState = viewModel::toggleAlignmentBuyState,
                     onToggleAlignmentSellState = viewModel::toggleAlignmentSellState,

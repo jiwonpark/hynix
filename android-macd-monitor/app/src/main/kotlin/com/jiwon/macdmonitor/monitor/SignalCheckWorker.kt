@@ -403,6 +403,7 @@ class SignalCheckWorker(
                 candidates = candidates,
                 progressive = true,
                 lastAlignedCount = fresh.lastAlignedCount,
+                minimumMatches = fresh.requiredAlignmentSpans.size,
             ) ?: return@synchronized fresh
 
             var updated = fresh
@@ -455,7 +456,9 @@ class SignalCheckWorker(
                 canPostNotifications(context)
             ) {
                 val formingMap = bundle.snapshots.mapValues { (_, snap) -> snap.forming.state }
-                val formingStatus = PlaybookRouter.evaluateNarrowestAlignment(formingMap, candidates)
+                val formingStatus = PlaybookRouter.evaluateNarrowestAlignment(
+                    formingMap, candidates, fresh.requiredAlignmentSpans.size,
+                )
                 val nowMs = System.currentTimeMillis()
                 if (formingStatus.alignment != UnanimousAlignment.NONE &&
                     nowMs - updated.lastFormingAlertMs >= FORMING_COOLDOWN_MS
