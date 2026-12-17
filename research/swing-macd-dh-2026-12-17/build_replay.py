@@ -10,10 +10,14 @@ import json
 import os
 import sys
 from pathlib import Path
+import numpy as np
 import pandas as pd
 
 BASE = Path(__file__).resolve().parent
 STUDY_ROOT = Path(os.environ.get("STUDY_ROOT", "/Users/jiwon/.codex/visualizations/2026/09/12/01a09336-83b7-71c3-9d86-4ee240caeb60"))
+os.environ.setdefault("STUDY_ROOT", str(STUDY_ROOT))
+sys.path.insert(0, str(BASE))
+from mdh_eth import calc_macd
 
 
 def unpack(code, kind="i"):
@@ -50,12 +54,34 @@ for key, sigs in raw_replay["signals"].items():
 # Attach 365d signed funding (carry)
 carry_365 = [[int(m), float(r)] for m, r in db["carry"] if start_365 <= m < end_min]
 
-# Keep frames (spot/perp 1h/4h/1D), plus exact perp close array for bar-level marking
+# Keep frames (spot/perp 1h/4h/1D), attaching exact MACD value (m) and Signal (s)
+db_frames = {f["tf"]: f for f in db["frames"]}
 frames = {}
 for key, fr in raw_replay["frames"].items():
     feed, tf = key.split("_")
+    j = 0 if feed == "spot" else 1
     step = {"1h": 60, "4h": 240, "1D": 1440}[tf]
-    frames[key] = {**fr, "step": step}
+    df_meta = db_frames[tf]
+    p_all = unpack(df_meta["prices"])
+    warm = df_meta["warm"][j]
+    closes = p_all[3 + 4 * j :: 8].tolist()
+    all_c = np.array(warm + closes, dtype="f8") / 100.0
+    st, om, os_, oh, odh = calc_macd(all_c)
+    wlen = len(warm)
+    n_bars = len(p_all) // 8
+    m_list, s_list, st_list = [], [], []
+    chk_h = []
+    for bi in range(n_bars):
+        bm = df_meta["t0"] + bi * step
+        if bm < start_365:
+            continue
+        ii = wlen + bi
+        m_list.append(round(float(om[ii]), 4))
+        s_list.append(round(float(os_[ii]), 4))
+        st_list.append(int(st[ii]))
+        chk_h.append(round(float(oh[ii]), 4))
+    assert chk_h == fr["hist"], f"hist mismatch for {key}"
+    frames[key] = {**fr, "m": m_list, "s": s_list, "st": st_list, "step": step}
 
 # Final 5m perp close for exact window-end mark
 perp_5m = unpack(db["frames"][0]["prices"])[7::8]
@@ -134,7 +160,7 @@ HTML = r"""<!doctype html>
   #selLine{font-size:12px;color:#b7cae0;margin:6px 0}
   #tradeKey{font-size:12px;color:#9db4ce;display:inline-flex;gap:12px;align-items:center}
   #canvasWrap{position:relative;margin-top:6px;border-radius:6px;overflow:hidden;background:#09111e;border:1px solid #1b2a3e}
-  #expCanvas{display:block;width:100%;height:680px;cursor:crosshair}
+  #expCanvas{display:block;width:100%;height:710px;cursor:crosshair}
   #tradeTip{position:absolute;z-index:10;pointer-events:none;background:rgba(10,18,30,.95);border:1px solid #355070;border-radius:7px;padding:7px 10px;font-size:12px;line-height:1.45;color:#e5eef9;box-shadow:0 6px 20px rgba(0,0,0,.45);max-width:290px}
   #expHint{font-size:11.5px;color:#8fa6c2;margin:8px 0 0}
 
@@ -571,8 +597,8 @@ function draw() {
   const sim = S.sim;
   const padL = 62, padR = 54, pW = W - padL - padR;
   const top = 16, gap = 12, bot = 24, avail = H - top - bot - gap * 4;
-  // 5 panes: Price (48%), H (13%), dH (13%), Equity (15%), Position (11%)
-  const pH = avail * 0.48, hH = avail * 0.13, dH_H = avail * 0.13, eH = avail * 0.15, posH = avail * 0.11;
+  // 5 panes: Price (45%), MACD (16%), dH (13%), Equity (15%), Position (11%)
+  const pH = avail * 0.45, hH = avail * 0.16, dH_H = avail * 0.13, eH = avail * 0.15, posH = avail * 0.11;
   const yP = top, yH = yP + pH + gap, yD = yH + hH + gap, yE = yD + dH_H + gap, yPos = yE + eH + gap;
 
   const tL = S.tLeft, tR = S.tRight, spanM = Math.max(step * 4, tR - tL);
@@ -590,7 +616,7 @@ function draw() {
     if (fr.t[i] < sim.start) continue;
     if (fr.l[i] < pMin) pMin = fr.l[i];
     if (fr.h[i] > pMax) pMax = fr.h[i];
-    hMax = Math.max(hMax, Math.abs(fr.hist[i]));
+    hMax = Math.max(hMax, Math.abs(fr.hist[i]), Math.abs(fr.m[i]), Math.abs(fr.s[i]));
     dMax = Math.max(dMax, Math.abs(fr.dh[i]));
     eMin = Math.min(eMin, sim.eqArr[i]);
     eMax = Math.max(eMax, sim.eqArr[i]);
@@ -624,8 +650,32 @@ function draw() {
     }
   };
   drawPane(yP, pH, `ETH ${S.feed} · ${S.tf}`, pMax.toFixed(0), ((pMin+pMax)/2).toFixed(0), pMin.toFixed(0), null);
-  drawPane(yH, hH, 'MACD Hist · H', hMax.toFixed(1), '0', (-hMax).toFixed(1), hy(0));
-  drawPane(yD, dH_H, 'Hist Diff · dH = H[t] − H[t−1]', dMax.toFixed(1), '0', (-dMax).toFixed(1), dy(0));
+  drawPane(yH, hH, '', hMax.toFixed(1), '0', (-hMax).toFixed(1), hy(0));
+  drawPane(yD, dH_H, '', dMax.toFixed(1), '0', (-dMax).toFixed(1), dy(0));
+  // Colored live MACD / S / H / State & dH readouts in pane headers
+  const ri = (S.hoverIdx >= i0 && S.hoverIdx <= i1) ? S.hoverIdx : i1;
+  const drawSegments = (xStart, yTop, segs) => {
+    let cx = xStart;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    for (const [txt, col] of segs) {
+      ctx.fillStyle = col;
+      ctx.fillText(txt, cx, yTop);
+      cx += ctx.measureText(txt).width + 8;
+    }
+  };
+  if (ri >= 0 && ri < fr.t.length) {
+    drawSegments(padL + 6, yH + 3, [
+      ['MACD · 12/26/9', '#9bb2cc'],
+      [`Value ${fmtUsd(fr.m[ri], 3)}`, '#6fcffe'],
+      [`S ${fmtUsd(fr.s[ri], 3)}`, '#ffb565'],
+      [`H ${fmtUsd(fr.hist[ri], 3)}`, tone(fr.hist[ri])],
+      [`S${fr.st[ri]}`, '#c7d9ec']
+    ]);
+    drawSegments(padL + 6, yD + 3, [
+      ['Hist Diff · dH = H[t] − H[t−1]', '#9bb2cc'],
+      [`dH ${fmtUsd(fr.dh[ri], 3)}`, fr.dh[ri] >= 0 ? '#6fcffe' : AMBER]
+    ]);
+  }
   drawPane(yE, eH, `Net equity · ${sim.ending.toFixed(2)} USDT (${fmtPct(sim.netPct)})`, eMax.toFixed(1), null, eMin.toFixed(1), (1000>=eMin&&1000<=eMax)?ey(1000):null);
   drawPane(yPos, posH, `Net position · ${fmtUsd(sim.endPos, 3)} ETH`, '+'+posMax.toFixed(3), '0', '-'+posMax.toFixed(3), qy(0));
 
@@ -725,16 +775,29 @@ function draw() {
   }
   ctx.restore(); // end price clip
 
-  // 5. MACD H & dH bars
+  // 5. MACD H bars + Value (MACD) line + Signal (S) line
   const bw = Math.max(1, pxPerBar * 0.72);
   clipPane(yH, hH);
   for (let i = i0; i <= i1; i++) {
     const m = fr.t[i]; if (m < sim.start) continue;
     const xc = xOf(m - step / 2), hv = fr.hist[i], dv = fr.dh[i];
-    ctx.fillStyle = hv >= 0 ? (dv >= 0 ? GREEN : 'rgba(76,222,172,0.35)') : (dv <= 0 ? RED : 'rgba(255,130,145,0.35)');
+    ctx.fillStyle = hv >= 0 ? (dv >= 0 ? 'rgba(76,222,172,0.72)' : 'rgba(76,222,172,0.28)') : (dv <= 0 ? 'rgba(255,130,145,0.72)' : 'rgba(255,130,145,0.28)');
     const y0 = hy(0), y1 = hy(hv);
     ctx.fillRect(xc - bw / 2, Math.min(y0, y1), bw, Math.max(1, Math.abs(y1 - y0)));
   }
+  const strokeSeries = (arr, color, lw) => {
+    ctx.strokeStyle = color; ctx.lineWidth = lw;
+    ctx.beginPath();
+    let on = false;
+    for (let i = i0; i <= i1; i++) {
+      const m = fr.t[i]; if (m < sim.start) continue;
+      const xc = xOf(m - step / 2), yv = hy(arr[i]);
+      if (!on) { ctx.moveTo(xc, yv); on = true; } else ctx.lineTo(xc, yv);
+    }
+    ctx.stroke();
+  };
+  strokeSeries(fr.m, '#6fcffe', 1.35);
+  strokeSeries(fr.s, '#ffb565', 1.35);
   ctx.restore();
 
   clipPane(yD, dH_H);
@@ -989,7 +1052,7 @@ cv.addEventListener('mousemove', ev => {
   if (S.hoverIdx >= 0) {
     const f = S.geom.fr;
     document.getElementById('selLine').textContent =
-      `Closed bar ending ${fmtKST(f.t[bi])} KST · O ${f.o[bi]} H ${f.h[bi]} L ${f.l[bi]} C ${f.c[bi]} · H ${fmtUsd(f.hist[bi])} · dH ${fmtUsd(f.dh[bi])} · Eq ${S.sim.eqArr[bi].toFixed(2)} USDT · Pos ${fmtUsd(S.sim.posArr[bi],3)} ETH`;
+      `Closed bar ending ${fmtKST(f.t[bi])} KST · O ${f.o[bi]} H ${f.h[bi]} L ${f.l[bi]} C ${f.c[bi]} · MACD ${fmtUsd(f.m[bi],3)} · S ${fmtUsd(f.s[bi],3)} · H ${fmtUsd(f.hist[bi],3)} · dH ${fmtUsd(f.dh[bi],3)} · S${f.st[bi]} · Eq ${S.sim.eqArr[bi].toFixed(2)} · Pos ${fmtUsd(S.sim.posArr[bi],3)} ETH`;
   }
   // Hit-test fill markers first, then P&L triangles
   let hit = -1;
