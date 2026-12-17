@@ -71,17 +71,22 @@ for key, fr in raw_replay["frames"].items():
     n_bars = len(p_all) // 8
     m_list, s_list, st_list = [], [], []
     chk_h = []
+    first_ii = None
     for bi in range(n_bars):
         bm = df_meta["t0"] + bi * step
         if bm < start_365:
             continue
         ii = wlen + bi
+        if first_ii is None:
+            first_ii = ii
         m_list.append(round(float(om[ii]), 4))
         s_list.append(round(float(os_[ii]), 4))
         st_list.append(int(st[ii]))
         chk_h.append(round(float(oh[ii]), 4))
     assert chk_h == fr["hist"], f"hist mismatch for {key}"
-    frames[key] = {**fr, "m": m_list, "s": s_list, "st": st_list, "step": step}
+    warm_start = max(0, first_ii - 256)
+    warm_tail = [round(float(x), 2) for x in all_c[warm_start:first_ii]]
+    frames[key] = {**fr, "m": m_list, "s": s_list, "st": st_list, "warm": warm_tail, "step": step}
 
 # Final 5m perp close for exact window-end mark
 perp_5m = unpack(db["frames"][0]["prices"])[7::8]
@@ -159,6 +164,12 @@ HTML = r"""<!doctype html>
   .chip.r{border-color:#6e2e39;color:#ff8291;background:#2b151b}
   #selLine{font-size:12px;color:#b7cae0;margin:6px 0}
   #tradeKey{font-size:12px;color:#9db4ce;display:inline-flex;gap:12px;align-items:center}
+  #avgKey{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;margin:4px 0 2px;font-size:12px}
+  #avgKey button.ma-btn{font-size:12px;padding:1px 0;border:0;background:none;white-space:nowrap;font-variant-numeric:tabular-nums;cursor:pointer}
+  #avgKey button.ma-btn b{font-weight:550}
+  #avgKey button.ma-btn[aria-pressed=false]{opacity:.48;text-decoration:line-through}
+  #avgKey button.ma-btn:hover{filter:brightness(1.25)}
+  #avgKey button.ma-all{font-size:11px;padding:1px 6px;margin-left:4px;color:#93a9c3}
   #canvasWrap{position:relative;margin-top:6px;border-radius:6px;overflow:hidden;background:#09111e;border:1px solid #1b2a3e}
   #expCanvas{display:block;width:100%;height:710px;cursor:crosshair}
   #tradeTip{position:absolute;z-index:10;pointer-events:none;background:rgba(10,18,30,.95);border:1px solid #355070;border-radius:7px;padding:7px 10px;font-size:12px;line-height:1.45;color:#e5eef9;box-shadow:0 6px 20px rgba(0,0,0,.45);max-width:290px}
@@ -284,6 +295,7 @@ HTML = r"""<!doctype html>
     </div>
 
     <div id="selLine">Hover or click any candle, fill marker, or P&amp;L triangle to inspect.</div>
+    <div id="avgKey" role="group" aria-label="Simple moving averages"></div>
 
     <div id="canvasWrap">
       <div id="loading">Decompressing embedded gzipped replay data…</div>
@@ -330,6 +342,8 @@ const PORT_ROWS = __PORT_JSON__;
 const BOUNDS = __BOUNDS_JSON__;
 
 const GREEN = '#4cdeac', RED = '#ff8291', BLUE = '#87d2f2', AMBER = '#f5b041', MUTED = '#8fa6c2';
+const MA_SLOTS = [2, 4, 8, 16, 32, 64, 128, 256];
+const MA_COLORS = ['#e7c065', '#88a6fe', '#d99efc', '#58dce5', '#ef93b5', '#b6d975', '#f9a774', '#dce2ef'];
 const tone = v => v > 0 ? GREEN : v < 0 ? RED : MUTED;
 const fmtPct = v => (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
 const fmtUsd = (v, d = 2) => (v >= 0 ? '+' : '') + v.toFixed(d);
@@ -338,7 +352,7 @@ const pCls = v => v > 0 ? 'green' : v < 0 ? 'red' : 'dim';
 let DB = null;
 const S = {
   days: 365, rule: 'dh', tf: '4h', feed: 'spot', size: 'min', feeBp: 5,
-  triMode: 'all', showFills: true,
+  triMode: 'all', showFills: true, maOn: [true, true, true, true, true, true, true, true],
   tLeft: 0, tRight: 1,
   sim: null, hoverIdx: -1, hoverTrade: -1, selTrade: -1,
   drag: null, hitTris: [], hitMarkers: [], geom: null
@@ -570,6 +584,68 @@ function renderStats() {
   `;
 }
 
+function ensureMAs(fr) {
+  if (fr.mas) return fr.mas;
+  const warm = fr.warm || [], c = fr.c, wl = warm.length, n = c.length;
+  const all = new Float64Array(wl + n);
+  for (let i = 0; i < wl; i++) all[i] = warm[i];
+  for (let i = 0; i < n; i++) all[wl + i] = c[i];
+  fr.mas = MA_SLOTS.map(p => {
+    const out = new Float64Array(n);
+    out.fill(NaN);
+    let sum = 0;
+    for (let i = 0; i < all.length; i++) {
+      sum += all[i];
+      if (i >= p) sum -= all[i - p];
+      if (i >= p - 1 && i >= wl) out[i - wl] = sum / p;
+    }
+    return out;
+  });
+  return fr.mas;
+}
+
+const maButtons = [];
+function initMAKey() {
+  const box = document.getElementById('avgKey');
+  box.innerHTML = '';
+  maButtons.length = 0;
+  MA_SLOTS.forEach((p, j) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'ma-btn';
+    b.style.color = MA_COLORS[j];
+    b.setAttribute('aria-pressed', String(S.maOn[j]));
+    b.innerHTML = `MA${p} <b>—</b>`;
+    b.onclick = () => {
+      S.maOn[j] = !S.maOn[j];
+      b.setAttribute('aria-pressed', String(S.maOn[j]));
+      toggle.textContent = S.maOn.some(Boolean) ? 'Hide all' : 'Show all';
+      draw();
+    };
+    box.appendChild(b);
+    maButtons.push(b);
+  });
+  const toggle = document.createElement('button');
+  toggle.type = 'button'; toggle.className = 'ma-all';
+  toggle.textContent = 'Hide all';
+  toggle.onclick = () => {
+    const anyOn = S.maOn.some(Boolean);
+    S.maOn.fill(!anyOn);
+    maButtons.forEach((b, j) => b.setAttribute('aria-pressed', String(S.maOn[j])));
+    toggle.textContent = anyOn ? 'Show all' : 'Hide all';
+    draw();
+  };
+  box.appendChild(toggle);
+}
+
+function updateMALegend(fr, idx) {
+  if (!maButtons.length || !fr || idx < 0 || idx >= fr.t.length) return;
+  const mas = ensureMAs(fr);
+  for (let j = 0; j < MA_SLOTS.length; j++) {
+    const v = mas[j][idx];
+    maButtons[j].querySelector('b').textContent = Number.isFinite(v) ? v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
+  }
+}
+
 function setZoomDays(days) {
   const end = DB.end_min;
   const start = Math.max(S.sim.start, end - days * 1440);
@@ -611,11 +687,17 @@ function draw() {
   let i1 = i0;
   while (i1 < fr.t.length - 1 && fr.t[i1] - step <= tR) i1++;
 
+  const mas = ensureMAs(fr);
   let pMin = Infinity, pMax = -Infinity, hMax = 1e-6, dMax = 1e-6, eMin = Infinity, eMax = -Infinity, posMax = 0.001;
   for (let i = i0; i <= i1; i++) {
     if (fr.t[i] < sim.start) continue;
     if (fr.l[i] < pMin) pMin = fr.l[i];
     if (fr.h[i] > pMax) pMax = fr.h[i];
+    for (let j = 0; j < MA_SLOTS.length; j++) {
+      if (!S.maOn[j]) continue;
+      const mv = mas[j][i];
+      if (Number.isFinite(mv)) { if (mv < pMin) pMin = mv; if (mv > pMax) pMax = mv; }
+    }
     hMax = Math.max(hMax, Math.abs(fr.hist[i]), Math.abs(fr.m[i]), Math.abs(fr.s[i]));
     dMax = Math.max(dMax, Math.abs(fr.dh[i]));
     eMin = Math.min(eMin, sim.eqArr[i]);
@@ -654,6 +736,7 @@ function draw() {
   drawPane(yD, dH_H, '', dMax.toFixed(1), '0', (-dMax).toFixed(1), dy(0));
   // Colored live MACD / S / H / State & dH readouts in pane headers
   const ri = (S.hoverIdx >= i0 && S.hoverIdx <= i1) ? S.hoverIdx : i1;
+  updateMALegend(fr, ri);
   const drawSegments = (xStart, yTop, segs) => {
     let cx = xStart;
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
@@ -697,6 +780,24 @@ function draw() {
     ctx.beginPath(); ctx.moveTo(xc, py(fr.h[i])); ctx.lineTo(xc, py(fr.l[i])); ctx.stroke();
     const yt = py(Math.max(fr.o[i], fr.c[i])), yb = py(Math.min(fr.o[i], fr.c[i]));
     ctx.fillRect(xc - cw / 2, yt, cw, Math.max(1, yb - yt));
+  }
+
+  // 1b. Simple moving average overlays (MA2..MA256, exact swing-ma-crosses palette)
+  for (let j = 0; j < MA_SLOTS.length; j++) {
+    if (!S.maOn[j]) continue;
+    const arr = mas[j];
+    ctx.strokeStyle = MA_COLORS[j];
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    let on = false;
+    for (let i = i0; i <= i1; i++) {
+      const m = fr.t[i]; if (m < sim.start) continue;
+      const mv = arr[i];
+      if (!Number.isFinite(mv)) { on = false; continue; }
+      const xc = xOf(m - step / 2), yv = py(mv);
+      if (!on) { ctx.moveTo(xc, yv); on = true; } else ctx.lineTo(xc, yv);
+    }
+    ctx.stroke();
   }
 
   // 2. Shaded P&L right-triangles (exact swing-ma-crosses geometry, x0 = entryM = m+1, x1 = exitM = exit_m+1!)
@@ -1141,6 +1242,7 @@ window.addEventListener('resize', () => { draw(); drawHistogram(); });
 
 unpackData().then(data => {
   DB = data;
+  initMAKey();
   document.getElementById('loading').style.display = 'none';
   cv.style.display = 'block';
   recompute(true);
