@@ -69,7 +69,7 @@ for key, fr in raw_replay["frames"].items():
     st, om, os_, oh, odh = calc_macd(all_c)
     wlen = len(warm)
     n_bars = len(p_all) // 8
-    m_list, s_list, st_list = [], [], []
+    m_list, s_list, st_list, xo_list = [], [], [], []
     chk_h = []
     first_ii = None
     for bi in range(n_bars):
@@ -82,11 +82,13 @@ for key, fr in raw_replay["frames"].items():
         m_list.append(round(float(om[ii]), 4))
         s_list.append(round(float(os_[ii]), 4))
         st_list.append(int(st[ii]))
+        idx5 = bm // 5
+        xo_list.append(round(opens[idx5] / 100.0, 2) if 0 <= idx5 < len(opens) else 0.0)
         chk_h.append(round(float(oh[ii]), 4))
     assert chk_h == fr["hist"], f"hist mismatch for {key}"
     warm_start = max(0, first_ii - 256)
     warm_tail = [round(float(x), 2) for x in all_c[warm_start:first_ii]]
-    frames[key] = {**fr, "m": m_list, "s": s_list, "st": st_list, "warm": warm_tail, "step": step}
+    frames[key] = {**fr, "m": m_list, "s": s_list, "st": st_list, "xo": xo_list, "warm": warm_tail, "step": step}
 
 # Final 5m perp close for exact window-end mark
 perp_5m = unpack(db["frames"][0]["prices"])[7::8]
@@ -226,6 +228,17 @@ HTML = r"""<!doctype html>
           <option value="hzero">hzero · H zero-cross (control)</option>
         </select>
       </label>
+      <label class="row" style="gap:6px">Exit
+        <select id="selExit">
+          <option value="reverse" selected>Opposite entry (reverse)</option>
+          <option value="dh_flip">dH flip (H momentum peak)</option>
+          <option value="dh_2">2-bar dH flip</option>
+          <option value="h_half">|H| 50% retrace from peak</option>
+          <option value="h_zero">H zero-cross (S turn)</option>
+          <option value="ma8">Close crosses MA8</option>
+          <option value="ma16">Close crosses MA16</option>
+        </select>
+      </label>
       <label class="row" style="gap:6px">Size
         <select id="selSize">
           <option value="min" selected>~20 USDT min lot (replay default)</option>
@@ -351,7 +364,7 @@ const pCls = v => v > 0 ? 'green' : v < 0 ? 'red' : 'dim';
 
 let DB = null;
 const S = {
-  days: 365, rule: 'dh', tf: '4h', feed: 'spot', size: 'min', feeBp: 5,
+  days: 365, rule: 'dh', exit: 'reverse', tf: '4h', feed: 'spot', size: 'min', feeBp: 5,
   triMode: 'all', showFills: true, maOn: [true, true, true, true, true, true, true, true],
   tLeft: 0, tRight: 1,
   sim: null, hoverIdx: -1, hoverTrade: -1, selTrade: -1,
@@ -377,16 +390,19 @@ async function unpackData() {
   return JSON.parse(await new Response(stream).text());
 }
 
-// Exact integer-thousandth-ETH ledger matching mdh_eth.py & swing-ma-crosses/check.py
-function simulate(feed, tf, rule, days, sizeMode, feeBp) {
+// Exact integer-thousandth-ETH ledger matching mdh_eth.py & swing-ma-crosses/check.py.
+// Entry signals (sigs) are strictly independent of exit rule and open position.
+function simulate(feed, tf, rule, days, sizeMode, feeBp, exitMode = 'reverse') {
   const fr = DB.frames[`${feed}_${tf}`];
   const pfr = DB.frames[`perp_${tf}`];
   const sigs = DB.signals[`${feed}_${tf}_${rule}`] || [];
   const end = DB.end_min;
   const start = end - days * 1440;
   const feeRate = feeBp / 10000;
+  const needMA = exitMode === 'ma8' || exitMode === 'ma16';
+  const mas = needMA ? ensureMAs(fr) : null;
+  const maIdx = exitMode === 'ma8' ? 2 : 3;
 
-  // Build sorted event timeline merging funding carry, signal executions (at m+1), and bar marks (at m)
   const carry = DB.carry;
   let ci = 0;
   while (ci < carry.length && carry[ci][0] < start) ci++;
@@ -396,11 +412,11 @@ function simulate(feed, tf, rule, days, sizeMode, feeBp) {
 
   let cash = 1000.0, high = 1000.0, dd = 0.0, paid = 0.0, fees = 0.0, fund = 0.0;
   let held = 0, gross = 0, peakLong = 0, peakShort = 0;
-  let pos = null; // {h, entry, cost, sigM, execM}
+  let pos = null; // {h, entry, cost, sigM, execM, pkH, streak}
   let nl = 0, ns = 0, nc = 0, wins = 0, blocked = 0;
   let longNet = 0, shortNet = 0, winSum = 0, lossSum = 0;
   let dead = false;
-  const trades = []; // closed + optional open
+  const trades = [];
   const sigUp = sigs.filter(x => x[0] >= start && x[1] > 0).length;
   const sigDn = sigs.filter(x => x[0] >= start && x[1] < 0).length;
 
@@ -424,7 +440,28 @@ function simulate(feed, tf, rule, days, sizeMode, feeBp) {
     }
   }
 
-  // Bar-level marked equity & position series for chart
+  function closePos(m, op, reason) {
+    if (!pos || op <= 0 || dead) return;
+    applyFundingUpTo(m);
+    const fee = Math.abs(pos.h) * op * feeRate / 1000;
+    const fndLot = -pos.h * (paid - pos.cost) / 1000;
+    const entryFee = Math.abs(pos.h) * pos.entry * feeRate / 1000;
+    const pnl = pos.h * (op - pos.entry - paid + pos.cost) / 1000 - entryFee - fee;
+    nc++;
+    if (pnl > 0) { wins++; winSum += pnl; } else { lossSum += pnl; }
+    if (pos.h > 0) longNet += pnl; else shortNet += pnl;
+    trades.push({
+      id: trades.length + 1, side: pos.h > 0 ? 1 : -1, qty: Math.abs(pos.h) / 1000,
+      sigM: pos.sigM, entryM: pos.execM, entryPx: pos.entry,
+      exitSigM: m, exitM: m + 1, exitPx: op,
+      fees: entryFee + fee, funding: fndLot, net: pnl, closed: true, reason
+    });
+    held -= pos.h; gross -= Math.abs(pos.h);
+    cash += pos.h * op / 1000 - fee; fees += fee;
+    pos = null;
+    if (mark(op) <= 0) { dead = true; cash = 0; dd = -100; }
+  }
+
   const n = fr.t.length;
   const eqArr = new Float64Array(n);
   const posArr = new Float64Array(n);
@@ -434,31 +471,14 @@ function simulate(feed, tf, rule, days, sizeMode, feeBp) {
     if (m >= end || op <= 0 || dead) return;
     applyFundingUpTo(m);
     const execM = m + 1;
-    // Close opposing position first
     if (pos !== null) {
       if (pos.h * d < 0) {
-        const fee = Math.abs(pos.h) * op * feeRate / 1000;
-        const fndLot = -pos.h * (paid - pos.cost) / 1000;
-        const entryFee = Math.abs(pos.h) * pos.entry * feeRate / 1000;
-        const pnl = pos.h * (op - pos.entry - paid + pos.cost) / 1000 - entryFee - fee;
-        nc++;
-        if (pnl > 0) { wins++; winSum += pnl; } else { lossSum += pnl; }
-        if (pos.h > 0) longNet += pnl; else shortNet += pnl;
-        trades.push({
-          id: trades.length + 1, side: pos.h > 0 ? 1 : -1, qty: Math.abs(pos.h) / 1000,
-          sigM: pos.sigM, entryM: pos.execM, entryPx: pos.entry,
-          exitSigM: m, exitM: execM, exitPx: op,
-          fees: entryFee + fee, funding: fndLot, net: pnl, closed: true
-        });
-        held -= pos.h; gross -= Math.abs(pos.h);
-        cash += pos.h * op / 1000 - fee; fees += fee;
-        pos = null;
-        if (mark(op) <= 0) { dead = true; cash = 0; dd = -100; return; }
+        closePos(m, op, 'reverse');
+        if (dead) return;
       } else {
         return;
       }
     }
-    // Open new position
     let sz = 0;
     const eqNow = cash + held * op / 1000;
     if (eqNow <= 0) { dead = true; cash = 0; dd = -100; return; }
@@ -480,7 +500,7 @@ function simulate(feed, tf, rule, days, sizeMode, feeBp) {
     const fee = sz * op * feeRate / 1000;
     const h = sz * d;
     if (d > 0) nl++; else ns++;
-    pos = { h, entry: op, cost: paid, sigM: m, execM };
+    pos = { h, entry: op, cost: paid, sigM: m, execM, pkH: 0.0, streak: 0 };
     cash -= h * op / 1000 + fee; fees += fee;
     gross += sz; held += h;
     if (held > peakLong) peakLong = held;
@@ -491,7 +511,6 @@ function simulate(feed, tf, rule, days, sizeMode, feeBp) {
   for (let i = 0; i < n; i++) {
     const bm = fr.t[i];
     if (bm < start) { eqArr[i] = 1000; posArr[i] = 0; continue; }
-    // Process any signals whose confirming close < bm (so their m+1 execution happened before bm)
     while (si < sigs.length && sigs[si][0] < bm) {
       processSignal(sigs[si++]);
     }
@@ -501,7 +520,32 @@ function simulate(feed, tf, rule, days, sizeMode, feeBp) {
     if (eq <= 0 && !dead) { dead = true; cash = 0; held = 0; pos = null; dd = -100; }
     eqArr[i] = dead ? 0 : eq;
     posArr[i] = held / 1000;
-    // Process signal confirming exactly at bm (executes at bm+1)
+
+    // Check early exit on completed bar bm (only for bars strictly after entry signal, executes at bm+1)
+    if (pos !== null && !dead && exitMode !== 'reverse' && bm > pos.sigM && bm < end) {
+      const side = pos.h > 0 ? 1 : -1;
+      const hv = fr.hist[i], dv = fr.dh[i];
+      let want = false;
+      if (exitMode === 'dh_flip') {
+        if (side * dv < 0) want = true;
+      } else if (exitMode === 'dh_2') {
+        pos.streak = (side * dv < 0) ? pos.streak + 1 : 0;
+        if (pos.streak >= 2) want = true;
+      } else if (exitMode === 'h_half') {
+        if (side * hv > 0 && Math.abs(hv) > pos.pkH) pos.pkH = Math.abs(hv);
+        if (pos.pkH > 0 && side * hv < 0.5 * pos.pkH) want = true;
+      } else if (exitMode === 'h_zero') {
+        if (side * hv < 0) want = true;
+      } else if (needMA) {
+        const mv = mas[maIdx][i];
+        if (Number.isFinite(mv) && side * (fr.c[i] - mv) < 0) want = true;
+      }
+      if (want) {
+        const op = fr.xo[i];
+        if (op > 0) closePos(bm, op, exitMode);
+      }
+    }
+
     while (si < sigs.length && sigs[si][0] === bm) {
       processSignal(sigs[si++]);
     }
@@ -538,10 +582,10 @@ function simulate(feed, tf, rule, days, sizeMode, feeBp) {
 function renderCompare() {
   const tfs = ['1h','4h','1D'], rules = ['dh','dh_turn','hzero'];
   const sLbl = S.size === 'min' ? '~20 USDT' : `${S.size}× all-in`;
-  document.getElementById('cmpSub').textContent = `${S.feed === 'spot' ? 'Spot' : 'Perp'} · ${S.days} days · ${sLbl} · ${S.feeBp} bp`;
+  document.getElementById('cmpSub').textContent = `${S.feed === 'spot' ? 'Spot' : 'Perp'} · ${S.days} days · ${sLbl} · ${S.feeBp} bp · exit ${S.exit}`;
   let html = `<div class="cmp-lbl"><div>TF / Rule</div><div>Net return</div><div>Gross $</div><div>Signals</div><div>Closed</div><div>Win rate</div><div>Drawdown</div></div>`;
   for (const tf of tfs) for (const r of rules) {
-    const res = (tf === S.tf && r === S.rule) ? S.sim : simulate(S.feed, tf, r, S.days, S.size, S.feeBp);
+    const res = (tf === S.tf && r === S.rule) ? S.sim : simulate(S.feed, tf, r, S.days, S.size, S.feeBp, S.exit);
     const act = tf === S.tf && r === S.rule;
     html += `<div class="cmp-col ${act?'active':''}" data-tf="${tf}" data-r="${r}">
       <div class="hd">${tf} ${r}</div>
@@ -575,7 +619,7 @@ function renderStats() {
     <div><small>Closed lots won</small><b>${r.winRate.toFixed(1)}%</b><span class="sub">${r.wins} wins / ${r.nc - r.wins} losses (${r.nc} closed)</span></div>
     <div><small>Max drawdown (bar-marked)</small><b class="red">${r.dd.toFixed(2)}%</b><span class="sub">Peak gross ${S.size==='min'?'~0.02×':S.size+'×'}</span></div>
   `;
-  document.getElementById('expTitle').textContent = `${S.tf} ${S.rule} · Signals & positions`;
+  document.getElementById('expTitle').textContent = `${S.tf} ${S.rule} · exit ${S.exit} · Signals & positions`;
   document.getElementById('expRange').textContent = `${S.days} days · ${fmtKST(r.start).slice(0,10)} – ${fmtKST(r.end).slice(0,10)} KST`;
   document.getElementById('chips').innerHTML = `
     <span class="chip g">Peak long ${r.peakLong.toFixed(3)} ETH</span>
@@ -1084,7 +1128,7 @@ function showTip(tr, mx, my) {
     <strong class="${tr.side>0?'green':'red'}">${tr.side>0?'Long':'Short'} #${tr.id}</strong> · ${tr.qty.toFixed(3)} ETH (${notional.toFixed(1)} USDT)<br>
     <span class="dim">Signal close:</span> ${fmtKST(tr.sigM)} KST<br>
     <span class="dim">Entry (m+1):</span> <b>${fmtKST(tr.entryM)}</b> @ ${tr.entryPx.toFixed(2)}<br>
-    <span class="dim">${tr.closed ? 'Exit (m+1):' : 'Open mark:'}</span> ${tr.closed ? `<b>${fmtKST(tr.exitM)}</b> @ ${tr.exitPx.toFixed(2)}` : `${tr.exitPx.toFixed(2)}`}<br>
+    <span class="dim">${tr.closed ? `Exit (${tr.reason || 'reverse'}, m+1):` : 'Open mark:'}</span> ${tr.closed ? `<b>${fmtKST(tr.exitM)}</b> @ ${tr.exitPx.toFixed(2)}` : `${tr.exitPx.toFixed(2)}`}<br>
     <div style="margin-top:4px;padding-top:4px;border-top:1px solid #263b54">
       <span class="dim">Before fee:</span> <b class="${pCls(preFee)}">${fmtUsd(preFee, 3)} USDT</b> <span class="dim">(${fmtPct(prePct)})</span><br>
       <span class="dim">Fees:</span> <span class="red">−${tr.fees.toFixed(3)}</span> · <span class="dim">Fund:</span> ${fmtUsd(tr.funding, 3)}<br>
@@ -1123,7 +1167,7 @@ function focusTrade(ti) {
 }
 
 function recompute(resetZoom) {
-  S.sim = simulate(S.feed, S.tf, S.rule, S.days, S.size, S.feeBp);
+  S.sim = simulate(S.feed, S.tf, S.rule, S.days, S.size, S.feeBp, S.exit);
   S.selTrade = -1; S.hoverTrade = -1;
   renderStats();
   renderCompare();
@@ -1218,6 +1262,7 @@ cv.addEventListener('dblclick', () => setZoomDays(S.days));
 // Control listeners
 document.getElementById('period').addEventListener('change', e => { S.days = Number(e.target.value); recompute(true); });
 document.getElementById('selRule').addEventListener('change', e => { S.rule = e.target.value; recompute(false); });
+document.getElementById('selExit').addEventListener('change', e => { S.exit = e.target.value; recompute(false); });
 document.getElementById('selSize').addEventListener('change', e => { S.size = e.target.value; recompute(false); });
 document.getElementById('selFee').addEventListener('change', e => { S.feeBp = Number(e.target.value); recompute(false); });
 document.getElementById('selFeed').addEventListener('change', e => { S.feed = e.target.value; recompute(false); });
