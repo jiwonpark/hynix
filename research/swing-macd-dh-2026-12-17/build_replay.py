@@ -723,6 +723,21 @@ function draw() {
     const tr = sim.trades[activeTi];
     if (tr && tr.exitM >= tL && tr.entryM <= tR) {
       drawTri(tr, 0.28, 0.96, 1.35);
+      // On-chart pill label (before fee & after fee) anchored to the triangle's vertical edge
+      const x1 = xOf(tr.exitM), y0 = py(tr.entryPx), y1 = py(tr.exitPx);
+      const preFee = tr.net + tr.fees;
+      const lbl = `Pre ${fmtUsd(preFee, 2)} · Net ${fmtUsd(tr.net, 2)} USDT`;
+      ctx.font = '600 11px -apple-system,BlinkMacSystemFont,system-ui,sans-serif';
+      const tw = ctx.measureText(lbl).width + 12, th = 20;
+      const lx = Math.max(padL + 4, Math.min(padL + pW - tw - 4, (x1 + 8 + tw <= padL + pW) ? x1 + 8 : x1 - tw - 8));
+      const ly = Math.max(yP + 18, Math.min(yP + pH - th - 4, (y0 + y1) / 2 - th / 2));
+      ctx.fillStyle = 'rgba(10,18,30,0.92)';
+      ctx.strokeStyle = tone(tr.net);
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.roundRect(lx, ly, tw, th, 4); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#e6eef9'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, lx + 6, ly + th / 2);
+      ctx.font = '11px -apple-system,BlinkMacSystemFont,system-ui,sans-serif';
     }
   }
 
@@ -959,18 +974,25 @@ function renderRefTables() {
 function showTip(tr, mx, my) {
   const box = document.getElementById('tradeTip');
   if (!tr) { box.hidden = true; return; }
+  const preFee = tr.net + tr.fees;
+  const notional = tr.qty * tr.entryPx;
+  const prePct = notional > 0 ? (preFee / notional) * 100 : 0;
+  const netPct = notional > 0 ? (tr.net / notional) * 100 : 0;
   box.hidden = false;
   box.innerHTML = `
-    <strong class="${tr.side>0?'green':'red'}">${tr.side>0?'Long':'Short'} #${tr.id}</strong> · ${tr.qty.toFixed(3)} ETH<br>
-    Signal close: ${fmtKST(tr.sigM)} KST<br>
-    Entry (m+1): <b>${fmtKST(tr.entryM)}</b> @ ${tr.entryPx.toFixed(2)}<br>
-    ${tr.closed ? `Exit (m+1): <b>${fmtKST(tr.exitM)}</b> @ ${tr.exitPx.toFixed(2)}` : `Open · marked @ ${tr.exitPx.toFixed(2)}`}<br>
-    Fees: <span class="red">−${tr.fees.toFixed(3)}</span> · Fund: ${fmtUsd(tr.funding, 3)}<br>
-    Net: <b class="${pCls(tr.net)}">${fmtUsd(tr.net, 3)} USDT</b>
+    <strong class="${tr.side>0?'green':'red'}">${tr.side>0?'Long':'Short'} #${tr.id}</strong> · ${tr.qty.toFixed(3)} ETH (${notional.toFixed(1)} USDT)<br>
+    <span class="dim">Signal close:</span> ${fmtKST(tr.sigM)} KST<br>
+    <span class="dim">Entry (m+1):</span> <b>${fmtKST(tr.entryM)}</b> @ ${tr.entryPx.toFixed(2)}<br>
+    <span class="dim">${tr.closed ? 'Exit (m+1):' : 'Open mark:'}</span> ${tr.closed ? `<b>${fmtKST(tr.exitM)}</b> @ ${tr.exitPx.toFixed(2)}` : `${tr.exitPx.toFixed(2)}`}<br>
+    <div style="margin-top:4px;padding-top:4px;border-top:1px solid #263b54">
+      <span class="dim">Before fee:</span> <b class="${pCls(preFee)}">${fmtUsd(preFee, 3)} USDT</b> <span class="dim">(${fmtPct(prePct)})</span><br>
+      <span class="dim">Fees:</span> <span class="red">−${tr.fees.toFixed(3)}</span> · <span class="dim">Fund:</span> ${fmtUsd(tr.funding, 3)}<br>
+      <span class="dim">After fee (net):</span> <b class="${pCls(tr.net)}">${fmtUsd(tr.net, 3)} USDT</b> <span class="dim">(${fmtPct(netPct)})</span>
+    </div>
   `;
   const wrap = document.getElementById('canvasWrap').getBoundingClientRect();
-  box.style.left = Math.min(wrap.width - 280, Math.max(8, mx + 14)) + 'px';
-  box.style.top = Math.max(8, my - 110) + 'px';
+  box.style.left = Math.min(wrap.width - 286, Math.max(8, mx + 14)) + 'px';
+  box.style.top = Math.max(8, Math.min(wrap.height - 165, my - 135)) + 'px';
 }
 
 function pointInTri(px, py, x0, y0, x1, y1) {
@@ -991,8 +1013,9 @@ function focusTrade(ti) {
   const mid = (tr.entryM + tr.exitM) / 2;
   S.tLeft = Math.max(S.sim.start, mid - half);
   S.tRight = Math.min(S.sim.end, S.tLeft + half * 2);
+  const preFee = tr.net + tr.fees;
   document.getElementById('selLine').innerHTML =
-    `Selected <b>#${tr.id}</b> · <span class="${tr.side>0?'green':'red'}">${tr.side>0?'Long':'Short'}</span> ${tr.qty.toFixed(3)} ETH · Entry <b>${fmtKST(tr.entryM)} KST</b> @ ${tr.entryPx.toFixed(2)} → ${tr.closed?`Exit <b>${fmtKST(tr.exitM)} KST</b> @ ${tr.exitPx.toFixed(2)}`:'Open'} · Net <b class="${pCls(tr.net)}">${fmtUsd(tr.net,3)} USDT</b>`;
+    `Selected <b>#${tr.id}</b> · <span class="${tr.side>0?'green':'red'}">${tr.side>0?'Long':'Short'}</span> ${tr.qty.toFixed(3)} ETH · Entry <b>${fmtKST(tr.entryM)} KST</b> @ ${tr.entryPx.toFixed(2)} → ${tr.closed?`Exit <b>${fmtKST(tr.exitM)} KST</b> @ ${tr.exitPx.toFixed(2)}`:'Open'} · Pre-fee <b class="${pCls(preFee)}">${fmtUsd(preFee,3)}</b> · Net <b class="${pCls(tr.net)}">${fmtUsd(tr.net,3)} USDT</b>`;
   ['30','90','All'].forEach(k => document.getElementById('z'+k).setAttribute('aria-pressed','false'));
   draw();
   renderTradeTable();
@@ -1054,7 +1077,7 @@ cv.addEventListener('mousemove', ev => {
     document.getElementById('selLine').textContent =
       `Closed bar ending ${fmtKST(f.t[bi])} KST · O ${f.o[bi]} H ${f.h[bi]} L ${f.l[bi]} C ${f.c[bi]} · MACD ${fmtUsd(f.m[bi],3)} · S ${fmtUsd(f.s[bi],3)} · H ${fmtUsd(f.hist[bi],3)} · dH ${fmtUsd(f.dh[bi],3)} · S${f.st[bi]} · Eq ${S.sim.eqArr[bi].toFixed(2)} · Pos ${fmtUsd(S.sim.posArr[bi],3)} ETH`;
   }
-  // Hit-test fill markers first, then P&L triangles
+  // Hit-test fill markers first, then P&L triangles, then fallback to thin/flat triangle under cursor
   let hit = -1;
   let bestD = 12;
   for (const mk of S.hitMarkers) {
@@ -1066,6 +1089,17 @@ cv.addEventListener('mousemove', ev => {
       const t = S.hitTris[k];
       if (mx >= t.x0 - 2 && mx <= t.x1 + 2 && pointInTri(mx, my, t.x0, t.y0, t.x1, t.y1)) {
         hit = t.ti; break;
+      }
+    }
+    if (hit < 0) {
+      let bestY = 18;
+      for (let k = S.hitTris.length - 1; k >= 0; k--) {
+        const t = S.hitTris[k];
+        if (mx >= t.x0 - 3 && mx <= t.x1 + 3) {
+          const lo = Math.min(t.y0, t.y1), hi = Math.max(t.y0, t.y1);
+          const dy = my < lo ? lo - my : my > hi ? my - hi : 0;
+          if (dy < bestY) { bestY = dy; hit = t.ti; }
+        }
       }
     }
   }
