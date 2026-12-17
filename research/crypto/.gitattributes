@@ -1,0 +1,6 @@
+# Preserve the historical bytes covered by the inventory, including CSV line endings.
+snapshot/** -text -whitespace
+snapshot/**/*.html -diff
+snapshot/**/*.gz -diff
+snapshot/**/*.npz -diff
+snapshot/**/*.zip -diff
