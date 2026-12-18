@@ -1145,6 +1145,7 @@ def run_paper_replay(
     gross_samples: List[float] = []
     peak_gross = 0.0
     fills_count = 0
+    weights_by_sym: Dict[str, List[float]] = {sym: [] for sym in TRADED_SYMBOLS}
 
     for i in range(start_idx, M):
         op_s = int(feat["opens_s"][i])
@@ -1279,6 +1280,13 @@ def run_paper_replay(
         gross_samples.append(gross_lev)
         if gross_lev > peak_gross:
             peak_gross = gross_lev
+        for sym in TRADED_SYMBOLS:
+            pos = open_pos.get(sym)
+            if pos is not None and final_mtm > 0:
+                cl_s_px = float(feat["C1"][i, SYMBOL_TO_IDX[sym]])
+                weights_by_sym[sym].append(round((pos["qty"] * cl_s_px / final_mtm) * pos["direction"], 4))
+            else:
+                weights_by_sym[sym].append(0.0)
         equity_curve.append({
             "time": op_s,
             "close_time": cl_s,
@@ -1342,7 +1350,10 @@ def run_paper_replay(
     end_eq = equity_curve[-1]["equity"] if equity_curve else initial_equity
     net_ret_pct = (end_eq / initial_equity - 1.0) * 100.0
 
-    # Compact per-coin 1h chart series over [start_idx, M)
+    # Compact per-coin 1h chart series over [start_idx, M) with zero-warmup 5 MAs (chart-only; ML features untouched)
+    c1_df = pd.DataFrame(feat["C1"])
+    s16_zw = c1_df.rolling(384, min_periods=1).mean().to_numpy()
+    s32_zw = c1_df.rolling(768, min_periods=1).mean().to_numpy()
     chart_bars: Dict[str, List[Dict[str, Any]]] = {}
     for sym in TRADED_SYMBOLS:
         j = SYMBOL_TO_IDX[sym]
@@ -1351,6 +1362,8 @@ def run_paper_replay(
             e12 = float(feat["ema12"][i, j])
             e48 = float(feat["ema48"][i, j])
             s7 = float(feat["sma7d"][i, j])
+            s16 = float(s16_zw[i, j])
+            s32 = float(s32_zw[i, j])
             rows.append({
                 "time": int(feat["opens_s"][i]),
                 "open": float(feat["O1"][i, j]),
@@ -1360,6 +1373,8 @@ def run_paper_replay(
                 "ema12": round(e12, 6) if math.isfinite(e12) else None,
                 "ema48": round(e48, 6) if math.isfinite(e48) else None,
                 "sma7d": round(s7, 6) if math.isfinite(s7) else None,
+                "sma16d": round(s16, 6) if math.isfinite(s16) else None,
+                "sma32d": round(s32, 6) if math.isfinite(s32) else None,
             })
         chart_bars[sym] = rows
 
@@ -1396,6 +1411,7 @@ def run_paper_replay(
         "trades": trades,
         "open_trades": open_sim_list,
         "equity_curve": equity_curve,
+        "weights_by_sym": weights_by_sym,
         "chart_bars": chart_bars,
         "forming_1h": {sym: feat["forming_1h"].get(sym) for sym in TRADED_SYMBOLS},
         "latest_paper_eval": latest_paper_eval,

@@ -31,5 +31,12 @@ assert.match(js, /entry signals · .* simulated fills/, "Must display entry sign
 assert.match(js, /symSigs\.map\(/, "Entry markers must be sourced strictly from entry_signals");
 assert.match(js, /Execution Safeguards \(Always Active/, "Safeguards must be separated from optional strategy conditions");
 assert.match(js, /confirm_live_trading/, "Arming live trading must send explicit confirmation");
+assert.match(js, /id="bgbExpCanvas"/, "Must render custom replay canvas");
+assert.match(js, /id="bgbChkTri"/, "Must expose PnL triangles toggle");
+assert.match(js, /id="bgbChkZZ"/, "Must expose ZigZag(2%) oracle toggle");
+assert.match(js, /niceRelPctTicks/, "Must support cursor-anchored % gridlines");
+assert.match(js, /niceRelTimeTicks/, "Must support cursor-anchored time gridlines");
+assert.match(js, /sma16d/, "Must plot SMA16d");
+assert.match(js, /sma32d/, "Must plot SMA32d");
 
 console.log("Burst HistGB tab wiring and UI invariants passed");

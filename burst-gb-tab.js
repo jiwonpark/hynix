@@ -158,13 +158,140 @@
       #tabContentBurstGb .bgb-sel { width:auto; min-width:0; padding:3px 6px; border:1px solid #cbd5e1; border-radius:5px; font-size:11.5px; background:#fff; }
       #tabContentBurstGb .bgb-safe-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 0; border-bottom:1px solid #f1f5f9; font-size:11.5px; }
       #tabContentBurstGb .bgb-coins { display:flex; gap:10px; flex-wrap:wrap; align-items:center; font-size:12px; margin-bottom:8px; }
-      #tabContentBurstGb .bgb-chart-wrap { width:100%; height:360px; position:relative; }
-      #tabContentBurstGb .bgb-eq-wrap { width:100%; height:130px; position:relative; margin-top:8px; }
+      #tabContentBurstGb .bgb-replay-card { background:#0a111d; border:1px solid #18273a; border-radius:12px; padding:12px 14px; color:#d8e4f2; }
+      #tabContentBurstGb .bgb-replay-card .bgb-rc-top { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:6px; }
+      #tabContentBurstGb .bgb-replay-card .bgb-rc-title { font-size:14px; font-weight:700; color:#eef5ff; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+      #tabContentBurstGb .bgb-replay-card label { color:#9db4ce; font-size:11.5px; font-weight:500; }
+      #tabContentBurstGb .bgb-replay-card .bgb-rc-toggles { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+      #tabContentBurstGb .bgb-replay-card .bgb-rc-btn { width:auto; padding:3px 9px; border-radius:6px; border:1px solid #243850; background:#101c2d; color:#cbd8e8; font-size:11px; font-weight:600; cursor:pointer; }
+      #tabContentBurstGb .bgb-replay-card .bgb-rc-btn:hover { background:#182a42; }
+      #tabContentBurstGb .bgb-replay-card .bgb-rc-btn.active { background:#1d4f82; border-color:#3b82f6; color:#eef6ff; }
+      #tabContentBurstGb .bgb-replay-card .bgb-rc-num { width:52px; padding:3px 5px; border:1px solid #243850; border-radius:5px; background:#0d1726; color:#eef5ff; font-size:11px; }
+      #tabContentBurstGb #bgbExpCanvas { width:100%; height:560px; display:block; cursor:crosshair; }
+      #tabContentBurstGb #bgbExpTip { margin-top:6px; padding:6px 10px; border-radius:7px; background:#0f1a2b; border:1px solid #1b2d44; font-size:11.5px; color:#b9cbe0; min-height:20px; line-height:1.4; }
+      #tabContentBurstGb #bgbExpTip .g { color:#4cdeac; }
+      #tabContentBurstGb #bgbExpTip .r { color:#ff8291; }
+      #tabContentBurstGb #bgbExpTip .b { color:#6fcffe; }
+      #tabContentBurstGb #bgbExpTip .a { color:#f5b041; }
+      #tabContentBurstGb .bgb-rc-sum { margin-top:8px; font-size:11.5px; color:#9bb2cc; line-height:1.45; }
+      #tabContentBurstGb .bgb-rc-sum b { color:#e6f0fb; }
+      #tabContentBurstGb .bgb-rc-sum code { background:#142236; color:#93c5fd; padding:1px 5px; border-radius:4px; }
       #tabContentBurstGb .bgb-subtabs { display:flex; gap:6px; flex-wrap:wrap; }
       #tabContentBurstGb .bgb-toast { font-size:12px; font-weight:600; color:#0f766e; }
       #tabContentBurstGb .bgb-toast.err { color:#dc2626; }
     `;
     document.head.appendChild(st);
+  }
+
+  // Exact replay.html canvas colors & dynamic cursor-anchored grid helpers
+  const C_GREEN = "#4cdeac", C_RED = "#ff8291", C_BLUE = "#6fcffe", C_AMBER = "#f5b041";
+
+  function niceTicks(lo, hi, target = 5) {
+    const sp = hi - lo; if (!(sp > 0) || !isFinite(sp)) return [];
+    const raw = sp / Math.max(1, target), p10 = Math.pow(10, Math.floor(Math.log10(raw))), n = raw / p10;
+    const step = (n < 1.5 ? 1 : n < 3 ? 2 : n < 4 ? 2.5 : n < 7.5 ? 5 : 10) * p10;
+    const out = [];
+    for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) if (v >= lo && v <= hi) out.push(v);
+    return out;
+  }
+  function niceTimeTicks(tL, tR, pW) {
+    const sp = tR - tL, target = Math.max(3, Math.min(9, Math.floor(pW / 120)));
+    const steps = [3600, 7200, 10800, 21600, 43200, 86400, 172800, 259200, 432000, 604800, 1209600];
+    let step = steps[steps.length - 1];
+    for (const st of steps) { if (sp / st <= target) { step = st; break; } }
+    const kstOff = 9 * 3600;
+    const first = Math.ceil((tL + kstOff) / step) * step - kstOff;
+    const out = [];
+    for (let tm = first; tm <= tR; tm += step) out.push(tm);
+    return { ticks: out, step };
+  }
+  function fmtRelTime(ds) {
+    const a = Math.abs(ds), s = ds > 0 ? "+" : ds < 0 ? "-" : "";
+    if (a < 1800) return "0";
+    if (a < 3600) return `${s}${Math.round(a / 60)}m`;
+    if (a < 48 * 3600) return `${s}${Math.round(a / 3600)}h`;
+    const d = a / 86400;
+    if (d < 10 && Math.abs(d - Math.round(d)) > 0.15) return `${s}${d.toFixed(1)}d`;
+    return `${s}${Math.round(d)}d`;
+  }
+  function fmtRelPct(v, ref) {
+    if (!(ref > 0) || !isFinite(ref)) return "";
+    const p = (v / ref - 1) * 100;
+    if (Math.abs(p) < 0.05) return "0.0%";
+    return (p > 0 ? "+" : "") + (Math.abs(p) < 1 ? p.toFixed(2) : p.toFixed(1)) + "%";
+  }
+  function niceRelPctTicks(lo, hi, ref, target = 7) {
+    if (!(ref > 0) || !isFinite(ref)) return [];
+    const pLo = (lo / ref - 1) * 100, pHi = (hi / ref - 1) * 100, sp = pHi - pLo;
+    if (!(sp > 0)) return [];
+    const steps = [0.25, 0.5, 1, 2, 2.5, 5, 10, 15, 20, 25, 50, 100];
+    let step = steps[steps.length - 1];
+    for (const st of steps) { if (sp / st <= target) { step = st; break; } }
+    const out = [];
+    for (let k = Math.ceil(pLo / step); k <= Math.floor(pHi / step); k++) {
+      if (k === 0) continue;
+      const p = k * step, v = ref * (1 + p / 100);
+      if (v >= lo && v <= hi) out.push({ v, p });
+    }
+    return out;
+  }
+  function niceRelTimeTicks(tL, tR, curS, pW) {
+    const sp = tR - tL, target = Math.max(4, Math.min(10, Math.floor(pW / 105)));
+    const steps = [3600, 7200, 10800, 21600, 43200, 86400, 172800, 259200, 432000, 604800, 1209600];
+    let step = steps[steps.length - 1];
+    for (const st of steps) { if (sp / st <= target) { step = st; break; } }
+    const out = [];
+    for (let k = Math.ceil((tL - curS) / step); k <= Math.floor((tR - curS) / step); k++) {
+      if (k === 0) continue;
+      const tm = curS + k * step;
+      if (tm >= tL && tm <= tR) out.push({ tm, ds: k * step });
+    }
+    return { ticks: out, step };
+  }
+  function fmtStepPct(p) {
+    const a = Math.abs(p), d = Math.abs(a - Math.round(a)) < 1e-6 ? 0 : (a < 1 ? 2 : 1);
+    return (p > 0 ? "+" : "") + p.toFixed(d) + "%";
+  }
+  function drawPill(ctx, x, y, txt, bg, fg, align = "left") {
+    const padX = 5, h = 15, w = ctx.measureText(txt).width + padX * 2;
+    const rx = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
+    const ry = y - h / 2;
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(rx, ry, w, h, 3); else ctx.rect(rx, ry, w, h);
+    ctx.fill();
+    ctx.fillStyle = fg; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    ctx.fillText(txt, rx + padX, y + 0.5);
+    return { x0: rx, x1: rx + w, y0: ry, y1: ry + h };
+  }
+  function computeZigZag(bars, pct = 0.02) {
+    const n = bars.length;
+    if (n < 2) return { legs: [], odir: new Int8Array(n) };
+    let pivI = 0, pivP = bars[0].close, dir = 0, extI = 0, extP = pivP;
+    const legs = [];
+    for (let i = 1; i < n; i++) {
+      const p = bars[i].close;
+      if (dir === 0) {
+        if (p >= pivP * (1 + pct)) { dir = 1; extI = i; extP = p; }
+        else if (p <= pivP * (1 - pct)) { dir = -1; extI = i; extP = p; }
+      } else if (dir === 1) {
+        if (p > extP) { extI = i; extP = p; }
+        else if (p <= extP * (1 - pct)) {
+          legs.push([1, pivI, extI, pivP, extP]);
+          pivI = extI; pivP = extP; dir = -1; extI = i; extP = p;
+        }
+      } else {
+        if (p < extP) { extI = i; extP = p; }
+        else if (p >= extP * (1 + pct)) {
+          legs.push([-1, pivI, extI, pivP, extP]);
+          pivI = extI; pivP = extP; dir = 1; extI = i; extP = p;
+        }
+      }
+    }
+    if (dir !== 0 && extI > pivI) legs.push([dir, pivI, extI, pivP, extP]);
+    const odir = new Int8Array(n);
+    for (const [d, a, b] of legs) { for (let i = a; i <= b; i++) odir[i] = d; }
+    return { legs, odir };
   }
 
   class BurstGbTab {
@@ -183,14 +310,19 @@
       this.loadingReplay = false;
       this.busyAction = false;
       this._pollTimer = null;
-      this._priceChart = null;
-      this._candleSeries = null;
-      this._ema12Series = null;
-      this._ema48Series = null;
-      this._sma7dSeries = null;
-      this._eqChart = null;
-      this._eqSeries = null;
       this._resizeObserver = null;
+      this._canvasBound = false;
+      this._showTri = true;
+      this._showMA = true;
+      this._showZZ = true;
+      this._tL = null;
+      this._tR = null;
+      this._hoverIdx = -1;
+      this._hoverLeg = -1;
+      this._my = -1;
+      this._geom = null;
+      this._drag = null;
+      this._zzCache = {};
       this._toastMsg = "";
       this._toastErr = false;
     }
@@ -274,38 +406,39 @@
           </div>
         </section>
 
-        <div class="bgb-grid2">
-          <section class="panel">
-            <div class="executionChartToolbar">
-              <strong id="bgbChartTitle" style="font-size:13px;color:#0f172a;">ETHUSDT · 1h</strong>
+        <section class="bgb-replay-card">
+          <div class="bgb-rc-top">
+            <div class="bgb-rc-title">
+              <span id="bgbChartTitle">ETHUSDT · 1h Completed Candles</span>
               <span id="bgbChartCounts" class="bgb-badge bgb-off">0 entry signals · 0 simulated fills</span>
-              <span id="bgbChartStatus" class="executionChartStatus"></span>
+              <span id="bgbChartStatus" style="font-size:11px;color:#8fa6c2;font-weight:400;"></span>
             </div>
-            <div id="bgbFormingNote" class="executionChartSecondaryStatus"></div>
-            <div id="bgbPriceChart" class="bgb-chart-wrap"></div>
-            <div class="executionChartFooter">
-              <div class="executionChartLegend">
-                <span style="color:#d97706;">— EMA12</span>
-                <span style="color:#2563eb;">— EMA48</span>
-                <span style="color:#7c3aed;">— SMA7d</span>
-                <span style="color:#16a34a;">▲ Entry Signal (Long)</span>
-                <span style="color:#dc2626;">▼ Entry Signal (Short)</span>
-                <span style="color:#0284c7;">● Sim Exit (TP / Max Hold)</span>
-              </div>
-              <span class="executionChartSync">Arrows from independent entry_signals stream</span>
+            <div class="bgb-rc-toggles">
+              <label><input type="checkbox" id="bgbChkTri" checked /> PnL triangles</label>
+              <label><input type="checkbox" id="bgbChkMA" checked /> MAs (12/48/7d/16d/32d)</label>
+              <label><input type="checkbox" id="bgbChkZZ" checked /> ZigZag(2%) oracle</label>
+              <span style="color:#334155;">|</span>
+              <button class="bgb-rc-btn bgb-zoom" data-z="72" type="button">3d</button>
+              <button class="bgb-rc-btn bgb-zoom" data-z="168" type="button">7d</button>
+              <button class="bgb-rc-btn bgb-zoom" data-z="336" type="button">14d</button>
+              <button class="bgb-rc-btn bgb-zoom active" data-z="0" type="button">Full</button>
             </div>
-            <div id="bgbEqChart" class="bgb-eq-wrap"></div>
-            <div id="bgbReplayBar" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:12px;">
-              <span>Replay window:</span>
-              <button class="bgb-btn bgb-days" data-days="7" type="button">7d</button>
-              <button class="bgb-btn bgb-days" data-days="14" type="button">14d</button>
-              <button class="bgb-btn bgb-days" data-days="30" type="button">30d</button>
-              <label style="margin-left:6px;">Fee bp/side <input id="bgbReplayFee" class="bgb-num" type="number" step="0.5" min="0" max="50" value="5" /></label>
-              <button id="bgbBtnReplay" class="bgb-btn bgb-btn-primary" type="button">Run Paper Replay</button>
-            </div>
-            <div id="bgbReplaySummary" style="margin-top:8px;font-size:11.5px;color:#334155;"></div>
-          </section>
+          </div>
+          <div id="bgbFormingNote" style="font-size:11px;color:#8fa6c2;margin-bottom:4px;"></div>
+          <canvas id="bgbExpCanvas"></canvas>
+          <div id="bgbExpTip">Hover chart for cursor-anchored % &amp; Δt gridlines and before/after-fee leg breakdown · drag to pan · scroll to zoom · double-click to reset.</div>
+          <div id="bgbReplayBar" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:11.5px;color:#9db4ce;">
+            <span>Fetch replay window:</span>
+            <button class="bgb-rc-btn bgb-days" data-days="7" type="button">7d</button>
+            <button class="bgb-rc-btn bgb-days" data-days="14" type="button">14d</button>
+            <button class="bgb-rc-btn bgb-days" data-days="30" type="button">30d</button>
+            <label style="margin-left:6px;">Fee bp/side <input id="bgbReplayFee" class="bgb-rc-num" type="number" step="0.5" min="0" max="50" value="5" /></label>
+            <button id="bgbBtnReplay" class="bgb-btn bgb-btn-primary" type="button" style="padding:4px 10px;font-size:11.5px;">Run Paper Replay</button>
+          </div>
+          <div id="bgbReplaySummary" class="bgb-rc-sum"></div>
+        </section>
 
+        <div class="bgb-grid2">
           <section class="panel">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
               <strong id="bgbCondTitle" style="font-size:13px;">Strategy Conditions &amp; Verdicts (ETHUSDT)</strong>
@@ -334,14 +467,15 @@
               <button id="bgbBtnSaveCfg" class="bgb-btn bgb-btn-primary" type="button">Save Live Config</button>
               <button id="bgbBtnResetCfg" class="bgb-btn" type="button">Reset Defaults</button>
             </div>
-            <p style="font-size:10.5px;color:#64748b;margin:6px 0 10px;">
+            <p style="font-size:10.5px;color:#64748b;margin:6px 0 0;">
               Edits apply immediately to <b>Run Paper Replay</b> without changing live config. Click <b>Save Live Config</b> (requires unlock) to persist to the live daemon.
             </p>
-            <div style="border-top:1px solid #e2e8f0;padding-top:8px;">
-              <strong style="font-size:12px;color:#0f172a;">Execution Safeguards (Always Active · Live-Only)</strong>
-              <p style="font-size:10.5px;color:#64748b;margin:2px 0 6px;">Non-optional account &amp; exchange checks. Replay cannot model live order-book spread, lot rounding, or margin timing.</p>
-              <div id="bgbSafeguards"></div>
-            </div>
+          </section>
+
+          <section class="panel">
+            <strong style="font-size:13px;color:#0f172a;">Execution Safeguards (Always Active · Live-Only)</strong>
+            <p style="font-size:10.5px;color:#64748b;margin:4px 0 8px;">Non-optional account &amp; exchange checks (no fake switches). Replay cannot model live order-book spread, lot rounding, or margin timing.</p>
+            <div id="bgbSafeguards"></div>
           </section>
         </div>
 
@@ -388,11 +522,28 @@
       byId("bgbBtnReconcile")?.addEventListener("click", () => this._reconcileBot());
       byId("bgbBtnFlatten")?.addEventListener("click", () => this._flattenBot());
 
+      byId("bgbChkTri")?.addEventListener("change", (e) => { this._showTri = Boolean(e.target.checked); this._drawReplayCanvas(); });
+      byId("bgbChkMA")?.addEventListener("change", (e) => { this._showMA = Boolean(e.target.checked); this._drawReplayCanvas(); });
+      byId("bgbChkZZ")?.addEventListener("change", (e) => { this._showZZ = Boolean(e.target.checked); this._drawReplayCanvas(); });
+      document.querySelectorAll("#tabContentBurstGb .bgb-zoom").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#tabContentBurstGb .bgb-zoom").forEach((b) => b.classList.toggle("active", b === btn));
+          const hours = Number(btn.dataset.z || 0);
+          const bars = this.replayPayload?.chart_bars?.[this.selectedSymbol] || [];
+          if (!bars.length) return;
+          const tEnd = bars[bars.length - 1].time + 3600;
+          const tStart = bars[0].time;
+          this._tR = tEnd;
+          this._tL = hours > 0 ? Math.max(tStart, tEnd - hours * 3600) : tStart;
+          this._drawReplayCanvas();
+        });
+      });
       document.querySelectorAll("#tabContentBurstGb .bgb-days").forEach((btn) => {
         btn.addEventListener("click", () => {
           this.replayDays = Number(btn.dataset.days || 7);
           this._highlightDayBtns();
           this._readDraftFromDom();
+          this._tL = null; this._tR = null;
           this.loadReplay();
         });
       });
@@ -409,7 +560,7 @@
     _highlightDayBtns() {
       document.querySelectorAll("#tabContentBurstGb .bgb-days").forEach((btn) => {
         const active = Number(btn.dataset.days) === this.replayDays;
-        btn.classList.toggle("bgb-btn-primary", active);
+        btn.classList.toggle("active", active);
       });
     }
 
@@ -835,45 +986,101 @@
     }
 
     _initChartsIfNeeded() {
-      if (typeof window === "undefined" || !window.LightweightCharts) return;
-      const pEl = document.getElementById("bgbPriceChart");
-      const eEl = document.getElementById("bgbEqChart");
-      if (!pEl || !eEl || this._priceChart) return;
-      const LWC = window.LightweightCharts;
-      const commonOpts = {
-        layout: { background: { color: "#ffffff" }, textColor: "#334155", fontSize: 11 },
-        grid: { vertLines: { color: "#f1f5f9" }, horzLines: { color: "#f1f5f9" } },
-        rightPriceScale: { borderColor: "#e2e8f0" },
-        timeScale: {
-          borderColor: "#e2e8f0",
-          timeVisible: true,
-          secondsVisible: false,
-          tickMarkFormatter: (t) => new Date(Number(t) * 1000).toLocaleString("sv-SE", { timeZone: "Asia/Seoul", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
-        },
-        localization: {
-          timeFormatter: (t) => fmtKstFull(t),
-        },
+      const cv = typeof document !== "undefined" ? document.getElementById("bgbExpCanvas") : null;
+      if (!cv || this._canvasBound) return;
+      this._canvasBound = true;
+      const getPos = (e) => {
+        const r = cv.getBoundingClientRect();
+        return { x: e.clientX - r.left, y: e.clientY - r.top };
       };
-      this._priceChart = LWC.createChart(pEl, { ...commonOpts, width: pEl.clientWidth || 640, height: 360 });
-      this._candleSeries = this._priceChart.addCandlestickSeries({ upColor: "#16a34a", downColor: "#dc2626", borderVisible: false, wickUpColor: "#16a34a", wickDownColor: "#dc2626" });
-      this._ema12Series = this._priceChart.addLineSeries({ color: "#d97706", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
-      this._ema48Series = this._priceChart.addLineSeries({ color: "#2563eb", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
-      this._sma7dSeries = this._priceChart.addLineSeries({ color: "#7c3aed", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
-
-      this._eqChart = LWC.createChart(eEl, { ...commonOpts, width: eEl.clientWidth || 640, height: 130 });
-      this._eqSeries = this._eqChart.addAreaSeries({ lineColor: "#0284c7", topColor: "rgba(2,132,199,0.22)", bottomColor: "rgba(2,132,199,0.01)", lineWidth: 2 });
-
+      cv.addEventListener("mousemove", (e) => {
+        const g = this._geom;
+        if (!g) return;
+        const { x, y } = getPos(e);
+        if (this._drag) {
+          const dx = x - this._drag.x0;
+          const sp = this._drag.tR0 - this._drag.tL0;
+          const shift = -(dx / Math.max(1, g.pW)) * sp;
+          const bars = this.replayPayload?.chart_bars?.[this.selectedSymbol] || [];
+          if (bars.length) {
+            const minT = bars[0].time, maxT = bars[bars.length - 1].time + 3600;
+            let nL = this._drag.tL0 + shift, nR = this._drag.tR0 + shift;
+            if (nL < minT) { nR += minT - nL; nL = minT; }
+            if (nR > maxT) { nL -= nR - maxT; nR = maxT; }
+            this._tL = Math.max(minT, nL); this._tR = Math.min(maxT, nR);
+            this._drawReplayCanvas();
+          }
+          return;
+        }
+        this._my = y;
+        const bars = this.replayPayload?.chart_bars?.[this.selectedSymbol] || [];
+        if (x < g.padL || x > g.padL + g.pW || !bars.length) {
+          this._hoverIdx = -1; this._hoverLeg = -1; this._drawReplayCanvas(); return;
+        }
+        const tm = g.tOf(x);
+        let idx = Math.round((tm - bars[0].time) / 3600);
+        idx = Math.max(0, Math.min(bars.length - 1, idx));
+        this._hoverIdx = idx;
+        this._hoverLeg = -1;
+        const legs = this._currentLegs();
+        for (let li = 0; li < legs.length; li++) {
+          const tr = legs[li];
+          const ta = tr.entry_close_time || (tr.entry_time + 3600);
+          const tb = tr.exit_close_time || (tr.exit_time + 3600);
+          if (tm >= ta - 1800 && tm <= tb + 1800) { this._hoverLeg = li; break; }
+        }
+        this._drawReplayCanvas();
+      });
+      cv.addEventListener("mouseleave", () => {
+        this._drag = null; this._hoverIdx = -1; this._hoverLeg = -1; this._my = -1;
+        this._drawReplayCanvas();
+      });
+      cv.addEventListener("mousedown", (e) => {
+        if (!this._geom || this._tL == null || this._tR == null) return;
+        const { x } = getPos(e);
+        this._drag = { x0: x, tL0: this._tL, tR0: this._tR };
+      });
+      window.addEventListener("mouseup", () => { this._drag = null; });
+      cv.addEventListener("wheel", (e) => {
+        const g = this._geom;
+        const bars = this.replayPayload?.chart_bars?.[this.selectedSymbol] || [];
+        if (!g || !bars.length || this._tL == null || this._tR == null) return;
+        e.preventDefault();
+        const { x } = getPos(e);
+        const pivot = g.tOf(x);
+        const factor = e.deltaY > 0 ? 1.25 : 0.8;
+        const minT = bars[0].time, maxT = bars[bars.length - 1].time + 3600;
+        const minSpan = 12 * 3600, maxSpan = maxT - minT;
+        const newSpan = Math.max(minSpan, Math.min(maxSpan, (this._tR - this._tL) * factor));
+        const ratio = (pivot - this._tL) / Math.max(1, this._tR - this._tL);
+        let nL = pivot - ratio * newSpan, nR = nL + newSpan;
+        if (nL < minT) { nR += minT - nL; nL = minT; }
+        if (nR > maxT) { nL -= nR - maxT; nR = maxT; }
+        this._tL = Math.max(minT, nL); this._tR = Math.min(maxT, nR);
+        document.querySelectorAll("#tabContentBurstGb .bgb-zoom").forEach((b) => b.classList.remove("active"));
+        this._drawReplayCanvas();
+      }, { passive: false });
+      cv.addEventListener("dblclick", () => {
+        this._tL = null; this._tR = null;
+        document.querySelectorAll("#tabContentBurstGb .bgb-zoom").forEach((b) => b.classList.toggle("active", b.dataset.z === "0"));
+        this._drawReplayCanvas();
+      });
       if (typeof ResizeObserver !== "undefined") {
-        this._resizeObserver = new ResizeObserver(() => this._resizeCharts());
-        this._resizeObserver.observe(pEl);
+        this._resizeObserver = new ResizeObserver(() => this._drawReplayCanvas());
+        this._resizeObserver.observe(cv);
       }
     }
 
     _resizeCharts() {
-      const pEl = document.getElementById("bgbPriceChart");
-      const eEl = document.getElementById("bgbEqChart");
-      if (this._priceChart && pEl && pEl.clientWidth > 0) this._priceChart.applyOptions({ width: pEl.clientWidth });
-      if (this._eqChart && eEl && eEl.clientWidth > 0) this._eqChart.applyOptions({ width: eEl.clientWidth });
+      this._drawReplayCanvas();
+    }
+
+    _currentLegs() {
+      const rep = this.replayPayload;
+      if (!rep) return [];
+      const closed = (rep.trades || []).filter((x) => x.symbol === this.selectedSymbol);
+      const open = (rep.open_trades || []).filter((x) => x.symbol === this.selectedSymbol);
+      return [...closed, ...open];
     }
 
     renderReplayAndChart() {
@@ -883,10 +1090,10 @@
       const statusEl = document.getElementById("bgbChartStatus");
       const formEl = document.getElementById("bgbFormingNote");
       const sumEl = document.getElementById("bgbReplaySummary");
-      if (titleEl) titleEl.textContent = `${this.selectedSymbol} · 1h Completed Candles`;
+      if (titleEl) titleEl.textContent = `${this.selectedSymbol} · 1h Replay`;
 
       if (this.errors.replay) {
-        if (sumEl) sumEl.innerHTML = `<span class="bgb-neg"><b>Replay error:</b> ${esc(this.errors.replay)}</span>`;
+        if (sumEl) sumEl.innerHTML = `<span style="color:${C_RED};"><b>Replay error:</b> ${esc(this.errors.replay)}</span>`;
         if (cntEl) { cntEl.textContent = "Replay unavailable"; cntEl.className = "bgb-badge bgb-unavail"; }
         return;
       }
@@ -897,12 +1104,21 @@
       const bars = rep.chart_bars?.[this.selectedSymbol] || [];
       const allSigs = rep.entry_signals || [];
       const symSigs = allSigs.filter((x) => x.symbol === this.selectedSymbol);
-      const symTrades = (rep.trades || []).filter((x) => x.symbol === this.selectedSymbol);
       const symFills = symSigs.filter((x) => x.filled).length;
+
+      if (bars.length) {
+        const minT = bars[0].time, maxT = bars[bars.length - 1].time + 3600;
+        if (this._tL == null || this._tR == null || this._tR > maxT + 3600 || this._tL < minT - 3600) {
+          this._tL = minT; this._tR = maxT;
+        }
+        const cacheKey = `${this.selectedSymbol}_${bars.length}_${bars[bars.length - 1].time}`;
+        if (!this._zzCache[cacheKey]) this._zzCache[cacheKey] = computeZigZag(bars, 0.02);
+      }
 
       if (cntEl) {
         cntEl.textContent = `${symSigs.length} entry signals · ${symFills} simulated fills (${this.selectedSymbol})`;
         cntEl.className = "bgb-badge bgb-off";
+        cntEl.style.background = "#182a42"; cntEl.style.color = "#cfe3fa";
       }
       if (statusEl) {
         statusEl.textContent = `${bars.length} bars · ${s.start_kst || ""} → ${s.end_kst || ""}`;
@@ -914,51 +1130,374 @@
           : `All plotted candles are completed 1h bars.`;
       }
 
-      if (this._candleSeries && bars.length) {
-        this._candleSeries.setData(bars.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
-        this._ema12Series.setData(bars.filter((b) => b.ema12 != null).map((b) => ({ time: b.time, value: b.ema12 })));
-        this._ema48Series.setData(bars.filter((b) => b.ema48 != null).map((b) => ({ time: b.time, value: b.ema48 })));
-        this._sma7dSeries.setData(bars.filter((b) => b.sma7d != null).map((b) => ({ time: b.time, value: b.sma7d })));
-
-        // Entry markers STRICTLY from independent `entry_signals` stream (never inferred from trades)
-        const markers = symSigs.map((sig) => ({
-          time: sig.time,
-          position: sig.direction > 0 ? "belowBar" : "aboveBar",
-          color: sig.direction > 0 ? (sig.filled ? "#15803d" : "#86efac") : (sig.filled ? "#b91c1c" : "#fca5a5"),
-          shape: sig.direction > 0 ? "arrowUp" : "arrowDown",
-          text: `${sig.filled ? (sig.direction > 0 ? "L" : "S") : "SIG"} ${sig.p_real != null ? Math.round(sig.p_real * 100) + "%" : ""}`,
-        }));
-        symTrades.forEach((tr) => {
-          markers.push({
-            time: tr.exit_time,
-            position: tr.direction > 0 ? "aboveBar" : "belowBar",
-            color: tr.exit_reason === "TP" ? "#0284c7" : "#64748b",
-            shape: "circle",
-            text: tr.exit_reason === "TP" ? "TP" : "48h",
-          });
-        });
-        markers.sort((a, b) => a.time - b.time);
-        this._candleSeries.setMarkers(markers);
-        this._priceChart.timeScale().fitContent();
-      }
-      if (this._eqSeries && (rep.equity_curve || []).length) {
-        this._eqSeries.setData(rep.equity_curve.map((pt) => ({ time: pt.time, value: pt.equity })));
-        this._eqChart.timeScale().fitContent();
-      }
+      this._drawReplayCanvas();
 
       if (sumEl) {
-        const retCls = Number(s.net_return_pct || 0) >= 0 ? "bgb-pos" : "bgb-neg";
+        const retCol = Number(s.net_return_pct || 0) >= 0 ? C_GREEN : C_RED;
         sumEl.innerHTML = `
           <b>5-Coin Paper Replay (${s.bars_evaluated}h · ${s.fee_bps} bp/side):</b>
-          Net <b class="${retCls}">${fmtPct(s.net_return_pct)}</b> (${fmtUsd(s.ending_equity)}) ·
-          Max DD <b class="bgb-neg">${fmtPct(s.max_drawdown_pct)}</b> ·
+          Net <b style="color:${retCol};">${fmtPct(s.net_return_pct)}</b> (${fmtUsd(s.ending_equity)}) ·
+          Max DD <b style="color:${C_RED};">${fmtPct(s.max_drawdown_pct)}</b> ·
           <b>${s.entry_signals_count}</b> entry signals · <b>${s.simulated_fills_count}</b> simulated fills (${s.closed_trades} closed, ${s.open_trades} open) ·
           Win rate <b>${s.win_rate_pct != null ? s.win_rate_pct + "%" : "—"}</b> ·
           Gross <b>${s.avg_gross_leverage}× avg / ${s.peak_gross_leverage}× peak</b> ·
           Models: <code>${esc((s.model_sets_used || []).join(", ") || "none")}</code> ·
-          Exact 5m bars: ${s.bars_with_exact_5m}/${s.bars_evaluated}
-          <div style="font-size:10.5px;color:#64748b;margin-top:2px;">${esc(s.live_only_note || "")}</div>
+          Exact 5m: ${s.bars_with_exact_5m}/${s.bars_evaluated}
+          <div style="font-size:10.5px;color:#7f97b4;margin-top:2px;">${esc(s.live_only_note || "")}</div>
         `;
+      }
+    }
+
+    _drawReplayCanvas() {
+      const cv = typeof document !== "undefined" ? document.getElementById("bgbExpCanvas") : null;
+      const rep = this.replayPayload;
+      if (!cv || !rep) return;
+      const rect = cv.getBoundingClientRect();
+      if (!rect.width) return;
+      const bars = rep.chart_bars?.[this.selectedSymbol] || [];
+      const eqArr = rep.equity_curve || [];
+      if (!bars.length || !eqArr.length) return;
+
+      const dpr = window.devicePixelRatio || 1;
+      cv.width = Math.round(rect.width * dpr);
+      cv.height = Math.round(rect.height * dpr);
+      const ctx = cv.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const W = rect.width, H = rect.height;
+      ctx.fillStyle = "#0a111d";
+      ctx.fillRect(0, 0, W, H);
+
+      const step = 3600;
+      const tL = this._tL != null ? this._tL : bars[0].time;
+      const tR = this._tR != null ? this._tR : bars[bars.length - 1].time + step;
+      const span = Math.max(step, tR - tL);
+      const padL = 10, padR = 118, top = 36, bot = 26, gap = 8;
+      const pW = W - padL - padR, pH = Math.round(H * 0.56), aH = 66, eH = H - top - pH - aH - 2 * gap - bot;
+      const yP = top, yA = yP + pH + gap, yE = yA + aH + gap;
+      const xOf = (t) => padL + ((t - tL) / span) * pW;
+      const tOf = (x) => tL + ((x - padL) / pW) * span;
+      this._geom = { padL, pW, yP, pH, xOf, tOf };
+
+      const i0 = Math.max(0, Math.floor((tL - bars[0].time) / step) - 1);
+      const i1 = Math.min(bars.length - 1, Math.ceil((tR - bars[0].time) / step) + 1);
+      const wt = rep.weights_by_sym?.[this.selectedSymbol] || [];
+      const legs = this._currentLegs();
+      const symSigs = (rep.entry_signals || []).filter((x) => x.symbol === this.selectedSymbol);
+      const cacheKey = `${this.selectedSymbol}_${bars.length}_${bars[bars.length - 1].time}`;
+      const zz = this._zzCache[cacheKey] || { legs: [], odir: new Int8Array(bars.length) };
+
+      let pMin = Infinity, pMax = -Infinity, eMin = Infinity, eMax = -Infinity, wMax = 0.25;
+      for (let i = i0; i <= i1; i++) {
+        const b = bars[i];
+        if (b.low < pMin) pMin = b.low;
+        if (b.high > pMax) pMax = b.high;
+        const eq = eqArr[i]?.equity ?? 1000;
+        if (eq < eMin) eMin = eq;
+        if (eq > eMax) eMax = eq;
+        const w = Math.abs(wt[i] || 0);
+        if (w > wMax) wMax = w;
+      }
+      const rawLo = pMin, rawHi = pMax;
+      const pPad = (pMax - pMin) * 0.09 || 1; pMin -= pPad; pMax += pPad;
+      const ePad = (eMax - eMin) * 0.08 || 10; eMin -= ePad; eMax += ePad;
+      const py = (v) => yP + pH - ((v - pMin) / (pMax - pMin)) * pH;
+      const ay = (v) => yA + aH / 2 - (v / (wMax * 1.25)) * (aH / 2 - 8);
+      const ey = (v) => yE + eH - ((v - eMin) / (eMax - eMin)) * eH;
+      const clip = (yy, hh) => { ctx.save(); ctx.beginPath(); ctx.rect(padL, yy, pW, hh); ctx.clip(); };
+
+      // ---- Pane 1: PnL triangles + candles + 5 MAs + ZigZag(2%) + markers ----
+      clip(yP, pH);
+      if (this._showTri) {
+        for (let li = 0; li < legs.length; li++) {
+          const tr = legs[li];
+          const ta = tr.entry_close_time || (tr.entry_time + step);
+          const tb = tr.exit_close_time || (tr.exit_time + step);
+          if (tb < tL || ta > tR) continue;
+          const win = Number(tr.net_pnl_usd || 0) >= 0;
+          const hi = li === this._hoverLeg;
+          const xa = xOf(ta), xb = xOf(tb), ya = py(tr.entry_price), yb = py(tr.exit_price);
+          ctx.beginPath(); ctx.moveTo(xa, ya); ctx.lineTo(xb, ya); ctx.lineTo(xb, yb); ctx.closePath();
+          ctx.fillStyle = win ? (hi ? "rgba(76,222,172,0.34)" : "rgba(76,222,172,0.16)") : (hi ? "rgba(255,130,145,0.36)" : "rgba(255,130,145,0.17)");
+          ctx.fill();
+          ctx.strokeStyle = win ? (hi ? "#6ff5c4" : "rgba(76,222,172,0.52)") : (hi ? "#ff9eab" : "rgba(255,130,145,0.55)");
+          ctx.lineWidth = hi ? 2.0 : 1.0;
+          ctx.stroke();
+        }
+      } else {
+        for (let i = i0; i <= i1; i++) {
+          const sg = Math.sign(wt[i] || 0); if (!sg) continue;
+          ctx.fillStyle = sg > 0 ? "rgba(76,222,172,0.06)" : "rgba(255,130,145,0.06)";
+          ctx.fillRect(xOf(bars[i].time), yP, Math.max(1, xOf(bars[i].time + step) - xOf(bars[i].time) + 0.5), pH);
+        }
+      }
+
+      const cw = Math.max(1.5, Math.min(14, (step / span) * pW * 0.7));
+      for (let i = i0; i <= i1; i++) {
+        const b = bars[i], xc = xOf(b.time + step / 2), up = b.close >= b.open;
+        ctx.strokeStyle = up ? "rgba(46,184,134,0.78)" : "rgba(224,90,104,0.78)";
+        ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(xc, py(b.high)); ctx.lineTo(xc, py(b.low)); ctx.stroke();
+        ctx.fillRect(xc - cw / 2, py(Math.max(b.open, b.close)), cw, Math.max(1, Math.abs(py(b.open) - py(b.close))));
+      }
+
+      if (this._showMA) {
+        const maSpecs = [
+          ["ema12", "rgba(111,207,254,0.85)", 1.2, []],
+          ["ema48", "rgba(245,176,65,0.85)", 1.3, []],
+          ["sma7d", "rgba(186,138,255,0.82)", 1.4, []],
+          ["sma16d", "rgba(255,159,102,0.78)", 1.4, []],
+          ["sma32d", "rgba(220,232,248,0.72)", 1.4, [5, 4]],
+        ];
+        for (const [mk, col, lw, dash] of maSpecs) {
+          ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.setLineDash(dash); ctx.beginPath();
+          let started = false;
+          for (let i = i0; i <= i1; i++) {
+            const v = bars[i][mk]; if (v == null) continue;
+            const x = xOf(bars[i].time + step), y = py(v);
+            if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+          }
+          ctx.stroke(); ctx.restore();
+        }
+      }
+
+      if (this._showZZ && zz.legs.length) {
+        const al = this._showTri ? 0.34 : 0.72;
+        ctx.save(); ctx.lineWidth = this._showTri ? 1.1 : 1.5; ctx.setLineDash([4, 3]);
+        for (const [d, a, b, p0, p1] of zz.legs) {
+          const ta = bars[a].time + step, tb = bars[b].time + step;
+          if (tb < tL || ta > tR) continue;
+          ctx.strokeStyle = d > 0 ? `rgba(76,222,172,${al})` : `rgba(255,130,145,${al})`;
+          ctx.beginPath(); ctx.moveTo(xOf(ta), py(p0)); ctx.lineTo(xOf(tb), py(p1)); ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Entry markers STRICTLY from independent `entry_signals` stream (filled=solid, signal-only=outlined)
+      const ms = (i1 - i0 + 1) > 1000 ? 4.5 : 6.0;
+      ctx.save(); ctx.lineWidth = 1.25;
+      symSigs.map((sig) => {
+        const ts = sig.close_time || (sig.time + step);
+        if (ts < tL || ts > tR) return;
+        const xm = xOf(ts), ya = py(sig.price), isLong = sig.direction > 0;
+        ctx.beginPath();
+        if (isLong) {
+          const ym = Math.min(yP + pH - 6, ya + ms + 3);
+          ctx.moveTo(xm, ym - ms); ctx.lineTo(xm - ms, ym + ms); ctx.lineTo(xm + ms, ym + ms);
+        } else {
+          const ym = Math.max(yP + 18, ya - ms - 3);
+          ctx.moveTo(xm, ym + ms); ctx.lineTo(xm - ms, ym - ms); ctx.lineTo(xm + ms, ym - ms);
+        }
+        ctx.closePath();
+        if (sig.filled) {
+          ctx.fillStyle = isLong ? C_GREEN : C_RED; ctx.strokeStyle = "#070e18"; ctx.fill(); ctx.stroke();
+        } else {
+          ctx.fillStyle = isLong ? "rgba(76,222,172,0.22)" : "rgba(255,130,145,0.22)";
+          ctx.strokeStyle = isLong ? C_GREEN : C_RED; ctx.fill(); ctx.stroke();
+        }
+      });
+      for (const tr of legs) {
+        if (tr.status === "OPEN") continue;
+        const tb = tr.exit_close_time || (tr.exit_time + step);
+        if (tb < tL || tb > tR) continue;
+        const xm = xOf(tb), ym = py(tr.exit_price);
+        ctx.beginPath();
+        ctx.fillStyle = C_AMBER; ctx.strokeStyle = "#070e18";
+        ctx.moveTo(xm, ym - ms * 0.8); ctx.lineTo(xm + ms * 0.8, ym); ctx.lineTo(xm, ym + ms * 0.8); ctx.lineTo(xm - ms * 0.8, ym);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+      }
+      ctx.restore();
+      ctx.restore();
+
+      // ---- Pane 2: Alignment strips + coin weight ----
+      clip(yA, aH);
+      const a0 = ay(0);
+      for (let i = i0; i <= i1; i++) {
+        const x0 = xOf(bars[i].time), bw = Math.max(1, xOf(bars[i].time + step) - x0 + 0.5);
+        const od = zz.odir[i] || 0, w = wt[i] || 0, sd = Math.sign(w);
+        if (od) { ctx.fillStyle = od > 0 ? C_GREEN : C_RED; ctx.fillRect(x0, yA + 1, bw, 4); }
+        if (sd) { ctx.fillStyle = sd > 0 ? C_GREEN : C_RED; ctx.fillRect(x0, yA + aH - 5, bw, 4); }
+        if (w) {
+          const y1 = ay(w);
+          ctx.fillStyle = sd === od ? "rgba(76,222,172,0.55)" : "rgba(255,130,145,0.45)";
+          ctx.fillRect(x0, Math.min(a0, y1), bw, Math.max(1, Math.abs(y1 - a0)));
+        }
+      }
+      ctx.restore();
+
+      // ---- Pane 3: 5-coin equity curve ----
+      clip(yE, eH);
+      ctx.strokeStyle = C_BLUE; ctx.lineWidth = 1.8; ctx.beginPath();
+      for (let i = i0; i <= i1; i++) {
+        const x = xOf(bars[i].time + step), y = ey(eqArr[i]?.equity ?? 1000);
+        if (i === i0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // ---- Dynamic cursor-anchored gridlines & axes ----
+      const hovering = this._hoverIdx >= i0 && this._hoverIdx <= i1;
+      const inP1 = hovering && this._my >= yP && this._my <= yP + pH;
+      const inP3 = hovering && this._my >= yE && this._my <= yE + eH;
+      const curS = hovering ? (bars[this._hoverIdx].time + step) : 0;
+      const curX = hovering ? xOf(curS) : -1;
+      const refP = inP1 ? (pMax - ((this._my - yP) / pH) * (pMax - pMin)) : (hovering ? bars[this._hoverIdx].close : 0);
+      const refE = inP3 ? (eMax - ((this._my - yE) / eH) * (eMax - eMin)) : (hovering ? (eqArr[this._hoverIdx]?.equity ?? 1000) : 0);
+      const refPy = hovering ? (inP1 ? this._my : py(refP)) : -99;
+      const refEy = hovering ? (inP3 ? this._my : ey(refE)) : -99;
+
+      const pRel = hovering && refP > 0 ? niceRelPctTicks(pMin, pMax, refP, 7) : null;
+      const eRel = hovering && refE > 0 ? niceRelPctTicks(eMin, eMax, refE, 4) : null;
+      const tRel = hovering ? niceRelTimeTicks(tL, tR, curS, pW) : null;
+      const pAbs = pRel ? null : niceTicks(pMin, pMax, 6);
+      const eAbs = eRel ? null : niceTicks(eMin, eMax, 4);
+      const tAbs = tRel ? null : niceTimeTicks(tL, tR, pW);
+
+      ctx.save(); ctx.lineWidth = 1;
+      if (pRel) {
+        for (const { v, p } of pRel) {
+          ctx.strokeStyle = p > 0 ? "rgba(76,222,172,0.12)" : "rgba(255,130,145,0.12)";
+          ctx.beginPath(); ctx.moveTo(padL, py(v)); ctx.lineTo(padL + pW, py(v)); ctx.stroke();
+        }
+      } else {
+        ctx.strokeStyle = "rgba(130,165,205,0.07)";
+        for (const v of pAbs) { ctx.beginPath(); ctx.moveTo(padL, py(v)); ctx.lineTo(padL + pW, py(v)); ctx.stroke(); }
+      }
+      if (eRel) {
+        for (const { v, p } of eRel) {
+          ctx.strokeStyle = p > 0 ? "rgba(76,222,172,0.11)" : "rgba(255,130,145,0.11)";
+          ctx.beginPath(); ctx.moveTo(padL, ey(v)); ctx.lineTo(padL + pW, ey(v)); ctx.stroke();
+        }
+      } else {
+        ctx.strokeStyle = "rgba(130,165,205,0.07)";
+        for (const v of eAbs) { ctx.beginPath(); ctx.moveTo(padL, ey(v)); ctx.lineTo(padL + pW, ey(v)); ctx.stroke(); }
+      }
+      ctx.strokeStyle = hovering ? "rgba(130,180,235,0.12)" : "rgba(130,165,205,0.07)";
+      for (const item of (tRel ? tRel.ticks : tAbs.ticks)) {
+        const tm = tRel ? item.tm : item;
+        ctx.beginPath(); ctx.moveTo(xOf(tm), yP); ctx.lineTo(xOf(tm), yE + eH); ctx.stroke();
+      }
+      ctx.restore();
+
+      ctx.strokeStyle = "#18273a"; ctx.lineWidth = 1;
+      ctx.strokeRect(padL, yP, pW, pH); ctx.strokeRect(padL, yA, pW, aH); ctx.strokeRect(padL, yE, pW, eH);
+      ctx.save(); ctx.setLineDash([3, 3]); ctx.strokeStyle = "#2c415c";
+      ctx.beginPath(); ctx.moveTo(padL, a0); ctx.lineTo(padL + pW, a0); ctx.stroke();
+      if (1000 >= eMin && 1000 <= eMax) { ctx.beginPath(); ctx.moveTo(padL, ey(1000)); ctx.lineTo(padL + pW, ey(1000)); ctx.stroke(); }
+      ctx.restore();
+
+      ctx.font = "10.5px system-ui"; ctx.fillStyle = "#7f97b4"; ctx.textAlign = "left";
+      ctx.textBaseline = "top"; ctx.fillText(`+${(wMax * 100).toFixed(0)}%`, padL + pW + 5, yA + 1);
+      ctx.textBaseline = "middle"; ctx.fillText("0%", padL + pW + 5, yA + aH / 2);
+      ctx.textBaseline = "bottom"; ctx.fillText(`-${(wMax * 100).toFixed(0)}%`, padL + pW + 5, yA + aH);
+
+      const drawRelAxis = (relTicks, absTicks, yFn, yTop, yBot, fmtV, refY) => {
+        ctx.textBaseline = "middle";
+        if (relTicks) {
+          for (const { v, p } of relTicks) {
+            const yy = yFn(v);
+            if (yy < yTop + 6 || yy > yBot - 6 || Math.abs(yy - refY) < 15) continue;
+            ctx.font = "10.5px system-ui"; ctx.textAlign = "left"; ctx.fillStyle = "#7f97b4";
+            ctx.fillText(fmtV(v), padL + pW + 5, yy);
+            ctx.font = "600 10.5px system-ui"; ctx.textAlign = "right"; ctx.fillStyle = p > 0 ? C_GREEN : C_RED;
+            ctx.fillText(fmtStepPct(p), padL + pW + padR - 4, yy);
+          }
+        } else {
+          ctx.font = "10.5px system-ui"; ctx.textAlign = "left"; ctx.fillStyle = "#7f97b4";
+          for (const v of absTicks) {
+            const yy = yFn(v);
+            if (yy < yTop + 6 || yy > yBot - 6) continue;
+            ctx.fillText(fmtV(v), padL + pW + 5, yy);
+          }
+        }
+      };
+      drawRelAxis(pRel, pAbs, py, yP, yP + pH, fmtPx, refPy);
+      drawRelAxis(eRel, eAbs, ey, yE, yE + eH, (v) => v.toFixed(0), refEy);
+
+      const spanD = span / 86400;
+      const spanTxt = spanD >= 2 ? `${spanD.toFixed(spanD < 10 ? 1 : 0)}d` : `${(span / 3600).toFixed(0)}h`;
+      const rngPct = rawLo > 0 ? ((rawHi / rawLo - 1) * 100).toFixed(1) : "0";
+      ctx.font = "10.5px system-ui"; ctx.fillStyle = "#9bb2cc"; ctx.textAlign = "left"; ctx.textBaseline = "top";
+      ctx.fillText(`${this.selectedSymbol} · 1h · ${spanTxt} · H/L +${rngPct}% (${fmtPx(rawLo)}–${fmtPx(rawHi)}) · hover = cursor-anchored % & time grid`, padL, 4);
+      if (this._showMA) {
+        const bHi = bars[hovering ? this._hoverIdx : i1];
+        const items = [
+          [`EMA12 ${fmtPx(bHi.ema12)}`, C_BLUE],
+          [`EMA48 ${fmtPx(bHi.ema48)}`, C_AMBER],
+          [`SMA7d ${fmtPx(bHi.sma7d)}`, "#ba8aff"],
+          [`SMA16d ${fmtPx(bHi.sma16d)}`, "#ff9f66"],
+          [`SMA32d ${fmtPx(bHi.sma32d)}`, "#dce8f8"],
+        ];
+        let lx = padL;
+        for (const [tx, col] of items) { ctx.fillStyle = col; ctx.fillText(tx, lx, 19); lx += ctx.measureText(tx).width + 12; }
+      }
+      const lbl = (yy, txt) => {
+        ctx.font = "10.5px system-ui";
+        ctx.fillStyle = "rgba(10,17,29,0.82)"; ctx.fillRect(padL + 2, yy + 6, ctx.measureText(txt).width + 8, 13);
+        ctx.fillStyle = "#9bb2cc"; ctx.textAlign = "left"; ctx.textBaseline = "top"; ctx.fillText(txt, padL + 6, yy + 7);
+      };
+      lbl(yA, `Top strip = Oracle dir · Bottom strip = Strategy dir · Bars = ${this.selectedSymbol} weight`);
+      const eq0 = eqArr[i0]?.equity ?? 1000, eq1 = eqArr[i1]?.equity ?? 1000;
+      const wRet = eq0 > 0 ? (eq1 / eq0 - 1) * 100 : 0;
+      lbl(yE - 4, `5-coin equity (blue) · ${wRet >= 0 ? "+" : ""}${wRet.toFixed(1)}% in view · End ${eq1.toFixed(1)} USDT`);
+
+      let curXPill = null;
+      if (hovering) {
+        const cTxt = fmtKstShort(curS);
+        ctx.font = "600 10.5px system-ui";
+        const pw = ctx.measureText(cTxt).width + 10;
+        const pxC = Math.max(padL + pw / 2, Math.min(padL + pW - pw / 2, curX));
+        curXPill = drawPill(ctx, pxC, H - bot + 13, cTxt, "#214875", "#eef6ff", "center");
+      }
+      ctx.textBaseline = "middle"; ctx.textAlign = "center";
+      if (tRel) {
+        ctx.font = "600 10.5px system-ui"; ctx.fillStyle = "#a8c6e8";
+        for (const { tm, ds } of tRel.ticks) {
+          const xx = xOf(tm);
+          if (xx < padL + 16 || xx > padL + pW - 16) continue;
+          if (curXPill && xx > curXPill.x0 - 24 && xx < curXPill.x1 + 24) continue;
+          ctx.fillText(fmtRelTime(ds), xx, H - bot + 13);
+        }
+      } else {
+        ctx.font = "10.5px system-ui"; ctx.fillStyle = "#8fa6c2";
+        for (const tm of tAbs.ticks) {
+          const xx = xOf(tm);
+          if (xx < padL + 16 || xx > padL + pW - 16) continue;
+          const sK = fmtKstFull(tm);
+          ctx.fillText(tAbs.step < 86400 ? sK.slice(5, 16) : sK.slice(5, 10), xx, H - bot + 13);
+        }
+      }
+
+      const tip = document.getElementById("bgbExpTip");
+      if (hovering) {
+        const i = this._hoverIdx, b = bars[i], eq = eqArr[i] || { equity: 1000, gross: 0 }, w = wt[i] || 0;
+        ctx.save(); ctx.strokeStyle = "rgba(200,225,255,0.28)"; ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(curX, yP); ctx.lineTo(curX, yE + eH); ctx.stroke();
+        if (refPy >= yP && refPy <= yP + pH) {
+          ctx.strokeStyle = inP1 ? "rgba(111,207,254,0.42)" : "rgba(200,225,255,0.14)";
+          ctx.beginPath(); ctx.moveTo(padL, refPy); ctx.lineTo(padL + pW, refPy); ctx.stroke();
+        }
+        if (refEy >= yE && refEy <= yE + eH) {
+          ctx.strokeStyle = inP3 ? "rgba(111,207,254,0.42)" : "rgba(200,225,255,0.14)";
+          ctx.beginPath(); ctx.moveTo(padL, refEy); ctx.lineTo(padL + pW, refEy); ctx.stroke();
+        }
+        ctx.restore();
+        ctx.font = "10.5px system-ui";
+        if (refPy >= yP + 6 && refPy <= yP + pH - 6) drawPill(ctx, padL + pW + 3, refPy, `${fmtPx(refP)}  0%`, inP1 ? "#214875" : "#182b42", "#eef6ff", "left");
+        if (refEy >= yE + 6 && refEy <= yE + eH - 6) drawPill(ctx, padL + pW + 3, refEy, `${refE.toFixed(0)}  0%`, inP3 ? "#214875" : "#182b42", "#eef6ff", "left");
+
+        if (tip) {
+          const curDiff = inP1 && b.close > 0 ? ` · Cursor ${fmtPx(refP)} (<span class="${refP >= b.close ? "g" : "r"}">${fmtRelPct(refP, b.close)}</span> vs close)` : "";
+          let html = `<b>${fmtKstFull(curS)}</b> · ${this.selectedSymbol} ${fmtPx(b.close)}${curDiff} · Wt <b class="${w > 0 ? "g" : w < 0 ? "r" : ""}">${(w * 100).toFixed(1)}%</b> · Gross <b class="${eq.gross >= 4 ? "a" : "b"}">${Number(eq.gross).toFixed(2)}×</b> · Eq <b class="b">${Number(eq.equity).toFixed(1)} USDT</b>`;
+          if (this._hoverLeg >= 0) {
+            const tr = legs[this._hoverLeg];
+            const grossUsd = tr.net_pnl_usd + tr.fee_usd;
+            const win = tr.net_pnl_usd >= 0;
+            html += `<br/>Leg: <b class="${tr.direction > 0 ? "g" : "r"}">${tr.side}</b> ${fmtPx(tr.entry_price)} → ${fmtPx(tr.exit_price)} (${tr.hold_hours}h · ${tr.exit_reason}) · P(real) ${tr.p_real != null ? (tr.p_real * 100).toFixed(1) + "%" : "—"} · Before fee <b class="${grossUsd >= 0 ? "g" : "r"}">${grossUsd >= 0 ? "+" : ""}${grossUsd.toFixed(2)} USDT</b> · Fee <span class="a">-${tr.fee_usd.toFixed(2)}</span> · After fee <b class="${win ? "g" : "r"}">${tr.net_pnl_usd >= 0 ? "+" : ""}${tr.net_pnl_usd.toFixed(2)} USDT</b> (${fmtPct(tr.gross_return_pct)} price)`;
+          }
+          tip.innerHTML = html;
+        }
+      } else if (tip) {
+        tip.textContent = "Hover chart for cursor-anchored % & Δt gridlines and before/after-fee leg breakdown · drag to pan · scroll to zoom · double-click to reset.";
       }
     }
 
