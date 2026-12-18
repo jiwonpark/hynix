@@ -116,7 +116,9 @@
       #tabContentBurstGb .bgb-title { margin:0; font-size:18px; font-weight:700; color:#0f172a; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
       #tabContentBurstGb .bgb-sub { margin:4px 0 0; font-size:12px; color:#475569; line-height:1.45; }
       #tabContentBurstGb .bgb-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-      #tabContentBurstGb .bgb-btn { padding:6px 12px; border-radius:8px; border:1px solid #cbd5e1; background:#fff; color:#0f172a; font-size:12px; font-weight:600; cursor:pointer; }
+      #tabContentBurstGb .bgb-btn { width:auto; min-width:0; display:inline-flex; align-items:center; justify-content:center; padding:6px 12px; border-radius:8px; border:1px solid #cbd5e1; background:#fff; color:#0f172a; font-size:12px; font-weight:600; cursor:pointer; }
+      #tabContentBurstGb input[type="checkbox"] { width:15px !important; height:15px !important; margin:0; padding:0; flex:0 0 auto; accent-color:#0284c7; }
+      #tabContentBurstGb label { display:inline-flex; flex-direction:row; align-items:center; gap:4px; width:auto; margin:0; font-size:11.5px; text-transform:none; letter-spacing:normal; font-weight:600; color:#334155; }
       #tabContentBurstGb .bgb-btn:hover:not(:disabled) { background:#f1f5f9; }
       #tabContentBurstGb .bgb-btn:disabled { opacity:0.5; cursor:not-allowed; }
       #tabContentBurstGb .bgb-btn-primary { background:#0284c7; border-color:#0284c7; color:#fff; }
@@ -135,8 +137,9 @@
       #tabContentBurstGb .bgb-kpi-sub { font-size:11px; color:#64748b; margin-top:2px; }
       #tabContentBurstGb .bgb-pos { color:#059669; }
       #tabContentBurstGb .bgb-neg { color:#dc2626; }
-      #tabContentBurstGb .bgb-grid2 { display:grid; grid-template-columns:1.15fr 0.85fr; gap:12px; }
-      @media (max-width:1100px) { #tabContentBurstGb .bgb-grid2 { grid-template-columns:1fr; } }
+      #tabContentBurstGb .bgb-grid2 { display:grid; grid-template-columns:1.02fr 0.98fr; gap:12px; align-items:start; }
+      #tabContentBurstGb .bgb-grid2 > .panel { min-width:0; overflow-x:auto; }
+      @media (max-width:1200px) { #tabContentBurstGb .bgb-grid2 { grid-template-columns:1fr; } }
       #tabContentBurstGb table.bgb-tbl { width:100%; border-collapse:collapse; font-size:12px; }
       #tabContentBurstGb table.bgb-tbl th { text-align:left; padding:7px 8px; border-bottom:1px solid #e2e8f0; color:#475569; font-weight:600; font-size:11px; white-space:nowrap; background:#f8fafc; }
       #tabContentBurstGb table.bgb-tbl td { padding:7px 8px; border-bottom:1px solid #f1f5f9; white-space:nowrap; color:#0f172a; }
@@ -149,10 +152,10 @@
       #tabContentBurstGb .bgb-wait { background:#fef3c7; color:#92400e; }
       #tabContentBurstGb .bgb-off { background:#e2e8f0; color:#475569; }
       #tabContentBurstGb .bgb-unavail { background:#fce7f3; color:#9d174d; }
-      #tabContentBurstGb .bgb-cond-row { display:grid; grid-template-columns:22px 1.2fr 0.9fr 0.9fr 76px 76px; gap:6px; align-items:center; padding:6px 0; border-bottom:1px solid #f1f5f9; font-size:11.5px; }
+      #tabContentBurstGb .bgb-cond-row { display:grid; grid-template-columns:20px minmax(110px,1.1fr) minmax(105px,1fr) minmax(90px,0.85fr) 74px 74px; gap:6px; align-items:center; padding:6px 0; border-bottom:1px solid #f1f5f9; font-size:11.5px; }
       #tabContentBurstGb .bgb-cond-hdr { font-weight:700; color:#64748b; font-size:10.5px; border-bottom:1px solid #cbd5e1; }
-      #tabContentBurstGb .bgb-num { width:64px; padding:3px 5px; border:1px solid #cbd5e1; border-radius:5px; font-size:11.5px; font-variant-numeric:tabular-nums; }
-      #tabContentBurstGb .bgb-sel { padding:3px 6px; border:1px solid #cbd5e1; border-radius:5px; font-size:11.5px; background:#fff; }
+      #tabContentBurstGb .bgb-num { width:56px; min-width:44px; padding:3px 5px; border:1px solid #cbd5e1; border-radius:5px; font-size:11.5px; font-variant-numeric:tabular-nums; }
+      #tabContentBurstGb .bgb-sel { width:auto; min-width:0; padding:3px 6px; border:1px solid #cbd5e1; border-radius:5px; font-size:11.5px; background:#fff; }
       #tabContentBurstGb .bgb-safe-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 0; border-bottom:1px solid #f1f5f9; font-size:11.5px; }
       #tabContentBurstGb .bgb-coins { display:flex; gap:10px; flex-wrap:wrap; align-items:center; font-size:12px; margin-bottom:8px; }
       #tabContentBurstGb .bgb-chart-wrap { width:100%; height:360px; position:relative; }
