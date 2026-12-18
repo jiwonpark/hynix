@@ -44,8 +44,8 @@ MIN_MARGIN_BUFFER_USD = 10.0
 MAX_EVENTS = 120
 MAX_HISTORY = 100
 EXCHANGE_INFO_TTL_S = 1800.0
-LIVE_SCAN_CACHE_TTL_S = 45.0
-REPLAY_CACHE_TTL_S = 180.0
+LIVE_SCAN_CACHE_TTL_S = 300.0
+REPLAY_CACHE_TTL_S = 1800.0
 
 
 def _now_s() -> float:
@@ -72,6 +72,8 @@ class BurstGbBot:
         self.conflict_checker = conflict_checker
         self.model_path = model_path
         self._lock = asyncio.Lock()
+        self._live_fetch_lock = asyncio.Lock()
+        self._replay_fetch_lock = asyncio.Lock()
         self._http_sem = asyncio.Semaphore(3)
 
         self.state: Dict[str, Any] = self._load_state()
@@ -240,25 +242,34 @@ class BurstGbBot:
             and (now_s - self._live_feat_ts) < LIVE_SCAN_CACHE_TTL_S
         ):
             return self._live_feat
+        async with self._live_fetch_lock:
+            now_s = _now_s()
+            latest_closed_s = (int(now_s) // 3600) * 3600
+            if (
+                not force
+                and self._live_feat is not None
+                and self._live_feat_bar_s == latest_closed_s
+                and (now_s - self._live_feat_ts) < LIVE_SCAN_CACHE_TTL_S
+            ):
+                return self._live_feat
+            k1h_tasks = [self._get_klines_paginated(sym, "1h", 740) for sym in ALL_SYMBOLS]
+            k5m_tasks = [self._get_klines_paginated(sym, "5m", 420) for sym in ALL_SYMBOLS]
+            fnd_tasks = [self._get_funding(sym, 100) for sym in ALL_SYMBOLS]
+            results = await asyncio.wait_for(
+                asyncio.gather(*k1h_tasks, *k5m_tasks, *fnd_tasks),
+                timeout=45.0,
+            )
+            k1h_map = {sym: results[i] for i, sym in enumerate(ALL_SYMBOLS)}
+            k5m_map = {sym: results[6 + i] for i, sym in enumerate(ALL_SYMBOLS)}
+            fnd_map = {sym: results[12 + i] for i, sym in enumerate(ALL_SYMBOLS)}
 
-        k1h_tasks = [self._get_klines_paginated(sym, "1h", 740) for sym in ALL_SYMBOLS]
-        k5m_tasks = [self._get_klines_paginated(sym, "5m", 420) for sym in ALL_SYMBOLS]
-        fnd_tasks = [self._get_funding(sym, 100) for sym in ALL_SYMBOLS]
-        results = await asyncio.wait_for(
-            asyncio.gather(*k1h_tasks, *k5m_tasks, *fnd_tasks),
-            timeout=45.0,
-        )
-        k1h_map = {sym: results[i] for i, sym in enumerate(ALL_SYMBOLS)}
-        k5m_map = {sym: results[6 + i] for i, sym in enumerate(ALL_SYMBOLS)}
-        fnd_map = {sym: results[12 + i] for i, sym in enumerate(ALL_SYMBOLS)}
-
-        feat = await asyncio.to_thread(extract_features_from_klines, k1h_map, k5m_map, fnd_map, now_s)
-        self._live_feat = feat
-        self._live_feat_ts = now_s
-        self._live_feat_bar_s = int(feat["close_s"][-1])
-        self._last_scan_error = None
-        self._last_scan_ms = _now_ms()
-        return feat
+            feat = await asyncio.to_thread(extract_features_from_klines, k1h_map, k5m_map, fnd_map, now_s)
+            self._live_feat = feat
+            self._live_feat_ts = now_s
+            self._live_feat_bar_s = int(feat["close_s"][-1])
+            self._last_scan_error = None
+            self._last_scan_ms = _now_ms()
+            return feat
 
     async def fetch_replay_features(self, days: int, *, force: bool = False) -> Dict[str, Any]:
         days_clamped = max(1, min(30, int(days)))
@@ -272,24 +283,34 @@ class BurstGbBot:
             and (now_s - self._replay_cache_ts) < REPLAY_CACHE_TTL_S
         ):
             return self._replay_cache_feat
-
-        need_1h = 720 + days_clamped * 24  # <= 1440 (1 Binance call per coin!)
-        need_5m = (days_clamped * 24 + 30) * 12
-        k1h_tasks = [self._get_klines_paginated(sym, "1h", need_1h) for sym in ALL_SYMBOLS]
-        k5m_tasks = [self._get_klines_paginated(sym, "5m", need_5m) for sym in ALL_SYMBOLS]
-        fnd_tasks = [self._get_funding(sym, 200) for sym in ALL_SYMBOLS]
-        results = await asyncio.wait_for(
-            asyncio.gather(*k1h_tasks, *k5m_tasks, *fnd_tasks),
-            timeout=90.0,
-        )
-        k1h_map = {sym: results[i] for i, sym in enumerate(ALL_SYMBOLS)}
-        k5m_map = {sym: results[6 + i] for i, sym in enumerate(ALL_SYMBOLS)}
-        fnd_map = {sym: results[12 + i] for i, sym in enumerate(ALL_SYMBOLS)}
-        feat = await asyncio.to_thread(extract_features_from_klines, k1h_map, k5m_map, fnd_map, now_s)
-        self._replay_cache_key = key
-        self._replay_cache_ts = now_s
-        self._replay_cache_feat = feat
-        return feat
+        async with self._replay_fetch_lock:
+            now_s = _now_s()
+            latest_closed_s = (int(now_s) // 3600) * 3600
+            key = (days_clamped, latest_closed_s)
+            if (
+                not force
+                and self._replay_cache_feat is not None
+                and self._replay_cache_key == key
+                and (now_s - self._replay_cache_ts) < REPLAY_CACHE_TTL_S
+            ):
+                return self._replay_cache_feat
+            need_1h = 720 + days_clamped * 24  # <= 1440
+            need_5m = (days_clamped * 24 + 30) * 12
+            k1h_tasks = [self._get_klines_paginated(sym, "1h", need_1h) for sym in ALL_SYMBOLS]
+            k5m_tasks = [self._get_klines_paginated(sym, "5m", need_5m) for sym in ALL_SYMBOLS]
+            fnd_tasks = [self._get_funding(sym, 200) for sym in ALL_SYMBOLS]
+            results = await asyncio.wait_for(
+                asyncio.gather(*k1h_tasks, *k5m_tasks, *fnd_tasks),
+                timeout=90.0,
+            )
+            k1h_map = {sym: results[i] for i, sym in enumerate(ALL_SYMBOLS)}
+            k5m_map = {sym: results[6 + i] for i, sym in enumerate(ALL_SYMBOLS)}
+            fnd_map = {sym: results[12 + i] for i, sym in enumerate(ALL_SYMBOLS)}
+            feat = await asyncio.to_thread(extract_features_from_klines, k1h_map, k5m_map, fnd_map, now_s)
+            self._replay_cache_key = key
+            self._replay_cache_ts = now_s
+            self._replay_cache_feat = feat
+            return feat
 
     # ---- Exchange filters, quotes, and sizing helpers ----
 
@@ -437,11 +458,12 @@ class BurstGbBot:
                 "rule": f"≤ {cfg['max_gross_leverage']:.2f}× across ALL positions",
             })
         else:
+            stale_g = f"{glev:.2f}× (stale)" if (acc.get("authenticated") and glev is not None) else "—"
             items.append({
                 "key": "gross_cap",
                 "label": "Account Gross Leverage Cap",
                 "status": "UNAVAILABLE",
-                "measured": "—",
+                "measured": stale_g,
                 "rule": f"≤ {cfg['max_gross_leverage']:.2f}× across ALL positions",
             })
         if auth_ok and avail is not None:
@@ -454,11 +476,12 @@ class BurstGbBot:
                 "rule": f"≥ max({MIN_MARGIN_BUFFER_USD:.0f}, notional/{cfg['exchange_leverage']}×1.25)",
             })
         else:
+            stale_m = f"{avail:,.2f} USDT (stale)" if (acc.get("authenticated") and avail is not None) else "—"
             items.append({
                 "key": "margin_buffer",
                 "label": "Initial Margin Buffer",
                 "status": "UNAVAILABLE",
-                "measured": "—",
+                "measured": stale_m,
                 "rule": f"≥ max({MIN_MARGIN_BUFFER_USD:.0f}, notional/{cfg['exchange_leverage']}×1.25)",
             })
         items.append({
