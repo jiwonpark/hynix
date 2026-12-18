@@ -427,6 +427,11 @@
           <div id="bgbFormingNote" style="font-size:11px;color:#8fa6c2;margin-bottom:4px;"></div>
           <canvas id="bgbExpCanvas"></canvas>
           <div id="bgbExpTip">Hover chart for cursor-anchored % &amp; Δt gridlines and before/after-fee leg breakdown · drag to pan · scroll to zoom · double-click to reset.</div>
+          <div style="font-size:10.5px;color:#7f97b4;margin-top:4px;display:flex;gap:12px;flex-wrap:wrap;">
+            <span><b style="color:#4cdeac;">▷</b> / <b style="color:#ff8291;">▷</b> Paper entry (faint = skipped signal)</span>
+            <span><b style="color:#4cdeac;">◁</b> / <b style="color:#ff8291;">◁</b> Paper exit (win / loss)</span>
+            <span><b style="color:#4cdeac;">▶</b> / <b style="color:#ff8291;">▶</b> Live entry · <b style="color:#4cdeac;">◀</b> / <b style="color:#ff8291;">◀</b> Live exit (filled)</span>
+          </div>
           <div id="bgbReplayBar" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:11.5px;color:#9db4ce;">
             <span>Fetch replay window:</span>
             <button class="bgb-rc-btn bgb-days" data-days="7" type="button">7d</button>
@@ -1272,40 +1277,87 @@
         ctx.restore();
       }
 
-      // Entry markers STRICTLY from independent `entry_signals` stream (filled=solid, signal-only=outlined)
-      const ms = (i1 - i0 + 1) > 1000 ? 4.5 : 6.0;
-      ctx.save(); ctx.lineWidth = 1.25;
+      // Hyperion Tabs 3-5 horizontal triangle contract:
+      //   Entries point right (▷ paper outlined, ▶ live filled)
+      //   Exits point left    (◁ paper outlined, ◀ live filled)
+      //   Color: green = long / profit, red = short / loss
+      const drawTriLR = (xm, ym, size, pointRight, color, filled, alpha = 1.0, lw = 1.8) => {
+        const halfH = size * 0.52;
+        const halfW = size * 0.55;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        if (pointRight) {
+          ctx.moveTo(xm + halfW, ym);
+          ctx.lineTo(xm - halfW, ym - halfH);
+          ctx.lineTo(xm - halfW, ym + halfH);
+        } else {
+          ctx.moveTo(xm - halfW, ym);
+          ctx.lineTo(xm + halfW, ym - halfH);
+          ctx.lineTo(xm + halfW, ym + halfH);
+        }
+        ctx.closePath();
+        if (filled) {
+          ctx.fillStyle = color;
+          ctx.strokeStyle = "#070e18";
+          ctx.lineWidth = 1.1;
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = "rgba(10,17,29,0.65)";
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lw;
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.restore();
+      };
+
+      // 1. Paper entry markers STRICTLY from independent `entry_signals` stream (outlined ▷; faint/smaller when skipped)
       symSigs.map((sig) => {
         const ts = sig.close_time || (sig.time + step);
         if (ts < tL || ts > tR) return;
-        const xm = xOf(ts), ya = py(sig.price), isLong = sig.direction > 0;
-        ctx.beginPath();
-        if (isLong) {
-          const ym = Math.min(yP + pH - 6, ya + ms + 3);
-          ctx.moveTo(xm, ym - ms); ctx.lineTo(xm - ms, ym + ms); ctx.lineTo(xm + ms, ym + ms);
-        } else {
-          const ym = Math.max(yP + 18, ya - ms - 3);
-          ctx.moveTo(xm, ym + ms); ctx.lineTo(xm - ms, ym - ms); ctx.lineTo(xm + ms, ym - ms);
-        }
-        ctx.closePath();
+        const xm = xOf(ts);
+        const ym = Math.max(yP + 10, Math.min(yP + pH - 10, py(sig.price)));
+        const col = sig.direction > 0 ? C_GREEN : C_RED;
         if (sig.filled) {
-          ctx.fillStyle = isLong ? C_GREEN : C_RED; ctx.strokeStyle = "#070e18"; ctx.fill(); ctx.stroke();
+          drawTriLR(xm, ym, 9.0, true, col, false, 1.0, 1.8);
         } else {
-          ctx.fillStyle = isLong ? "rgba(76,222,172,0.22)" : "rgba(255,130,145,0.22)";
-          ctx.strokeStyle = isLong ? C_GREEN : C_RED; ctx.fill(); ctx.stroke();
+          drawTriLR(xm, ym, 6.5, true, col, false, 0.45, 1.2);
         }
       });
+      // 2. Paper exit markers for closed simulated legs (outlined ◁)
       for (const tr of legs) {
         if (tr.status === "OPEN") continue;
         const tb = tr.exit_close_time || (tr.exit_time + step);
         if (tb < tL || tb > tR) continue;
-        const xm = xOf(tb), ym = py(tr.exit_price);
-        ctx.beginPath();
-        ctx.fillStyle = C_AMBER; ctx.strokeStyle = "#070e18";
-        ctx.moveTo(xm, ym - ms * 0.8); ctx.lineTo(xm + ms * 0.8, ym); ctx.lineTo(xm, ym + ms * 0.8); ctx.lineTo(xm - ms * 0.8, ym);
-        ctx.closePath(); ctx.fill(); ctx.stroke();
+        const xm = xOf(tb);
+        const ym = Math.max(yP + 10, Math.min(yP + pH - 10, py(tr.exit_price)));
+        const col = Number(tr.net_pnl_usd || 0) >= 0 ? C_GREEN : C_RED;
+        drawTriLR(xm, ym, 9.0, false, col, false, 1.0, 1.8);
       }
-      ctx.restore();
+      // 3. Actual live executions (filled ▶ entry, filled ◀ exit)
+      const liveHist = (this.statusPayload?.history || []).filter((h) => h.symbol === this.selectedSymbol);
+      for (const h of liveHist) {
+        const te = (Number(h.entry_time_ms) || 0) / 1000;
+        const tx = (Number(h.exit_time_ms) || 0) / 1000;
+        if (te >= tL && te <= tR && Number(h.entry_price) > 0) {
+          const isL = String(h.side || "").toUpperCase() === "LONG";
+          drawTriLR(xOf(te), Math.max(yP + 10, Math.min(yP + pH - 10, py(Number(h.entry_price)))), 10.0, true, isL ? C_GREEN : C_RED, true, 1.0);
+        }
+        if (tx >= tL && tx <= tR && Number(h.exit_price) > 0) {
+          const win = Number(h.return_pct || 0) >= 0;
+          drawTriLR(xOf(tx), Math.max(yP + 10, Math.min(yP + pH - 10, py(Number(h.exit_price)))), 10.0, false, win ? C_GREEN : C_RED, true, 1.0);
+        }
+      }
+      const liveOpen = this.statusPayload?.positions?.[this.selectedSymbol];
+      if (liveOpen) {
+        const te = (Number(liveOpen.entry_time_ms) || 0) / 1000;
+        if (te >= tL && te <= tR && Number(liveOpen.entry_price) > 0) {
+          const isL = String(liveOpen.side || "").toUpperCase() === "LONG";
+          drawTriLR(xOf(te), Math.max(yP + 10, Math.min(yP + pH - 10, py(Number(liveOpen.entry_price)))), 10.0, true, isL ? C_GREEN : C_RED, true, 1.0);
+        }
+      }
       ctx.restore();
 
       // ---- Pane 2: Alignment strips + coin weight ----

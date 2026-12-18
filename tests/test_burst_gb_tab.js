@@ -38,5 +38,7 @@ assert.match(js, /niceRelPctTicks/, "Must support cursor-anchored % gridlines");
 assert.match(js, /niceRelTimeTicks/, "Must support cursor-anchored time gridlines");
 assert.match(js, /sma16d/, "Must plot SMA16d");
 assert.match(js, /sma32d/, "Must plot SMA32d");
+assert.match(js, /drawTriLR/, "Must use horizontal left/right triangle marker contract");
+assert.match(js, /Paper entry \(faint = skipped signal\)/, "Must show left/right paper vs live marker legend");
 
 console.log("Burst HistGB tab wiring and UI invariants passed");
