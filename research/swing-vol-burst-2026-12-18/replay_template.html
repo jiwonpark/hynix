@@ -50,6 +50,16 @@
   th{color:#8fa6c2;font-weight:500;position:sticky;top:0;background:#0e1827}
   tr.click{cursor:pointer}
   tr.click:hover td{background:#15253d}
+  tr.sel td{background:#14304d;border-bottom-color:#3a78b5}
+  tr.sel td:first-child{box-shadow:inset 3px 0 0 #6fcffe}
+  #stratCard{padding:9px 13px;margin:10px 0 8px}
+  #stratCard .tbl-wrap{max-height:300px;margin-top:6px}
+  #tblSum{font-size:10.8px}
+  #tblSum th,#tblSum td{padding:3.5px 4.5px}
+  #tblSum th[data-sort]{cursor:pointer;user-select:none}
+  #tblSum th[data-sort]:hover{color:#ebeff9}
+  .st-name{display:inline-block;max-width:195px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom;color:#dce7f5;font-weight:500}
+  .st-code{font-size:9.8px;color:#7fa0c4;margin-left:4px}
   .badge{padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600}
   .b-ok{background:#0d2c26;color:#4cdeac;border:1px solid #1f6f5b}
   .b-warn{background:#33240d;color:#f5b041;border:1px solid #7a551a}
@@ -66,10 +76,16 @@
     <b>True short-burst trading (ZERO ML):</b> <code>rb_b4rm_48h_kel</code> stays flat <b>65.4% of the time per coin</b> and enters only on a <code>4h &gt; 2.0σ</code> move with <code>4h vol &gt; 2.0×</code> 7d median aligned with causal <code>room_1h</code>, holding an exact <b>48h</b> (locked risk-size <code>baskets.risks × 2.5 × Kelly 1/σ²</code>, cap <code>2.5×</code>). Every leg renders with a <b>shaded PnL triangle</b>, <b>5 zero-warmup MAs</b>, <b>rebalance ticks</b>, <b><code>▲/▼/◆</code> markers</b>, <b><code>ZigZag(2%)</code> oracle</b> (ex-post), and exact <b>Before/After-Fee</b> hover tooltip. <i>Offline research only; 2022 is blind OOS, 2023–2026 are in-sample with true 29d warmup.</i>
   </p>
 
+  <section class="card" id="stratCard">
+    <div class="row wide">
+      <div class="row" style="gap:8px"><h2 style="font-size:14.5px">All 19 Frozen Short-Burst Strategies &amp; Benchmarks (5-Year True Warmup + Blind 2022 OOS)</h2><span class="chip b" style="font-size:10.5px;padding:1px 7px">Click any row to select · click header to sort</span></div>
+      <span class="dim" style="font-size:11.5px">16/19 positive in blind 2022 OOS · 15/19 positive in 5/5 years · 57/57 audited (max err 1.10e-09) · 0 dead · 0 forced trims</span>
+    </div>
+    <div class="tbl-wrap"><table id="tblSum"></table></div>
+  </section>
+
   <div id="plan" class="row">
-    <label class="row" style="gap:6px">Strategy
-      <select id="selStrat"></select>
-    </label>
+    <select id="selStrat" style="display:none" aria-hidden="true"></select>
     <label class="row" style="gap:6px">Coin
       <select id="selCoin">
         <option value="BTC">BTCUSDT</option>
@@ -173,13 +189,6 @@
     <div class="tbl-wrap"><table id="tblEps"></table></div>
   </section>
 
-  <section class="card">
-    <div class="row wide">
-      <h2>All 19 Frozen Short-Burst Strategies &amp; Benchmarks (5-Year True Warmup + Blind 2022 OOS)</h2>
-      <span class="dim" style="font-size:12px">16/19 positive in blind 2022 OOS · 15/19 positive in 5/5 years · 57/57 audited (max err 1.10e-09) · 0 dead · 0 forced trims</span>
-    </div>
-    <div class="tbl-wrap"><table id="tblSum"></table></div>
-  </section>
 </main>
 
 <script>
@@ -898,9 +907,48 @@ function renderEps() {
     eps.map(e => `<tr><td class="l"><code>${e.w}</code></td><td class="l">${e.start}</td><td class="l">${e.trough}</td><td class="l">${e.end}</td><td class="red"><b>${e.depth.toFixed(2)}%</b></td><td>${e.to_tr}</td><td>${e.dur}</td><td class="l">${e.worst_coin}</td></tr>`).join('') + '</tbody>';
 }
 
+let sumSort = { key: 'cal5_5bp', dir: -1 };
+function selectStrat(rule) {
+  if (!DB || !DB.strats[rule] || S.strat === rule) return;
+  S.strat = rule;
+  const sel = document.getElementById('selStrat'); if (sel) sel.value = rule;
+  document.querySelectorAll('#tblSum tbody tr').forEach(tr => tr.classList.toggle('sel', tr.dataset.rule === rule));
+  updateAll();
+}
 function renderSum() {
-  document.getElementById('tblSum').innerHTML = `<thead><tr><th class="l">Rule</th><th>Coin Flat</th><th>Tr/yr</th><th>Avg/Peak</th><th>2022 OOS</th><th>22 DD</th><th>2023</th><th>2024</th><th>2025</th><th>2026</th><th>5y @2bp</th><th>5y @5bp</th><th>5y @10bp</th><th>Worst DD</th><th>5y Cal</th><th>BE bp</th></tr></thead><tbody>` +
-    SUM.map(r => `<tr><td class="l"><code>${r.rule}</code></td><td>${r.cflat.toFixed(0)}%</td><td>${r.tr_yr}</td><td class="blue">${r.avg_g.toFixed(2)}/${r.gmax.toFixed(2)}×</td><td class="${cls(r.y22_OOS)}"><b>${fmtP(r.y22_OOS,1)}</b></td><td class="red">${r.dd22.toFixed(1)}%</td><td class="${cls(r.y23)}">${fmtP(r.y23,1)}</td><td class="${cls(r.y24)}">${fmtP(r.y24,1)}</td><td class="${cls(r.y25)}">${fmtP(r.y25,1)}</td><td class="${cls(r.y26)}">${fmtP(r.y26,1)}</td><td class="${cls(r.c5_2bp)}">${fmtP(r.c5_2bp,1)}</td><td class="${cls(r.c5_5bp)}"><b>${fmtP(r.c5_5bp,1)}</b></td><td class="${cls(r.c5_10bp)}">${fmtP(r.c5_10bp,1)}</td><td class="red">${r.wdd5.toFixed(1)}%</td><td><b>${r.cal5_5bp.toFixed(2)}</b></td><td>${r.be_bp.toFixed(1)}</td></tr>`).join('') + '</tbody>';
+  const cols = [
+    ['rule','Strategy','l'], ['c5_5bp','Avg/yr',''], ['wdd5','Worst DD',''], ['cal5_5bp','Calmar',''],
+    ['y22_OOS','2022',''], ['dd22','22 DD',''], ['y23','2023',''], ['y24','2024',''], ['y25','2025',''], ['y26','2026',''],
+    ['gmax','Avg/Peak',''], ['be_bp','BE bp',''], ['c5_2bp','@2bp',''], ['c5_10bp','@10bp',''], ['tr_yr','Tr/yr',''], ['cflat','Flat','']
+  ];
+  const rows = [...SUM].sort((a, b) => {
+    const k = sumSort.key;
+    if (k === 'rule') return sumSort.dir * String(a[k]).localeCompare(String(b[k]));
+    return sumSort.dir * ((a[k] ?? 0) - (b[k] ?? 0));
+  });
+  const arr = k => sumSort.key === k ? (sumSort.dir < 0 ? ' ↓' : ' ↑') : '';
+  const tbl = document.getElementById('tblSum');
+  tbl.innerHTML = '<thead><tr>' + cols.map(([k, lb, c]) => `<th class="${c}" data-sort="${k}">${lb}${arr(k)}</th>`).join('') + '</tr></thead><tbody>' +
+    rows.map(r => {
+      const has = DB && DB.strats[r.rule];
+      const title = has ? DB.strats[r.rule].label.split(' · ')[0] : r.rule;
+      const isSel = r.rule === S.strat;
+      const y22Txt = (r.y22_OOS === 0 && r.dd22 === 0) ? '<span class="dim">train</span>' : `<b>${fmtP(r.y22_OOS,1)}</b>`;
+      return `<tr data-rule="${r.rule}" class="${has ? 'click' : 'dim'}${isSel ? ' sel' : ''}" title="${has ? 'Click to view ' + r.rule : 'Summary only'}">` +
+        `<td class="l"><span class="blue" style="display:inline-block;width:10px">${isSel ? '▸' : ''}</span><span class="st-name">${title}</span><span class="st-code">${r.rule}</span></td>` +
+        `<td class="${cls(r.c5_5bp)}"><b>${fmtP(r.c5_5bp,1)}</b></td><td class="red">${r.wdd5.toFixed(1)}%</td><td><b>${r.cal5_5bp.toFixed(2)}</b></td>` +
+        `<td class="${cls(r.y22_OOS)}">${y22Txt}</td><td class="red">${r.dd22 === 0 && r.y22_OOS === 0 ? '<span class="dim">—</span>' : r.dd22.toFixed(1)+'%'}</td>` +
+        `<td class="${cls(r.y23)}">${fmtP(r.y23,1)}</td><td class="${cls(r.y24)}">${fmtP(r.y24,1)}</td><td class="${cls(r.y25)}">${fmtP(r.y25,1)}</td><td class="${cls(r.y26)}">${fmtP(r.y26,1)}</td>` +
+        `<td class="blue">${r.avg_g.toFixed(2)}/${r.gmax.toFixed(2)}×</td><td>${r.be_bp.toFixed(1)}</td>` +
+        `<td class="${cls(r.c5_2bp)}">${fmtP(r.c5_2bp,1)}</td><td class="${cls(r.c5_10bp)}">${fmtP(r.c5_10bp,1)}</td>` +
+        `<td>${r.tr_yr}</td><td>${r.cflat.toFixed(0)}%</td></tr>`;
+    }).join('') + '</tbody>';
+  tbl.querySelectorAll('tbody tr.click').forEach(tr => tr.addEventListener('click', () => { selectStrat(tr.dataset.rule); renderSum(); }));
+  tbl.querySelectorAll('thead th[data-sort]').forEach(th => th.addEventListener('click', () => {
+    const k = th.dataset.sort;
+    sumSort = (sumSort.key === k) ? { key: k, dir: -sumSort.dir } : { key: k, dir: k === 'rule' ? 1 : -1 };
+    renderSum();
+  }));
 }
 
 function calcCompRows(win) {
