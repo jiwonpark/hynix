@@ -53,7 +53,7 @@
   tr.sel td{background:#14304d;border-bottom-color:#3a78b5}
   tr.sel td:first-child{box-shadow:inset 3px 0 0 #6fcffe}
   #stratCard{padding:9px 13px;margin:10px 0 8px}
-  #stratCard .tbl-wrap{max-height:300px;margin-top:6px}
+  #stratCard .tbl-wrap{max-height:365px;margin-top:6px}
   #tblSum{font-size:10.8px}
   #tblSum th,#tblSum td{padding:3.5px 4.5px}
   #tblSum th[data-sort]{cursor:pointer;user-select:none}
@@ -1023,13 +1023,14 @@ function renderSum() {
   });
   const arr = k => sumSort.key === k ? (sumSort.dir < 0 ? ' ↓' : ' ↑') : '';
   const tbl = document.getElementById('tblSum');
-  tbl.innerHTML = '<thead><tr>' + cols.map(([k, lb, c]) => `<th class="${c}" data-sort="${k}">${lb}${arr(k)}</th>`).join('') + '</tr></thead><tbody>' +
-    rows.map(r => {
+  tbl.innerHTML = '<thead><tr><th class="dim" style="width:22px;text-align:center">#</th>' + cols.map(([k, lb, c]) => `<th class="${c}" data-sort="${k}">${lb}${arr(k)}</th>`).join('') + '</tr></thead><tbody>' +
+    rows.map((r, ri) => {
       const has = DB && DB.strats[r.rule];
       const title = has ? DB.strats[r.rule].label.split(' · ')[0] : r.rule;
       const isSel = r.rule === S.strat;
       const y22Txt = (r.y22_OOS === 0 && r.dd22 === 0) ? '<span class="dim">train</span>' : `<b>${fmtP(r.y22_OOS,1)}</b>`;
       return `<tr data-rule="${r.rule}" class="${has ? 'click' : 'dim'}${isSel ? ' sel' : ''}" title="${has ? 'Click to view ' + r.rule : 'Summary only'}">` +
+        `<td class="dim" style="text-align:center;font-weight:600;color:${isSel ? '#6fcffe' : '#7a95b5'}">${ri + 1}</td>` +
         `<td class="l"><span class="blue" style="display:inline-block;width:10px">${isSel ? '▸' : ''}</span><span class="st-name">${title}</span><span class="st-code">${r.rule}</span></td>` +
         `<td class="${cls(r.c5_5bp)}"><b>${fmtP(r.c5_5bp,1)}</b></td><td class="red">${r.wdd5.toFixed(1)}%</td><td><b>${r.cal5_5bp.toFixed(2)}</b></td>` +
         `<td class="${cls(r.y22_OOS)} yr-cell${isSel && S.yr==='2022' ? ' yr-sel' : ''}" data-yr="2022" title="View ${r.rule} · 2022">${y22Txt}</td><td class="red">${r.dd22 === 0 && r.y22_OOS === 0 ? '<span class="dim">—</span>' : r.dd22.toFixed(1)+'%'}</td>` +
