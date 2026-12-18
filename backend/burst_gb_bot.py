@@ -72,7 +72,7 @@ class BurstGbBot:
         self.conflict_checker = conflict_checker
         self.model_path = model_path
         self._lock = asyncio.Lock()
-        self._http_sem = asyncio.Semaphore(6)
+        self._http_sem = asyncio.Semaphore(3)
 
         self.state: Dict[str, Any] = self._load_state()
         self._exchange_rules: Dict[str, Tuple[Decimal, Decimal, Decimal]] = {}
@@ -175,18 +175,30 @@ class BurstGbBot:
 
     async def _get_klines_paginated(self, symbol: str, interval: str, total_bars: int) -> List[List[Any]]:
         """Fetch up to `total_bars` most recent Binance Futures klines, oldest -> newest."""
-        per_req = 1500
+        per_req = 1000
         collected: Dict[int, List[Any]] = {}
         end_time: Optional[int] = None
         remaining = max(1, int(total_bars))
-        pages = max(1, min(8, math.ceil(remaining / per_req)))
+        pages = max(1, min(10, math.ceil(remaining / per_req)))
         for _ in range(pages):
             lim = min(per_req, remaining + 2)
             params: Dict[str, Any] = {"symbol": symbol, "interval": interval, "limit": lim}
             if end_time is not None:
                 params["endTime"] = end_time
-            async with self._http_sem:
-                rows = await self.binance_client.request("GET", "/fapi/v1/klines", params=params)
+            rows = None
+            last_err: Optional[Exception] = None
+            for attempt in range(2):
+                try:
+                    async with self._http_sem:
+                        rows = await self.binance_client.request("GET", "/fapi/v1/klines", params=params)
+                    last_err = None
+                    break
+                except TimeoutError as exc:
+                    last_err = exc
+                    if attempt == 0:
+                        await asyncio.sleep(0.6)
+            if last_err is not None:
+                raise last_err
             if not isinstance(rows, list) or not rows:
                 break
             earliest = None
@@ -234,13 +246,13 @@ class BurstGbBot:
         fnd_tasks = [self._get_funding(sym, 100) for sym in ALL_SYMBOLS]
         results = await asyncio.wait_for(
             asyncio.gather(*k1h_tasks, *k5m_tasks, *fnd_tasks),
-            timeout=25.0,
+            timeout=45.0,
         )
         k1h_map = {sym: results[i] for i, sym in enumerate(ALL_SYMBOLS)}
         k5m_map = {sym: results[6 + i] for i, sym in enumerate(ALL_SYMBOLS)}
         fnd_map = {sym: results[12 + i] for i, sym in enumerate(ALL_SYMBOLS)}
 
-        feat = extract_features_from_klines(k1h_map, k5m_map, fnd_map, now_s)
+        feat = await asyncio.to_thread(extract_features_from_klines, k1h_map, k5m_map, fnd_map, now_s)
         self._live_feat = feat
         self._live_feat_ts = now_s
         self._live_feat_bar_s = int(feat["close_s"][-1])
@@ -268,12 +280,12 @@ class BurstGbBot:
         fnd_tasks = [self._get_funding(sym, 200) for sym in ALL_SYMBOLS]
         results = await asyncio.wait_for(
             asyncio.gather(*k1h_tasks, *k5m_tasks, *fnd_tasks),
-            timeout=45.0,
+            timeout=90.0,
         )
         k1h_map = {sym: results[i] for i, sym in enumerate(ALL_SYMBOLS)}
         k5m_map = {sym: results[6 + i] for i, sym in enumerate(ALL_SYMBOLS)}
         fnd_map = {sym: results[12 + i] for i, sym in enumerate(ALL_SYMBOLS)}
-        feat = extract_features_from_klines(k1h_map, k5m_map, fnd_map, now_s)
+        feat = await asyncio.to_thread(extract_features_from_klines, k1h_map, k5m_map, fnd_map, now_s)
         self._replay_cache_key = key
         self._replay_cache_ts = now_s
         self._replay_cache_feat = feat
@@ -875,4 +887,4 @@ class BurstGbBot:
         cfg = normalize_config(merged)
         feat = await self.fetch_replay_features(days_c)
         bundle = self._bundle()
-        return run_paper_replay(feat, bundle, cfg, days=days_c, fee_bps=fee_bps)
+        return await asyncio.to_thread(run_paper_replay, feat, bundle, cfg, days=days_c, fee_bps=fee_bps)
