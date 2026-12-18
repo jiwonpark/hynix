@@ -1,0 +1,13 @@
+signal,right_hrs_pct,wrong_hrs_pct,flat_hrs_pct,hit_rate_when_active,net_log_pct_of_oracle
+ag4h_cont,38.9,36.2,25.0,51.8,5.23
+endpoint_risk,48.3,45.0,6.7,51.8,5.61
+rm4h_cont_ema_nc,48.1,45.2,6.8,51.6,3.04
+agree_together,42.8,40.2,17.1,51.6,6.16
+agree_risk,40.4,38.1,21.5,51.5,5.6
+rm4h_ema_nc,48.0,45.3,6.7,51.4,3.4
+rm4h_tsl20,43.8,41.4,14.8,51.4,3.28
+ag4h_nochase,38.9,37.0,24.1,51.3,5.09
+tactical_risk,47.5,45.0,7.5,51.3,1.63
+rm4h_cont,48.9,46.7,4.4,51.1,2.95
+rm4h_hys10,46.5,44.4,9.1,51.1,4.21
+together_risk,46.1,45.4,8.5,50.4,4.68
