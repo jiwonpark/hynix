@@ -284,7 +284,8 @@ HTML = r"""<!doctype html>
       </select>
       <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkChan" checked /> Donchian bands</label>
       <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkReg" checked /> Daily regime tint</label>
-      <span style="font-size:12px;color:#9db4ce"><span class="green">▷</span><span class="red">▷</span> Entry · ◁ Exit</span>
+      <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkSig" checked /> Signals (<span class="green">▲</span>/<span class="red">▼</span> entry · <span class="blue">◆</span> exit)</label>
+      <span style="font-size:12px;color:#9db4ce"><span class="green">▷</span><span class="red">▷</span> Fill in · ◁ Fill out</span>
       <span style="margin-left:auto" class="row" id="chips"></span>
     </div>
 
@@ -337,6 +338,11 @@ HTML = r"""<!doctype html>
   </section>
 
   <details class="box">
+    <summary>All entry &amp; exit signals · <span id="sigCount">0</span> <span class="dim" style="font-weight:400;font-size:12px">(pre-account, click any row to jump)</span></summary>
+    <div class="tbl-wrap"><table id="tblSigs"></table></div>
+  </details>
+
+  <details class="box">
     <summary>Trade history · <span id="trCount">0</span></summary>
     <div class="tbl-wrap"><table id="tblTrades"></table></div>
   </details>
@@ -369,10 +375,10 @@ const pCls = v => v > 0 ? 'green' : v < 0 ? 'red' : 'dim';
 let DB = null;
 const S = {
   coin: 'ETH', rule: 'atsl_nc24_10', size: 'v10', lag: 5, feeBp: 5,
-  triMode: 'all', showChan: true, showReg: true,
+  triMode: 'all', showChan: true, showReg: true, showSig: true,
   maOn: [false, false, false, false, false, false, false, false], // off by default so Donchian + dMA32 stand out clearly
-  tLeft: 0, tRight: 1, sim: null, hoverIdx: -1, hoverTrade: -1, selTrade: -1,
-  drag: null, hitTris: [], hitMarkers: [], geom: null, portCase: 'base'
+  tLeft: 0, tRight: 1, sim: null, hoverIdx: -1, hoverTrade: -1, hoverSig: null, selTrade: -1,
+  drag: null, hitTris: [], hitMarkers: [], hitSigs: [], geom: null, portCase: 'base'
 };
 
 function fmtKST(relMin) {
@@ -498,7 +504,7 @@ function simulateCoin() {
   let cash = 1000.0, high = 1000.0, dd = 0.0, fees = 0.0, fund = 0.0;
   let pos = null; // {qty, side, entry, sigM, execM, entryFee, fnd}
   let wins = 0, nc = 0, winSum = 0, lossSum = 0, longNet = 0, shortNet = 0;
-  const trades = [], sigs = [], skips = [], stops = [];
+  const trades = [], sigs = [], exitSigs = [], skips = [], stops = [];
   const eqArr = new Float64Array(n), posArr = new Float64Array(n), wtArr = new Float64Array(n);
   const stopLine = new Float64Array(n).fill(NaN), ddSig = new Float64Array(n).fill(NaN);
   let curSig = 0, rawSig = 0, cd = 0, waitReg = false, prevRg = 0, refPx = 0, dist = 0, entV24 = 0.03;
@@ -520,6 +526,7 @@ function simulateCoin() {
 
     // Raw signal state (strictly independent of open position)
     const rg = reg[i], z1 = z1h[i], z24 = zret24[i], v24 = vol24[i];
+    const beforeSig = curSig;
     let nextSig = curSig, hitStop = false;
     if (meta.kind === 'always') {
       if (rg !== prevRg) { cd = 0; if (curSig !== rg) curSig = 0; }
@@ -574,7 +581,14 @@ function simulateCoin() {
         stopLine[i] = nextSig === 1 ? refPx * (1 - dist) : refPx * (1 + dist);
       }
     }
-    if (nextSig !== 0 && nextSig !== curSig) sigs.push([bm, nextSig, i]);
+    if (beforeSig !== 0 && nextSig !== beforeSig) {
+      const exReason = hitStop ? 'stop' : (rg !== beforeSig ? 'regime' : 'donchian');
+      exitSigs.push({ m: bm, i, kind: 'exit', side: beforeSig, px: cl, reason: exReason, z1, z24, rg });
+    }
+    if (nextSig !== 0 && nextSig !== beforeSig) {
+      const entReason = meta.kind === 'always' ? 'regime' : 'breakout';
+      sigs.push({ m: bm, i, kind: 'entry', side: nextSig, px: cl, reason: entReason, z1, z24, rg });
+    }
     curSig = nextSig;
 
     if (i >= n - 1) continue;
@@ -633,7 +647,7 @@ function simulateCoin() {
     ending, netPct: (ending / 1000 - 1) * 100, dd, fees, fund,
     grossPrice: (ending - 1000) + fees - fund,
     nc, wins, winRate: nc ? 100 * wins / nc : 0, winSum, lossSum, longNet, shortNet,
-    trades, sigs, eqArr, posArr, wtArr,
+    trades, sigs, exitSigs, eqArr, posArr, wtArr,
     endPos: pos ? pos.qty * pos.side : 0
   };
 }
@@ -683,7 +697,8 @@ function renderStats() {
     <span class="chip">Peak weight ${maxWt.toFixed(1)}%</span>
     ${r.stops.length ? `<span class="chip r">✖ Stop exits ${r.stops.length}</span>` : ''}
     ${r.skips.length ? `<span class="chip" style="border-color:#7a5a1e;color:#f5b041">× Delayed/skipped ${r.skips.length}</span>` : ''}
-    <span class="chip">Signals ${r.sigs.length}</span>
+    <span class="chip g">▲ Entries ${r.sigs.length}</span>
+    <span class="chip" style="border-color:#2c5e7a;color:#6fcffe">◆ Exits ${r.exitSigs.length}</span>
     <span class="chip">End ${fmtUsd(r.endPos, dec > 3 ? 1 : 3)} ${S.coin}</span>
   `;
 }
@@ -830,15 +845,35 @@ function draw() {
     }
   }
 
-  // Raw signal triangles ▲ / ▼ at exact close m
-  for (const [sm, sd, bi] of sim.sigs) {
-    if (sm < tL || sm > tR) continue;
-    const x = xOf(sm), r = Math.min(4.2, Math.max(2.2, pxPerBar * 0.28));
-    ctx.fillStyle = sd > 0 ? GREEN : RED;
-    ctx.beginPath();
-    if (sd > 0) { const y = py(cf.l[bi]) + r + 3; ctx.moveTo(x, y - r); ctx.lineTo(x + r * 0.85, y + r * 0.65); ctx.lineTo(x - r * 0.85, y + r * 0.65); }
-    else { const y = py(cf.h[bi]) - r - 3; ctx.moveTo(x, y + r); ctx.lineTo(x + r * 0.85, y - r * 0.65); ctx.lineTo(x - r * 0.85, y - r * 0.65); }
-    ctx.closePath(); ctx.fill();
+  // Entry (▲/▼) and Exit (◆) pre-account signal markers at exact close m (with dark halo)
+  S.hitSigs = [];
+  if (S.showSig) {
+    const rE = Math.min(7.0, Math.max(5.0, pxPerBar * 0.45));
+    for (const sg of sim.sigs) {
+      if (sg.m < tL || sg.m > tR) continue;
+      const x = xOf(sg.m);
+      const y = sg.side > 0 ? py(cf.l[sg.i]) + rE + 5 : py(cf.h[sg.i]) - rE - 5;
+      ctx.beginPath();
+      if (sg.side > 0) { ctx.moveTo(x, y - rE); ctx.lineTo(x + rE * 0.9, y + rE * 0.72); ctx.lineTo(x - rE * 0.9, y + rE * 0.72); }
+      else { ctx.moveTo(x, y + rE); ctx.lineTo(x + rE * 0.9, y - rE * 0.72); ctx.lineTo(x - rE * 0.9, y - rE * 0.72); }
+      ctx.closePath();
+      ctx.strokeStyle = '#06101e'; ctx.lineWidth = 2.0; ctx.stroke();
+      ctx.fillStyle = sg.side > 0 ? GREEN : RED; ctx.fill();
+      S.hitSigs.push({ sg, x, y });
+    }
+    const rX = Math.min(6.0, Math.max(4.4, pxPerBar * 0.38));
+    for (const sg of sim.exitSigs) {
+      if (sg.m < tL || sg.m > tR) continue;
+      const x = xOf(sg.m);
+      const y = sg.side > 0 ? py(cf.h[sg.i]) - rX - 5 : py(cf.l[sg.i]) + rX + 5;
+      const col = sg.reason === 'stop' ? RED : sg.reason === 'regime' ? BLUE : '#dce2ef';
+      ctx.beginPath();
+      ctx.moveTo(x, y - rX); ctx.lineTo(x + rX, y); ctx.lineTo(x, y + rX); ctx.lineTo(x - rX, y);
+      ctx.closePath();
+      ctx.strokeStyle = '#06101e'; ctx.lineWidth = 2.0; ctx.stroke();
+      ctx.fillStyle = col; ctx.fill();
+      S.hitSigs.push({ sg, x, y });
+    }
   }
 
   // Fill outline arrows ▷ / ◁ at exact m + lag
@@ -879,8 +914,8 @@ function draw() {
     }
     ctx.stroke(); ctx.restore();
   }
-  // Red ✖ markers for stop-loss exits & amber × for skipped chase entries
-  if (sim.stops.length) {
+  // Red ✖ markers for stop-loss exits (only when signals toggle is off; otherwise ◆ marks all exits cleanly)
+  if (!S.showSig && sim.stops.length) {
     ctx.fillStyle = RED; ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (const [sm, spx] of sim.stops) {
       if (sm < tL || sm > tR) continue;
@@ -1030,6 +1065,33 @@ function drawHistogram() {
 
 function fmtQty(q) { return q >= 100 ? q.toFixed(0) : q >= 10 ? q.toFixed(1) : q.toFixed(3); }
 
+function renderSigTable() {
+  const dec = S.sim.cf.dec;
+  const all = [...S.sim.sigs, ...S.sim.exitSigs].sort((a, b) => b.m - a.m || (a.kind === 'entry' ? -1 : 1));
+  document.getElementById('sigCount').textContent = all.length;
+  document.getElementById('tblSigs').innerHTML = `<thead><tr><th class="l">Signal</th><th class="l">Reason</th><th class="l">Close (KST)</th><th>Price</th><th>z1h</th><th>z24h</th><th class="l">Regime</th></tr></thead><tbody>` +
+    all.slice(0, 600).map((sg, idx) => {
+      const lbl = sg.kind === 'entry' ? (sg.side > 0 ? '▲ ENTRY LONG' : '▼ ENTRY SHORT') : (sg.side > 0 ? '◆ EXIT LONG' : '◆ EXIT SHORT');
+      const cls = sg.kind === 'entry' ? (sg.side > 0 ? 'green' : 'red') : (sg.reason === 'stop' ? 'red' : sg.reason === 'regime' ? 'blue' : '');
+      const rgT = sg.rg > 0 ? 'BULL' : sg.rg < 0 ? 'BEAR' : 'MIXED';
+      return `<tr class="click" data-sm="${sg.m}">
+        <td class="l ${cls}"><b>${lbl}</b></td>
+        <td class="l">${sg.reason}</td>
+        <td class="l">${fmtKST(sg.m)}</td>
+        <td>${sg.px.toFixed(dec)}</td>
+        <td>${sg.z1>=0?'+':''}${sg.z1.toFixed(2)}σ</td>
+        <td>${sg.z24>=0?'+':''}${sg.z24.toFixed(2)}σ</td>
+        <td class="l ${pCls(sg.rg)}">${rgT}</td>
+      </tr>`;
+    }).join('') + '</tbody>';
+  document.querySelectorAll('#tblSigs tr.click').forEach(tr => tr.addEventListener('click', () => {
+    const sm = Number(tr.dataset.sm), half = 60 * 72;
+    S.tLeft = Math.max(DB.t[0], sm - half); S.tRight = Math.min(DB.t[DB.t.length - 1], S.tLeft + half * 2);
+    ['7','30','90','All'].forEach(k => document.getElementById('z'+k).setAttribute('aria-pressed','false'));
+    draw(); document.getElementById('explorer').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
+}
+
 function renderTradeTable() {
   const trs = S.sim.trades, dec = S.sim.cf.dec;
   document.getElementById('trCount').textContent = trs.length;
@@ -1129,7 +1191,7 @@ function focusTrade(ti) {
 function recompute(resetZoom) {
   S.sim = simulateCoin();
   S.selTrade = -1; S.hoverTrade = -1;
-  renderStats(); drawHistogram(); renderTradeTable();
+  renderStats(); drawHistogram(); renderSigTable(); renderTradeTable();
   if (resetZoom) setZoomDays(90); else draw();
 }
 
@@ -1161,8 +1223,12 @@ cv.addEventListener('mousemove', ev => {
     document.getElementById('selLine').textContent =
       `Closed 1h bar ending ${fmtKST(DB.t[bi])} KST · O ${cf.o[bi].toFixed(dec)} H ${cf.h[bi].toFixed(dec)} L ${cf.l[bi].toFixed(dec)} C ${cf.c[bi].toFixed(dec)} · z24 ${S.sim.zret24[bi]>=0?'+':''}${S.sim.zret24[bi].toFixed(2)}σ · Eq ${S.sim.eqArr[bi].toFixed(2)} USDT · Wt ${(S.sim.wtArr[bi]*100).toFixed(1)}%`;
   }
+  let hitSg = null, bestSgD = 10;
+  for (const mk of S.hitSigs) { const d = Math.hypot(mk.x - mx, mk.y - my); if (d < bestSgD) { bestSgD = d; hitSg = mk.sg; } }
   let hit = -1, bestD = 12;
-  for (const mk of S.hitMarkers) { const d = Math.hypot(mk.x - mx, mk.y - my); if (d < bestD) { bestD = d; hit = mk.ti; } }
+  if (!hitSg) {
+    for (const mk of S.hitMarkers) { const d = Math.hypot(mk.x - mx, mk.y - my); if (d < bestD) { bestD = d; hit = mk.ti; } }
+  }
   if (hit < 0 && my >= S.geom.yP && my <= S.geom.yP + S.geom.pH) {
     for (let k = S.hitTris.length - 1; k >= 0; k--) {
       const t = S.hitTris[k];
@@ -1179,7 +1245,24 @@ cv.addEventListener('mousemove', ev => {
       }
     }
   }
-  S.hoverTrade = hit; showTip(hit >= 0 ? S.sim.trades[hit] : null, mx, my); draw();
+  if (hitSg) {
+    S.hoverTrade = -1;
+    const box = document.getElementById('tradeTip'), dec = S.sim.cf.dec;
+    const lbl = hitSg.kind === 'entry' ? (hitSg.side > 0 ? '▲ ENTRY SIGNAL · LONG' : '▼ ENTRY SIGNAL · SHORT') : (hitSg.side > 0 ? '◆ EXIT SIGNAL · LONG' : '◆ EXIT SIGNAL · SHORT');
+    const cls = hitSg.kind === 'entry' ? (hitSg.side > 0 ? 'green' : 'red') : (hitSg.reason === 'stop' ? 'red' : hitSg.reason === 'regime' ? 'blue' : '');
+    const rgT = hitSg.rg > 0 ? 'BULL' : hitSg.rg < 0 ? 'BEAR' : 'MIXED';
+    box.hidden = false;
+    box.innerHTML = `<strong class="${cls}">${lbl}</strong><br>` +
+      `<span class="dim">Reason:</span> <b>${hitSg.reason}</b> · <span class="dim">Regime:</span> <b class="${pCls(hitSg.rg)}">${rgT}</b><br>` +
+      `<span class="dim">Signal close:</span> <b>${fmtKST(hitSg.m)} KST</b> @ ${hitSg.px.toFixed(dec)}<br>` +
+      `<span class="dim">z1h:</span> ${hitSg.z1>=0?'+':''}${hitSg.z1.toFixed(2)}σ · <span class="dim">z24h:</span> ${hitSg.z24>=0?'+':''}${hitSg.z24.toFixed(2)}σ`;
+    const wrap = document.getElementById('canvasWrap').getBoundingClientRect();
+    box.style.left = Math.min(wrap.width - 280, Math.max(8, mx + 14)) + 'px';
+    box.style.top = (my - 110 >= 26 ? my - 110 : my + 18) + 'px';
+    draw();
+  } else {
+    S.hoverTrade = hit; showTip(hit >= 0 ? S.sim.trades[hit] : null, mx, my); draw();
+  }
 });
 cv.addEventListener('click', () => { if (S.drag && S.drag.moved) return; if (S.hoverTrade >= 0) { S.selTrade = S.hoverTrade; renderTradeTable(); draw(); } });
 cv.addEventListener('mouseleave', () => { S.hoverIdx = -1; S.hoverTrade = -1; showTip(null); draw(); });
@@ -1193,6 +1276,7 @@ document.getElementById('selFee').addEventListener('change', e => { S.feeBp = Nu
 document.getElementById('selTri').addEventListener('change', e => { S.triMode = e.target.value; draw(); });
 document.getElementById('chkChan').addEventListener('change', e => { S.showChan = e.target.checked; draw(); });
 document.getElementById('chkReg').addEventListener('change', e => { S.showReg = e.target.checked; draw(); });
+document.getElementById('chkSig').addEventListener('change', e => { S.showSig = e.target.checked; draw(); });
 document.getElementById('selHm').addEventListener('change', renderHeatmap);
 document.getElementById('z7').addEventListener('click', () => setZoomDays(7));
 document.getElementById('z30').addEventListener('click', () => setZoomDays(30));
