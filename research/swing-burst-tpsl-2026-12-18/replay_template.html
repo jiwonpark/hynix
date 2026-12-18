@@ -21,16 +21,16 @@
   #plan{background:#0e192a;border:1px solid #203149;border-radius:10px;padding:9px 14px;margin-bottom:10px}
   .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:10px 0}
   @media(max-width:900px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
-  .stats>div{background:#0e192a;border:1px solid #203149;border-radius:10px;padding:10px 14px}
+  .stats>div{background:#0e192a;border:1px solid #203149;border-radius:10px;padding:10px 12px;min-width:0}
   .stats small{display:block;font-size:11.5px;color:#8fa6c2}
   .stats b{display:block;font-size:21px;margin:2px 0}
-  .stats .sub{display:block;font-size:11.5px;color:#8fa6c2}
+  .stats .sub{display:block;font-size:11px;color:#8fa6c2;line-height:1.35}
   .green{color:#4cdeac}.red{color:#ff8291}.amber{color:#f5b041}.blue{color:#6fcffe}.dim{color:#8fa6c2}
   .card{background:#0e192a;border:1px solid #203149;border-radius:10px;padding:12px 15px;margin:14px 0}
   .card h2{margin:0;font-size:15.5px}
   .cv-wrap{position:relative;margin-top:8px}
   canvas{width:100%;display:block;border-radius:6px}
-  #expCanvas{height:600px;cursor:crosshair}
+  #expCanvas{height:624px;cursor:crosshair}
   #histCanvas{height:240px;margin-top:6px}
   #eqCanvas{height:325px;margin-top:6px}
   #floatTip{position:absolute;pointer-events:none;display:none;background:rgba(9,16,28,0.95);border:1px solid #355075;border-radius:8px;padding:8px 11px;font-size:12px;line-height:1.45;color:#ebeff9;box-shadow:0 8px 24px rgba(0,0,0,0.45);z-index:10;min-width:255px}
@@ -42,8 +42,8 @@
   .hstrip small{display:block;color:#8fa6c2;font-size:10.5px}
   .hstrip strong{font-size:12.5px;color:#ebeff9}
   .tbl-wrap{overflow-x:auto;margin-top:8px;max-height:360px;overflow-y:auto}
-  table{width:100%;border-collapse:collapse;font-size:12px}
-  th,td{padding:5px 8px;border-bottom:1px solid #18273b;text-align:right;white-space:nowrap}
+  table{width:100%;border-collapse:collapse;font-size:11px}
+  th,td{padding:4px 5px;border-bottom:1px solid #18273b;text-align:right;white-space:nowrap}
   th:first-child,td:first-child,th.l,td.l{text-align:left}
   th{color:#8fa6c2;font-weight:500;position:sticky;top:0;background:#0e1827}
   tr.click{cursor:pointer}
@@ -343,19 +343,20 @@ function drawReplay() {
   const t = DB.rec.t, cp = DB.rec.coins[S.coin], sc = cp.sc;
   const st = DB.strats[S.strat].rec, wt = st.w[S.coin], legs = st.legs[S.coin];
   const cmp = DB.strats['kelly_p20'].rec, step = 60;
-  const padL = 10, padR = 116, top = 8, bot = 26, gap = 8;
-  const pW = W - padL - padR, pH = 330, aH = 74, eH = H - top - pH - aH - 2 * gap - bot;
+  const padL = 10, padR = 116, top = 36, bot = 26, gap = 8;
+  const pW = W - padL - padR, pH = 324, aH = 74, eH = H - top - pH - aH - 2 * gap - bot;
   const yP = top, yA = yP + pH + gap, yE = yA + aH + gap;
   const tL = S.tL, tR = S.tR, span = Math.max(60, tR - tL);
   const xOf = m => padL + ((m - tL) / span) * pW, mOf = x => tL + ((x - padL) / pW) * span;
   const i0 = Math.max(0, Math.floor((tL - t[0]) / step) - 1), i1 = Math.min(t.length - 1, Math.ceil((tR - t[0]) / step) + 1);
   S.geom = { padL, pW, yP, pH, xOf, mOf };
 
+  const cmpScale = (i0 > 0 && cmp.eq[i0] > 0) ? (st.eq[i0] / cmp.eq[i0]) : 1.0;
   let pMin = Infinity, pMax = -Infinity, eMin = Infinity, eMax = -Infinity, wMax = 0.25;
   for (let i = i0; i <= i1; i++) {
     if (cp.l[i] < pMin) pMin = cp.l[i]; if (cp.h[i] > pMax) pMax = cp.h[i];
     if (st.eq[i] < eMin) eMin = st.eq[i]; if (st.eq[i] > eMax) eMax = st.eq[i];
-    if (S.cmp && S.strat !== 'kelly_p20') { if (cmp.eq[i] < eMin) eMin = cmp.eq[i]; if (cmp.eq[i] > eMax) eMax = cmp.eq[i]; }
+    if (S.cmp && S.strat !== 'kelly_p20') { const cv_ = cmp.eq[i] * cmpScale; if (cv_ < eMin) eMin = cv_; if (cv_ > eMax) eMax = cv_; }
     wMax = Math.max(wMax, Math.abs(wt[i]));
   }
   const pPad = (pMax - pMin) * 0.09 || 1; const rawLo = pMin, rawHi = pMax; pMin -= pPad; pMax += pPad;
@@ -488,7 +489,7 @@ function drawReplay() {
   clip(yE, eH);
   if (S.cmp && S.strat !== 'kelly_p20') {
     ctx.strokeStyle = 'rgba(147,169,195,0.55)'; ctx.lineWidth = 1.2; ctx.setLineDash([4, 3]); ctx.beginPath();
-    for (let i = i0; i <= i1; i++) i === i0 ? ctx.moveTo(xOf(t[i]), ey(cmp.eq[i])) : ctx.lineTo(xOf(t[i]), ey(cmp.eq[i]));
+    for (let i = i0; i <= i1; i++) i === i0 ? ctx.moveTo(xOf(t[i]), ey(cmp.eq[i] * cmpScale)) : ctx.lineTo(xOf(t[i]), ey(cmp.eq[i] * cmpScale));
     ctx.stroke(); ctx.setLineDash([]);
   }
   ctx.strokeStyle = BLUE; ctx.lineWidth = 1.8; ctx.beginPath();
@@ -586,7 +587,8 @@ function drawReplay() {
   const spanD = span / 1440;
   const spanTxt = spanD >= 2 ? `${spanD.toFixed(spanD < 10 ? 1 : 0)}d` : `${(span/60).toFixed(0)}h`;
   const rngPct = rawLo > 0 ? ((rawHi / rawLo - 1) * 100).toFixed(1) : '0';
-  lbl(yP - 4, `${S.coin}USDT · 1h · ${spanTxt} · H/L +${rngPct}% (${fmtPx(rawLo, sc)}–${fmtPx(rawHi, sc)}) · hover = cursor-anchored % & time grid`);
+  ctx.font = '10.5px system-ui'; ctx.fillStyle = '#9bb2cc'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText(`${S.coin}USDT · 1h · ${spanTxt} · H/L +${rngPct}% (${fmtPx(rawLo, sc)}–${fmtPx(rawHi, sc)}) · hover = cursor-anchored % & time grid`, padL, 4);
   if (S.showMA && cp.ma) {
     const hiIdx = hovering ? S.rHover : i1;
     const items = [
@@ -596,14 +598,13 @@ function drawReplay() {
       [`SMA16d ${fmtPx(cp.ma.s384[hiIdx], sc)}`, '#ff9f66'],
       [`SMA32d ${fmtPx(cp.ma.s768[hiIdx], sc)}`, '#dce8f8'],
     ];
-    let lx = padL + 6; const ly = yP + 20;
-    const totW = items.reduce((a, [tx]) => a + ctx.measureText(tx).width + 12, 0);
-    ctx.fillStyle = 'rgba(10,17,29,0.78)'; ctx.fillRect(padL + 2, ly - 1, totW, 13);
+    let lx = padL; const ly = 19;
     ctx.textBaseline = 'top'; ctx.textAlign = 'left';
     for (const [tx, col] of items) { ctx.fillStyle = col; ctx.fillText(tx, lx, ly); lx += ctx.measureText(tx).width + 12; }
   }
   lbl(yA, `Top strip = Oracle dir · Bottom strip = Strategy dir · Bars = ${S.coin} weight (green = aligned, red = opposite)`);
-  lbl(yE - 4, `Exact trim.so 6-coin equity (blue)` + (S.cmp && S.strat !== 'kelly_p20' ? ' vs kelly_p20 (dashed)' : '') + ` · End ${st.eq[i1].toFixed(1)} USDT`);
+  const winRet = st.eq[i0] > 0 ? (st.eq[i1] / st.eq[i0] - 1) * 100 : 0;
+  lbl(yE - 4, `6-coin equity (blue)` + (S.cmp && S.strat !== 'kelly_p20' ? ` vs kelly_p20 (dashed${i0>0?', rebased':''})` : '') + ` · ${fmtP(winRet,1)} in view · End ${st.eq[i1].toFixed(1)} USDT`);
 
   // Dynamic X-axis time labels (anchored to cursor when hovering, KST dates when idle)
   const fmtAbsT = tm => {
@@ -662,6 +663,9 @@ function drawReplay() {
     }
     const curDiff = inP1 && cp.c[i] > 0 ? ` · Cursor ${fmtPx(refP, sc)} (<span class="${cls(refP-cp.c[i])}">${fmtRelPct(refP, cp.c[i])}</span> vs close)` : '';
     document.getElementById('expTip').innerHTML = `<b>${fmtKST(t[i])} KST</b> · ${S.coin} ${fmtPx(cp.c[i], sc)}${curDiff} · Wt <b class="${cls(wt[i])}">${fmtP(wt[i]*100,1)}</b> · Gross <b class="${st.gr[i]>=4?'amber':'blue'}">${st.gr[i].toFixed(2)}×</b> · Eq <b class="blue">${st.eq[i].toFixed(1)} USDT</b>`;
+  } else {
+    const i = i1;
+    document.getElementById('expTip').innerHTML = `<span class="dim">End of view:</span> <b>${fmtKST(t[i])} KST</b> · ${S.coin} ${fmtPx(cp.c[i], sc)} · Wt <b class="${cls(wt[i])}">${fmtP(wt[i]*100,1)}</b> · Gross <b class="${st.gr[i]>=4?'amber':'blue'}">${st.gr[i].toFixed(2)}×</b> · Eq <b class="blue">${st.eq[i].toFixed(1)} USDT</b>`;
   }
   // Floating PnL triangle tooltip
   const ft = document.getElementById('floatTip');
@@ -691,14 +695,14 @@ function drawReplay() {
 
 function renderLegsTable() {
   const legs = DB.strats[S.strat].rec.legs[S.coin], sc = DB.rec.coins[S.coin].sc;
-  document.getElementById('tblLegs').innerHTML = `<thead><tr><th>#</th><th class="l">Side</th><th class="l">Entry (KST)</th><th class="l">Exit (KST)</th><th>Hold</th><th>Entry Px</th><th>Exit Px</th><th>Move %</th><th>Avg Wt</th><th>Rebal</th><th>Price</th><th>Fund</th><th>Fees</th><th>Before Fee</th><th>After Fee</th><th>Eq %</th></tr></thead><tbody>` +
+  document.getElementById('tblLegs').innerHTML = `<thead><tr><th>#</th><th class="l">Side</th><th class="l">Entry</th><th class="l">Exit</th><th>Hold</th><th>In Px</th><th>Out Px</th><th>Move</th><th>Wt</th><th>Reb</th><th>Price</th><th>Fund</th><th>Fees</th><th>Before</th><th>After</th><th>Eq%</th></tr></thead><tbody>` +
     legs.slice().reverse().map((lg, ri) => {
       const i = legs.length - 1 - ri;
       const [d, ma, mb, p0, p1, pp, fp, cf, eq0, aw, reb, isOpen] = lg;
       const bf = pp + fp, af = bf - cf, afP = eq0 > 0 ? 100 * af / eq0 : 0;
       const durH = (mb - ma) / 60, durS = durH >= 48 ? `${(durH/24).toFixed(1)}d` : `${durH.toFixed(0)}h`;
       const rawM = d * (p1 / p0 - 1) * 100;
-      return `<tr class="click" onclick="zoomToLeg(${i})"><td>${i+1}</td><td class="l ${d>0?'green':'red'}"><b>${d>0?'LONG':'SHORT'}</b>${isOpen?'*':''}</td><td class="l">${fmtKST(ma)}</td><td class="l">${fmtKST(mb)}</td><td>${durS}</td><td>${fmtPx(p0,sc)}</td><td>${fmtPx(p1,sc)}</td><td class="${cls(rawM)}">${fmtP(rawM)}</td><td>${fmtP(aw,1)}</td><td>${reb}</td><td class="${cls(pp)}">${fmtU(pp)}</td><td class="${cls(fp)}">${fmtU(fp)}</td><td class="dim">-$${cf.toFixed(2)}</td><td class="${cls(bf)}">${fmtU(bf)}</td><td class="${cls(af)}"><b>${fmtU(af)}</b></td><td class="${cls(afP)}">${fmtP(afP)}</td></tr>`;
+      return `<tr class="click" onclick="zoomToLeg(${i})"><td>${i+1}</td><td class="l ${d>0?'green':'red'}"><b>${d>0?'LONG':'SHORT'}</b>${isOpen?'*':''}</td><td class="l">${fmtKST(ma).slice(2)}</td><td class="l">${fmtKST(mb).slice(2)}</td><td>${durS}</td><td>${fmtPx(p0,sc)}</td><td>${fmtPx(p1,sc)}</td><td class="${cls(rawM)}">${fmtP(rawM)}</td><td>${fmtP(aw,1)}</td><td>${reb}</td><td class="${cls(pp)}">${fmtU(pp)}</td><td class="${cls(fp)}">${fmtU(fp)}</td><td class="dim">-$${cf.toFixed(2)}</td><td class="${cls(bf)}">${fmtU(bf)}</td><td class="${cls(af)}"><b>${fmtU(af)}</b></td><td class="${cls(afP)}">${fmtP(afP)}</td></tr>`;
     }).join('') + '</tbody>';
 }
 
@@ -924,7 +928,7 @@ expCv.addEventListener('wheel', e => {
   const r = expCv.getBoundingClientRect(), m = S.geom.mOf(e.clientX - r.left);
   const f = e.deltaY > 0 ? 1.25 : 0.8, t = DB.rec.t, lo = t[0], hi = t[t.length - 1];
   const nL = Math.max(lo, m - (m - S.tL) * f), nR = Math.min(hi, m + (S.tR - m) * f);
-  if (nR - nL >= 48 * 60) { S.tL = nL; S.tR = nR; drawReplay(); }
+  if (nR - nL >= 48 * 60) { S.tL = nL; S.tR = nR; [['z14',14],['z30',30],['z90',90],['zAll',360]].forEach(([id]) => document.getElementById(id).setAttribute('aria-pressed', 'false')); if (nR - nL >= hi - lo - 120) document.getElementById('zAll').setAttribute('aria-pressed', 'true'); drawReplay(); }
 }, { passive: false });
 
 document.querySelectorAll('button[data-hk]').forEach(b => b.addEventListener('click', () => {
