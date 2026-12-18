@@ -202,42 +202,7 @@ def main():
     sum_df = pd.read_csv(BASE / "burst_5yr_oos_summary.csv").sort_values("cal5_5bp", ascending=False)
     sum_json = sum_df.round(2).to_json(orient="records")
 
-    src_py = (TMPL / "build_replay.py").read_text(encoding="utf-8")
-    m = re.search(r'html = r"""(.*?)"""', src_py, re.S)
-    assert m is not None
-    html = m.group(1)
-
-    repls = [
-        ("Crypto · 3-Engine Unified Replay &amp; PnL Triangles", "Crypto · Short-Burst Volatility Sniper (5× · Zero ML) &amp; Blind 2022 OOS"),
-        ("3-Engine Unified Replay &nbsp; · &nbsp; All 6 Coins &nbsp; · &nbsp; Exact <code>trim.so</code> (<code>lev = 5</code>) &nbsp; · &nbsp; 60 Audited Accounts", "Short-Burst Volatility Sniper &nbsp; · &nbsp; Zero ML &nbsp; · &nbsp; 24h–48h Holds &nbsp; · &nbsp; <code>lev = 5</code> &nbsp; · &nbsp; True 29d Warmup &nbsp; · &nbsp; Blind 2022 OOS"),
-        ("Calmar 6.01 @ 4.15× · Max UW 154d @ 0.5× · 20/20 strict &lt;5×", "2022 OOS +113.7% · 5-yr +167.0% · Calmar 3.91 (Hybrid 4.78) · 0 Dead"),
-        ("3-Engine (Room + Endpoint + Funding Carry) · Unified Replay", "Short-Burst Volatility Sniper · Unified Replay (24h–48h Holds)"),
-        (
-            "Every contiguous directional trade leg is drawn with a <b>shaded PnL triangle</b> anchored to its exact entry/exit minute (green = net profit after fee, red = net loss after fee). Hover any triangle for the exact <b>Before Fee</b> (<code>Price + Fund</code>) and <b>After Fee</b> breakdown, or click any row in the <b>All Trade Legs</b> table to zoom right to it.\n    <i>Offline research only; all 3 windows are in-sample.</i>",
-            "<b>True short-burst trading (ZERO ML):</b> <code>rb_b4rm_48h_kel</code> stays flat <b>65.4% of the time per coin</b> and enters only on a <code>4h &gt; 2.0σ</code> move with <code>4h vol &gt; 2.0×</code> 7d median aligned with causal <code>room_1h</code>, holding an exact <b>48h</b> (locked risk-size <code>baskets.risks × 2.5 × Kelly 1/σ²</code>, cap <code>2.5×</code>). Every leg renders with a <b>shaded PnL triangle</b>, <b>5 zero-warmup MAs</b>, <b>rebalance ticks</b>, <b><code>▲/▼/◆</code> markers</b>, <b><code>ZigZag(2%)</code> oracle</b> (ex-post), and exact <b>Before/After-Fee</b> hover tooltip. <i>Offline research only; 2022 is blind OOS, 2023–2026 are in-sample with true 29d warmup.</i>",
-        ),
-        ("All 20 3-Engine Carry Blends (Sorted by Calmar)", "All 19 Frozen Short-Burst Strategies &amp; Benchmarks (5-Year True Warmup + Blind 2022 OOS)"),
-        ("60 audited <code>base</code> accounts · max err 2.62e-09 USDT · 20/20 all-3-pos · <code>grossMax &lt; 5.0×</code> = strict margin headroom", "16/19 positive in blind 2022 OOS · 15/19 positive in 5/5 years · 57/57 audited (max err 1.10e-09) · 0 dead · 0 forced trims"),
-        ("Recent 360d &amp; 3-Win CAGR", "Blind 2022 OOS &amp; 5-Yr CAGR"),
-        ("CAGR <strong style=\"color:#ebeff9\">${fmtP(m.cagr)}</strong>", "5-yr CAGR <strong style=\"color:#ebeff9\">${fmtP(m.cagr)}</strong>"),
-        ("Worst Stress DD &amp; Calmar", "Worst 5-Yr DD &amp; Calmar"),
-        ("3-Window Equity &amp; Underwater Drawdown", "4-Window Equity &amp; Underwater Drawdown (incl. Blind 2022 OOS)"),
-        ('<button data-wk="older" aria-pressed="false">Older 700d</button>', '<button data-wk="oos22" aria-pressed="false">2022 OOS</button>\n          <button data-wk="older" aria-pressed="false">Older 700d</button>'),
-        ("Top Worst Drawdown Episodes (Selected Strategy · Daily MTM, All 3 Windows)", "Top Worst Drawdown Episodes (Selected Strategy · Daily MTM, All 4 Windows)"),
-        ("strat: 'kel20_c14_033'", "strat: 'rb_b4rm_48h_kel'"),
-        ("setZoom(90);", "setZoom(30);"),
-    ]
-    for old, new in repls:
-        assert old in html, f"missing substring: {old!r}"
-        html = html.replace(old, new)
-
-    old_rs = re.search(r"function renderSum\(\) \{.*?\n\}", html, re.S).group(0)
-    new_rs = r"""function renderSum() {
-  document.getElementById('tblSum').innerHTML = `<thead><tr><th class="l">Rule</th><th>Coin Flat</th><th>Tr/yr</th><th>Avg/Peak</th><th>2022 OOS</th><th>22 DD</th><th>2023</th><th>2024</th><th>2025</th><th>2026</th><th>5y @2bp</th><th>5y @5bp</th><th>5y @10bp</th><th>Worst DD</th><th>5y Cal</th><th>BE bp</th></tr></thead><tbody>` +
-    SUM.map(r => `<tr><td class="l"><code>${r.rule}</code></td><td>${r.cflat.toFixed(0)}%</td><td>${r.tr_yr}</td><td class="blue">${r.avg_g.toFixed(2)}/${r.gmax.toFixed(2)}×</td><td class="${cls(r.y22_OOS)}"><b>${fmtP(r.y22_OOS,1)}</b></td><td class="red">${r.dd22.toFixed(1)}%</td><td class="${cls(r.y23)}">${fmtP(r.y23,1)}</td><td class="${cls(r.y24)}">${fmtP(r.y24,1)}</td><td class="${cls(r.y25)}">${fmtP(r.y25,1)}</td><td class="${cls(r.y26)}">${fmtP(r.y26,1)}</td><td class="${cls(r.c5_2bp)}">${fmtP(r.c5_2bp,1)}</td><td class="${cls(r.c5_5bp)}"><b>${fmtP(r.c5_5bp,1)}</b></td><td class="${cls(r.c5_10bp)}">${fmtP(r.c5_10bp,1)}</td><td class="red">${r.wdd5.toFixed(1)}%</td><td><b>${r.cal5_5bp.toFixed(2)}</b></td><td>${r.be_bp.toFixed(1)}</td></tr>`).join('') + '</tbody>';
-}"""
-    html = html.replace(old_rs, new_rs, 1)
-
+    html = (BASE / "replay_template.html").read_text(encoding="utf-8")
     out = html.replace("__B64__", b64, 1).replace("__SUM__", sum_json, 1)
     (BASE / "replay.html").write_text(out, encoding="utf-8")
     js = out.rsplit("<script>", 1)[1].split("</script>", 1)[0]

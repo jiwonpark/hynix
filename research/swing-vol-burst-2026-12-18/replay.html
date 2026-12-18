@@ -179,6 +179,52 @@ function fmtKST(rm) {
   const d = new Date((DB.rec.base_min + rm + 540) * 60000), p = n => String(n).padStart(2, '0');
   return `${d.getUTCFullYear()}-${p(d.getUTCMonth()+1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
 }
+function niceTicks(lo, hi, target = 5) {
+  const sp = hi - lo; if (!(sp > 0) || !isFinite(sp)) return [];
+  const raw = sp / Math.max(1, target), p10 = Math.pow(10, Math.floor(Math.log10(raw))), n = raw / p10;
+  const step = (n < 1.5 ? 1 : n < 3 ? 2 : n < 4 ? 2.5 : n < 7.5 ? 5 : 10) * p10;
+  const out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) if (v >= lo && v <= hi) out.push(v);
+  return out;
+}
+function niceTimeTicks(tL, tR, pW) {
+  const sp = tR - tL, target = Math.max(3, Math.min(9, Math.floor(pW / 125)));
+  const steps = [180, 360, 720, 1440, 2880, 4320, 7200, 10080, 14400, 20160, 43200, 86400];
+  let step = steps[steps.length - 1];
+  for (const st of steps) { if (sp / st <= target) { step = st; break; } }
+  const off = DB.rec.base_min + 540;
+  const first = Math.ceil((tL + off) / step) * step - off;
+  const out = [];
+  for (let tm = first; tm <= tR; tm += step) out.push(tm);
+  return { ticks: out, step };
+}
+function fmtRelTime(dm) {
+  const a = Math.abs(dm), s = dm > 0 ? '+' : dm < 0 ? '-' : '';
+  if (a < 30) return '0';
+  if (a < 60) return `${s}${Math.round(a)}m`;
+  if (a < 48 * 60) return `${s}${Math.round(a / 60)}h`;
+  const d = a / 1440;
+  if (d < 10 && Math.abs(d - Math.round(d)) > 0.15) return `${s}${d.toFixed(1)}d`;
+  return `${s}${Math.round(d)}d`;
+}
+function fmtRelPct(v, ref) {
+  if (!(ref > 0) || !isFinite(ref)) return '';
+  const p = (v / ref - 1) * 100;
+  if (Math.abs(p) < 0.05) return '0.0%';
+  return (p > 0 ? '+' : '') + (Math.abs(p) < 1 ? p.toFixed(2) : p.toFixed(1)) + '%';
+}
+function drawPill(ctx, x, y, txt, bg, fg, align = 'left') {
+  const padX = 5, h = 15, w = ctx.measureText(txt).width + padX * 2;
+  const rx = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x;
+  const ry = y - h / 2;
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(rx, ry, w, h, 3); else ctx.rect(rx, ry, w, h);
+  ctx.fill();
+  ctx.fillStyle = fg; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText(txt, rx + padX, y + 0.5);
+  return { x0: rx, x1: rx + w, y0: ry, y1: ry + h };
+}
 
 async function unpack() {
   const bin = atob(B64), bytes = new Uint8Array(bin.length);
@@ -265,7 +311,7 @@ function drawReplay() {
   const t = DB.rec.t, cp = DB.rec.coins[S.coin], sc = cp.sc;
   const st = DB.strats[S.strat].rec, wt = st.w[S.coin], legs = st.legs[S.coin];
   const cmp = DB.strats['kelly_p20'].rec, step = 60;
-  const padL = 10, padR = 68, top = 8, bot = 22, gap = 8;
+  const padL = 10, padR = 116, top = 8, bot = 26, gap = 8;
   const pW = W - padL - padR, pH = 330, aH = 74, eH = H - top - pH - aH - 2 * gap - bot;
   const yP = top, yA = yP + pH + gap, yE = yA + aH + gap;
   const tL = S.tL, tR = S.tR, span = Math.max(60, tR - tL);
@@ -280,7 +326,7 @@ function drawReplay() {
     if (S.cmp && S.strat !== 'kelly_p20') { if (cmp.eq[i] < eMin) eMin = cmp.eq[i]; if (cmp.eq[i] > eMax) eMax = cmp.eq[i]; }
     wMax = Math.max(wMax, Math.abs(wt[i]));
   }
-  const pPad = (pMax - pMin) * 0.09 || 1; pMin -= pPad; pMax += pPad;
+  const pPad = (pMax - pMin) * 0.09 || 1; const rawLo = pMin, rawHi = pMax; pMin -= pPad; pMax += pPad;
   const ePad = (eMax - eMin) * 0.08 || 10; eMin -= ePad; eMax += ePad;
   const py = v => yP + pH - ((v - pMin) / (pMax - pMin)) * pH;
   const ay = v => yA + aH / 2 - (v / (wMax * 1.25)) * (aH / 2 - 9);
@@ -418,23 +464,68 @@ function drawReplay() {
   ctx.stroke();
   ctx.restore();
 
-  // Frames & labels
-  ctx.font = '10.5px system-ui';
-  const box = (yy, hh, tT, mT, bT, zY) => {
-    ctx.strokeStyle = '#18273a'; ctx.lineWidth = 1; ctx.strokeRect(padL, yy, pW, hh);
-    ctx.fillStyle = '#7f97b4'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText(tT, padL + pW + 4, yy + 1);
-    if (mT) { ctx.textBaseline = 'middle'; ctx.fillText(mT, padL + pW + 4, yy + hh / 2); }
-    ctx.textBaseline = 'bottom'; ctx.fillText(bT, padL + pW + 4, yy + hh);
-    if (zY !== null) { ctx.save(); ctx.setLineDash([3,3]); ctx.strokeStyle = '#2c415c'; ctx.beginPath(); ctx.moveTo(padL, zY); ctx.lineTo(padL + pW, zY); ctx.stroke(); ctx.restore(); }
+  // Frames, dynamic gridlines & cursor-relative axes
+  const hovering = (S.rHover >= i0 && S.rHover <= i1);
+  const inP1 = hovering && S.my >= yP && S.my <= yP + pH;
+  const inP3 = hovering && S.my >= yE && S.my <= yE + eH;
+  const curM = hovering ? t[S.rHover] : 0;
+  const curX = hovering ? xOf(curM) : -1;
+  const refP = inP1 ? (pMax - ((S.my - yP) / pH) * (pMax - pMin)) : (hovering ? cp.c[S.rHover] : 0);
+  const refE = inP3 ? (eMax - ((S.my - yE) / eH) * (eMax - eMin)) : (hovering ? st.eq[S.rHover] : 0);
+  const refPy = hovering ? (inP1 ? S.my : py(refP)) : -99;
+  const refEy = hovering ? (inP3 ? S.my : ey(refE)) : -99;
+
+  const pTicks = niceTicks(pMin, pMax, 6);
+  const eTicks = niceTicks(eMin, eMax, 4);
+  const { ticks: tTicks, step: tStep } = niceTimeTicks(tL, tR, pW);
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(130,165,205,0.08)'; ctx.lineWidth = 1;
+  for (const v of pTicks) { const yy = py(v); ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(padL + pW, yy); ctx.stroke(); }
+  for (const v of eTicks) { const yy = ey(v); ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(padL + pW, yy); ctx.stroke(); }
+  for (const tm of tTicks) { const xx = xOf(tm); ctx.beginPath(); ctx.moveTo(xx, yP); ctx.lineTo(xx, yE + eH); ctx.stroke(); }
+  ctx.restore();
+
+  ctx.strokeStyle = '#18273a'; ctx.lineWidth = 1;
+  ctx.strokeRect(padL, yP, pW, pH); ctx.strokeRect(padL, yA, pW, aH); ctx.strokeRect(padL, yE, pW, eH);
+  ctx.save(); ctx.setLineDash([3,3]); ctx.strokeStyle = '#2c415c';
+  ctx.beginPath(); ctx.moveTo(padL, a0); ctx.lineTo(padL + pW, a0); ctx.stroke();
+  if (1000 >= eMin && 1000 <= eMax) { ctx.beginPath(); ctx.moveTo(padL, ey(1000)); ctx.lineTo(padL + pW, ey(1000)); ctx.stroke(); }
+  ctx.restore();
+
+  // Pane 2 static weight axis
+  ctx.font = '10.5px system-ui'; ctx.fillStyle = '#7f97b4'; ctx.textAlign = 'left';
+  ctx.textBaseline = 'top'; ctx.fillText(`+${(wMax*100).toFixed(0)}%`, padL + pW + 5, yA + 1);
+  ctx.textBaseline = 'middle'; ctx.fillText('0%', padL + pW + 5, yA + aH / 2);
+  ctx.textBaseline = 'bottom'; ctx.fillText(`-${(wMax*100).toFixed(0)}%`, padL + pW + 5, yA + aH);
+
+  // Pane 1 dynamic price + cursor-relative % axis
+  const drawRelAxis = (ticks, yFn, yTop, yBot, fmtV, refV, refY) => {
+    ctx.font = '10.5px system-ui'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    for (const v of ticks) {
+      const yy = yFn(v);
+      if (yy < yTop + 6 || yy > yBot - 6) continue;
+      if (hovering && Math.abs(yy - refY) < 15) continue;
+      const vs = fmtV(v);
+      ctx.fillStyle = '#7f97b4'; ctx.fillText(vs, padL + pW + 5, yy);
+      if (hovering && refV > 0) {
+        const vw = ctx.measureText(vs).width;
+        const pct = (v / refV - 1) * 100;
+        ctx.fillStyle = pct > 0.05 ? GREEN : pct < -0.05 ? RED : '#9bb2cc';
+        ctx.fillText(' ' + fmtRelPct(v, refV), padL + pW + 5 + vw, yy);
+      }
+    }
   };
-  box(yP, pH, fmtPx(pMax, sc), fmtPx((pMin + pMax) / 2, sc), fmtPx(pMin, sc), null);
-  box(yA, aH, `+${(wMax*100).toFixed(0)}%`, '0%', `-${(wMax*100).toFixed(0)}%`, a0);
-  box(yE, eH, eMax.toFixed(0), null, eMin.toFixed(0), (1000 >= eMin && 1000 <= eMax) ? ey(1000) : null);
+  drawRelAxis(pTicks, py, yP, yP + pH, v => fmtPx(v, sc), refP, refPy);
+  drawRelAxis(eTicks, ey, yE, yE + eH, v => v.toFixed(0), refE, refEy);
 
   const lbl = (yy, txt) => { ctx.fillStyle = 'rgba(10,17,29,0.82)'; ctx.fillRect(padL + 2, yy + 6, ctx.measureText(txt).width + 8, 13); ctx.fillStyle = '#9bb2cc'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText(txt, padL + 6, yy + 7); };
-  lbl(yP - 4, `${S.coin}USDT · 1h candles · shaded triangles = exact leg PnL (after fee) · ▲/▼/◆ = exact entry/exit` + (S.showReb ? ' · dots = rebal ≥4%' : '') + (S.showZZ ? ' · dashed = ZigZag(2%)' : ''));
+  const spanD = span / 1440;
+  const spanTxt = spanD >= 2 ? `${spanD.toFixed(spanD < 10 ? 1 : 0)}d` : `${(span/60).toFixed(0)}h`;
+  const rngPct = rawLo > 0 ? ((rawHi / rawLo - 1) * 100).toFixed(1) : '0';
+  lbl(yP - 4, `${S.coin}USDT · 1h · ${spanTxt} · H/L +${rngPct}% (${fmtPx(rawLo, sc)}–${fmtPx(rawHi, sc)}) · hover axis = Δ% & Δt vs cursor`);
   if (S.showMA && cp.ma) {
-    const hiIdx = (S.rHover >= i0 && S.rHover <= i1) ? S.rHover : i1;
+    const hiIdx = hovering ? S.rHover : i1;
     const items = [
       [`EMA12 ${fmtPx(cp.ma.e12[hiIdx], sc)}`, '#6fcffe'],
       [`EMA48 ${fmtPx(cp.ma.e48[hiIdx], sc)}`, '#f5b041'],
@@ -451,17 +542,60 @@ function drawReplay() {
   lbl(yA, `Top strip = Oracle dir · Bottom strip = Strategy dir · Bars = ${S.coin} weight (green = aligned, red = opposite)`);
   lbl(yE - 4, `Exact trim.so 6-coin equity (blue)` + (S.cmp && S.strat !== 'kelly_p20' ? ' vs kelly_p20 (dashed)' : '') + ` · End ${st.eq[i1].toFixed(1)} USDT`);
 
-  ctx.fillStyle = '#8fa6c2'; ctx.textBaseline = 'top';
-  for (let k = 0; k <= 6; k++) {
-    const tm = tL + (k / 6) * span;
-    ctx.textAlign = k === 0 ? 'left' : k === 6 ? 'right' : 'center';
-    ctx.fillText(fmtKST(tm).slice(0, 10), xOf(tm), H - bot + 5);
+  // Dynamic X-axis time labels (absolute when idle, relative Δt vs cursor when hovering)
+  const fmtAbsT = tm => {
+    const s = fmtKST(tm);
+    if (tStep < 1440) return s.slice(5, 16);
+    if (span <= 150 * 1440) return s.slice(5, 10);
+    return s.slice(0, 7);
+  };
+  let curXPill = null;
+  if (hovering) {
+    const cTxt = fmtKST(curM).slice(5, 16) + ' KST';
+    ctx.font = '10.5px system-ui';
+    const pw = ctx.measureText(cTxt).width + 10;
+    const pxC = Math.max(padL + pw / 2, Math.min(padL + pW - pw / 2, curX));
+    curXPill = drawPill(ctx, pxC, H - bot + 13, cTxt, '#214875', '#eef6ff', 'center');
   }
-  if (S.rHover >= i0 && S.rHover <= i1) {
-    const i = S.rHover, x = xOf(t[i]);
-    ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.setLineDash([3, 3]);
-    ctx.beginPath(); ctx.moveTo(x, yP); ctx.lineTo(x, yE + eH); ctx.stroke(); ctx.restore();
-    document.getElementById('expTip').innerHTML = `<b>${fmtKST(t[i])} KST</b> · ${S.coin} ${fmtPx(cp.c[i], sc)} · Wt <b class="${cls(wt[i])}">${fmtP(wt[i]*100,1)}</b> · Gross <b class="${st.gr[i]>=4?'amber':'blue'}">${st.gr[i].toFixed(2)}×</b> · Eq <b class="blue">${st.eq[i].toFixed(1)} USDT</b>`;
+  ctx.font = '10.5px system-ui'; ctx.textBaseline = 'middle';
+  for (const tm of tTicks) {
+    const xx = xOf(tm);
+    if (xx < padL + 16 || xx > padL + pW - 16) continue;
+    if (curXPill && xx > curXPill.x0 - 28 && xx < curXPill.x1 + 28) continue;
+    ctx.textAlign = 'center';
+    if (hovering) {
+      const dm = tm - curM;
+      ctx.fillStyle = dm === 0 ? '#eef6ff' : '#a8c6e8';
+      ctx.fillText(fmtRelTime(dm), xx, H - bot + 13);
+    } else {
+      ctx.fillStyle = '#8fa6c2';
+      ctx.fillText(fmtAbsT(tm), xx, H - bot + 13);
+    }
+  }
+
+  // Crosshair lines + Y-axis cursor pills
+  if (hovering) {
+    const i = S.rHover;
+    ctx.save(); ctx.strokeStyle = 'rgba(200,225,255,0.28)'; ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(curX, yP); ctx.lineTo(curX, yE + eH); ctx.stroke();
+    if (refPy >= yP && refPy <= yP + pH) {
+      ctx.strokeStyle = inP1 ? 'rgba(111,207,254,0.42)' : 'rgba(200,225,255,0.14)';
+      ctx.beginPath(); ctx.moveTo(padL, refPy); ctx.lineTo(padL + pW, refPy); ctx.stroke();
+    }
+    if (refEy >= yE && refEy <= yE + eH) {
+      ctx.strokeStyle = inP3 ? 'rgba(111,207,254,0.42)' : 'rgba(200,225,255,0.14)';
+      ctx.beginPath(); ctx.moveTo(padL, refEy); ctx.lineTo(padL + pW, refEy); ctx.stroke();
+    }
+    ctx.restore();
+    ctx.font = '10.5px system-ui';
+    if (refPy >= yP + 6 && refPy <= yP + pH - 6) {
+      drawPill(ctx, padL + pW + 3, refPy, `${fmtPx(refP, sc)}  0%`, inP1 ? '#214875' : '#182b42', '#eef6ff', 'left');
+    }
+    if (refEy >= yE + 6 && refEy <= yE + eH - 6) {
+      drawPill(ctx, padL + pW + 3, refEy, `${refE.toFixed(0)}  0%`, inP3 ? '#214875' : '#182b42', '#eef6ff', 'left');
+    }
+    const curDiff = inP1 && cp.c[i] > 0 ? ` · Cursor ${fmtPx(refP, sc)} (<span class="${cls(refP-cp.c[i])}">${fmtRelPct(refP, cp.c[i])}</span> vs close)` : '';
+    document.getElementById('expTip').innerHTML = `<b>${fmtKST(t[i])} KST</b> · ${S.coin} ${fmtPx(cp.c[i], sc)}${curDiff} · Wt <b class="${cls(wt[i])}">${fmtP(wt[i]*100,1)}</b> · Gross <b class="${st.gr[i]>=4?'amber':'blue'}">${st.gr[i].toFixed(2)}×</b> · Eq <b class="blue">${st.eq[i].toFixed(1)} USDT</b>`;
   }
   // Floating PnL triangle tooltip
   const ft = document.getElementById('floatTip');
@@ -481,7 +615,7 @@ function drawReplay() {
       <div>After fee: <b class="${cls(af)}">${fmtU(af)} (${fmtP(afP)})</b></div>
     `;
     ft.style.display = 'block';
-    const tx = (S.mx + 280 > W) ? Math.max(8, S.mx - 275) : S.mx + 14;
+    const tx = (S.mx + 280 > padL + pW) ? Math.max(8, S.mx - 275) : S.mx + 14;
     const ty = Math.min(H - 135, Math.max(10, S.my - 20));
     ft.style.left = tx + 'px'; ft.style.top = ty + 'px';
   } else {
@@ -563,7 +697,7 @@ function drawEq() {
   const dpr = window.devicePixelRatio || 1;
   cv.width = Math.round(rect.width * dpr); cv.height = Math.round(rect.height * dpr);
   const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const W = rect.width, H = rect.height, pL = 10, pR = 54, pT = 8, pB = 20, gap = 8;
+  const W = rect.width, H = rect.height, pL = 10, pR = 104, pT = 8, pB = 24, gap = 8;
   const cw = W - pL - pR, eH = Math.round((H - pT - pB - gap) * 0.60), dH = H - pT - pB - gap - eH;
   const yE = pT, yD = yE + eH + gap;
   ctx.clearRect(0, 0, W, H);
@@ -589,22 +723,52 @@ function drawEq() {
   ctx.lineTo(xOf(n - 1), yD); ctx.closePath(); ctx.fill();
   ctx.strokeStyle = RED; ctx.lineWidth = 1.3; ctx.beginPath();
   for (let i = 0; i < n; i++) i ? ctx.lineTo(xOf(i), dy(wd.dd[i])) : ctx.moveTo(xOf(i), dy(wd.dd[i])); ctx.stroke();
-  ctx.fillStyle = '#7f97b4'; ctx.font = '10.5px system-ui'; ctx.textAlign = 'left';
-  ctx.textBaseline = 'top'; ctx.fillText(eMax.toFixed(0), pL + cw + 4, yE); ctx.fillText('0%', pL + cw + 4, yD);
-  ctx.textBaseline = 'bottom'; ctx.fillText(eMin.toFixed(0), pL + cw + 4, yE + eH); ctx.fillText(dMin.toFixed(0) + '%', pL + cw + 4, yD + dH);
+  const eHov = (S.eHover >= 0 && S.eHover < n), eqRef = eHov ? wd.eq[S.eHover] : 0;
+  const eqTicks = niceTicks(eMin, eMax, 4);
+  ctx.font = '10.5px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  for (const v of eqTicks) {
+    const yy = ey(v); if (yy < yE + 6 || yy > yE + eH - 6) continue;
+    ctx.save(); ctx.strokeStyle = 'rgba(130,165,205,0.08)'; ctx.beginPath(); ctx.moveTo(pL, yy); ctx.lineTo(pL + cw, yy); ctx.stroke(); ctx.restore();
+    if (eHov && Math.abs(yy - ey(eqRef)) < 14) continue;
+    const vs = v.toFixed(0);
+    ctx.fillStyle = '#7f97b4'; ctx.fillText(vs, pL + cw + 4, yy);
+    if (eHov && eqRef > 0) {
+      const pct = (v / eqRef - 1) * 100;
+      ctx.fillStyle = pct > 0.05 ? GREEN : pct < -0.05 ? RED : '#9bb2cc';
+      ctx.fillText(' ' + fmtRelPct(v, eqRef), pL + cw + 4 + ctx.measureText(vs).width, yy);
+    }
+  }
+  ctx.fillStyle = '#7f97b4'; ctx.textAlign = 'left';
+  ctx.textBaseline = 'top'; ctx.fillText('0%', pL + cw + 4, yD);
+  ctx.textBaseline = 'bottom'; ctx.fillText(dMin.toFixed(0) + '%', pL + cw + 4, yD + dH);
   ctx.textBaseline = 'top'; ctx.fillStyle = '#9bb2cc';
   ctx.fillText(`Equity (${fmtP(wd.net)})` + (cd ? ' vs kelly_p20 dashed' : ''), pL + 6, yE + 3);
   ctx.fillText(`Underwater DD (stress ${wd.stress_dd.toFixed(2)}%)`, pL + 6, yD + 3);
-  ctx.fillStyle = '#8fa6c2';
-  for (let t = 0; t <= 4; t++) {
-    const idx = Math.round(t * (n - 1) / 4);
-    ctx.textAlign = t === 0 ? 'left' : t === 4 ? 'right' : 'center';
-    ctx.fillText(dates[idx], xOf(idx), H - pB + 4);
+  let eqPill = null;
+  if (eHov) {
+    const cx = xOf(S.eHover), dTxt = dates[S.eHover];
+    const pw = ctx.measureText(dTxt).width + 10;
+    eqPill = drawPill(ctx, Math.max(pL + pw / 2, Math.min(pL + cw - pw / 2, cx)), H - pB + 12, dTxt, '#214875', '#eef6ff', 'center');
+    if (ey(eqRef) >= yE + 6 && ey(eqRef) <= yE + eH - 6) drawPill(ctx, pL + cw + 3, ey(eqRef), `${eqRef.toFixed(0)}  0%`, '#214875', '#eef6ff', 'left');
   }
-  if (S.eHover >= 0 && S.eHover < n) {
+  ctx.textBaseline = 'middle';
+  for (let t = 0; t <= 4; t++) {
+    const idx = Math.round(t * (n - 1) / 4), xx = xOf(idx);
+    if (eqPill && xx > eqPill.x0 - 26 && xx < eqPill.x1 + 26) continue;
+    ctx.textAlign = t === 0 ? 'left' : t === 4 ? 'right' : 'center';
+    if (eHov) {
+      const dd = idx - S.eHover;
+      ctx.fillStyle = '#a8c6e8'; ctx.fillText(dd === 0 ? '0d' : `${dd > 0 ? '+' : ''}${dd}d`, xx, H - pB + 12);
+    } else {
+      ctx.fillStyle = '#8fa6c2'; ctx.fillText(dates[idx], xx, H - pB + 12);
+    }
+  }
+  if (eHov) {
     const i = S.eHover, x = xOf(i);
-    ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.setLineDash([3, 3]);
-    ctx.beginPath(); ctx.moveTo(x, yE); ctx.lineTo(x, yD + dH); ctx.stroke(); ctx.restore();
+    ctx.save(); ctx.strokeStyle = 'rgba(200,225,255,0.28)'; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(x, yE); ctx.lineTo(x, yD + dH); ctx.stroke();
+    ctx.strokeStyle = 'rgba(111,207,254,0.35)';
+    ctx.beginPath(); ctx.moveTo(pL, ey(eqRef)); ctx.lineTo(pL + cw, ey(eqRef)); ctx.stroke(); ctx.restore();
     document.getElementById('eqTip').innerHTML = `<b>${dates[i]}</b> · Equity <b class="blue">${wd.eq[i].toFixed(1)} USDT</b> · DD <b class="red">${wd.dd[i].toFixed(2)}%</b>` + (cd ? ` · kelly_p20 ${cd.eq[i].toFixed(1)} (${cd.dd[i].toFixed(1)}%)` : '');
   }
 }
@@ -687,7 +851,7 @@ document.getElementById('histCanvas').addEventListener('mousemove', e => {
 document.getElementById('histCanvas').addEventListener('mouseleave', () => { S.hHover = -1; drawHist(); });
 document.getElementById('eqCanvas').addEventListener('mousemove', e => {
   if (!DB) return;
-  const r = e.target.getBoundingClientRect(), x = e.clientX - r.left, pL = 10, cw = r.width - 64;
+  const r = e.target.getBoundingClientRect(), x = e.clientX - r.left, pL = 10, cw = r.width - 114;
   const n = DB.dates[S.wk].length;
   S.eHover = (x >= pL && x <= pL + cw) ? Math.min(n - 1, Math.max(0, Math.round((x - pL) / cw * (n - 1)))) : -1;
   drawEq();
