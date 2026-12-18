@@ -74,13 +74,13 @@ def main():
         ("b4h_dir_gb",      "ML: Every-4h 3-Class HistGB (OOS 23–26; 22=flat)"),
         ("kelly_p20",       "Multi-Week Trend Benchmark (kelly_p20)"),
     ]
-    data = {k: {"title": ttl, "daily": [], "weekly": [], "monthly": [], "legs_h": [], "eps": [], "win": {}, "rec": None, "dd_all": [], "uw_all": [], "meta_w": {}, "meta_2": {}, "meta_10": {}}
+    data = {k: {"title": ttl, "daily": [], "weekly": [], "monthly": [], "legs_h": [], "eps": [], "win": {}, "recs": {}, "dd_all": [], "uw_all": [], "meta_w": {}, "meta_2": {}, "meta_10": {}}
             for k, ttl in keys}
-    win_dates = {}; rec_bundle = None; oracle_rec = 1.0
+    win_dates = {}; rec_bundles = {}; oracle_rec = 1.0
     w_to_idx = {"oos22": 0, "older": 1, "middle": 2, "recent": 3}
 
     def process_window(wk, first, z, b, mark, pz, pb):
-        nonlocal rec_bundle, oracle_rec
+        nonlocal oracle_rec
         wi = w_to_idx[wk]; n = len(z) - 1; warm = len(pb); off1 = 672
         t1, wp_do = do.build_frozen(first, z, b, pz, pb)
         t1_map = {int(m): i for i, m in enumerate(t1)}; Mw = len(t1)
@@ -156,25 +156,25 @@ def main():
         win_dates[wk] = [pd.Timestamp((first + int(m) + 540) * 60, unit="s").strftime("%Y-%m-%d") for m in t_day]
         m_cuts = s.cuts(first, n)["month"]
 
+        ix1 = bt.searchsorted(first + t1, "right") - 1
+        coins_pack = {}
+        for j, c in enumerate(COINS):
+            sc = SCALES[c]; cc = z[t1, j, 3]
+            hh = np.array([float(z[max(0, m - 59) : m + 1, j, 1].max()) for m in t1])
+            ll = np.array([float(z[max(0, m - 59) : m + 1, j, 2].min()) for m in t1])
+            oo = np.r_[cc[0], cc[:-1]]
+            _, _, zz_legs = soi.zigzag_dir_arr(cc, 0.02)
+            p_start = max(0, int(ix1[0]) - 768)
+            coins_pack[c] = {
+                "sc": sc,
+                "pre": [int(round(v * sc)) for v in CL[p_start : int(ix1[0]), j]],
+                "o": [int(round(v * sc)) for v in oo], "h": [int(round(v * sc)) for v in hh],
+                "l": [int(round(v * sc)) for v in ll], "c": [int(round(v * sc)) for v in cc],
+                "zz": [[int(d), int(a), int(bi), int(round(p0 * sc)), int(round(p1 * sc))] for d, a, bi, p0, p1 in zz_legs],
+            }
         if wk == "recent":
-            ix1 = bt.searchsorted(first + t1, "right") - 1
-            coins_pack = {}
-            for j, c in enumerate(COINS):
-                sc = SCALES[c]; cc = z[t1, j, 3]
-                hh = np.array([float(z[max(0, m - 59) : m + 1, j, 1].max()) for m in t1])
-                ll = np.array([float(z[max(0, m - 59) : m + 1, j, 2].min()) for m in t1])
-                oo = np.r_[cc[0], cc[:-1]]
-                _, _, zz_legs = soi.zigzag_dir_arr(cc, 0.02)
-                p_start = max(0, int(ix1[0]) - 768)
-                coins_pack[c] = {
-                    "sc": sc,
-                    "pre": [int(round(v * sc)) for v in CL[p_start : int(ix1[0]), j]],
-                    "o": [int(round(v * sc)) for v in oo], "h": [int(round(v * sc)) for v in hh],
-                    "l": [int(round(v * sc)) for v in ll], "c": [int(round(v * sc)) for v in cc],
-                    "zz": [[int(d), int(a), int(bi), int(round(p0 * sc)), int(round(p1 * sc))] for d, a, bi, p0, p1 in zz_legs],
-                }
             oracle_rec = float(np.mean([soi.zigzag_dir_arr(z[t1, j, 3], 0.02)[1] for j in range(6)]))
-            rec_bundle = {"base_min": int(first), "t": [int(v) for v in t1], "coins": coins_pack}
+        rec_bundles[wk] = {"base_min": int(first), "t": [int(v) for v in t1], "coins": coins_pack}
 
         for k, _ in keys:
             ts, h = wp[k]
@@ -207,15 +207,14 @@ def main():
             held_h = tr[np.maximum(0, t1 - 1), :6] * step
             px_h = z[t1, :, 3]; eq_h = eq[t1]
             wt_h = (held_h * px_h) / np.maximum(1.0, eq_h[:, None])
-            if wk == "recent":
-                data[k]["rec"] = {
-                    "eq": [int(round(v * 10)) for v in eq_h],
-                    "w": {c: [int(round(v * 1000)) for v in wt_h[:, j]] for j, c in enumerate(COINS)},
-                    "gr": [int(round(v * 100)) for v in np.abs(wt_h).sum(axis=1)],
-                    "legs": {c: canon_br.extract_coin_legs(z, tr, eq, step, j, 0.0005) for j, c in enumerate(COINS)},
-                    "net": round(float(eq[-1] / 1000.0 - 1.0) * 100.0, 2),
-                    "fills": int(stats["fills"]),
-                }
+            data[k]["recs"][wk] = {
+                "eq": [int(round(v * 10)) for v in eq_h],
+                "w": {c: [int(round(v * 1000)) for v in wt_h[:, j]] for j, c in enumerate(COINS)},
+                "gr": [int(round(v * 100)) for v in np.abs(wt_h).sum(axis=1)],
+                "legs": {c: canon_br.extract_coin_legs(z, tr, eq, step, j, 0.0005) for j, c in enumerate(COINS)},
+                "net": round(float(eq[-1] / 1000.0 - 1.0) * 100.0, 2),
+                "fills": int(stats["fills"]),
+            }
             held_d = tr[np.maximum(0, t_day - 1), :6] * step
             px_d = z[t_day, :, 3]; wt_d = (held_d * px_d) / np.maximum(1.0, eq_d[:, None])
             wlbl = "2022_OOS" if wk == "oos22" else wk
@@ -272,7 +271,7 @@ def main():
         cf = float(np.mean([mw[wk][3] for wk in wks]))
         ag = float(np.mean([mw[wk][4] for wk in wks]))
         tr_yr = int(round(sum(mw[wk][5] for wk in wks) / (span_d/365)))
-        rec_net = float(d["rec"]["net"])
+        rec_net = float(d["recs"]["recent"]["net"])
         ulcer = float(np.sqrt(np.mean(np.array(d["dd_all"])**2)))
         frc = sum(int(mw[wk][2]["forced"]) for wk in wks)
         tag = "4yOOS" if k in ml_keys else "5yr  "
@@ -293,7 +292,7 @@ def main():
                 grossMax=round(gm, 2), month_loss=int(sum(x < 0 for x in d["monthly"])),
                 be_bp=round(be, 1), joint=round(c10, 2),
             ),
-            "rec": d["rec"], "win": d["win"], "eps": d["eps"][:10],
+            "recs": d["recs"], "win": d["win"], "eps": d["eps"][:10],
             "hist": dict(
                 daily=dd_br.make_hist(d["daily"], 36), weekly=dd_br.make_hist(d["weekly"], 24),
                 monthly=dd_br.make_hist(d["monthly"], 14), legs=dd_br.make_hist(d["legs_h"], 36),
@@ -302,7 +301,7 @@ def main():
 
     sum_df = pd.DataFrame(sum_rows).sort_values("cal5_5bp", ascending=False)
     sum_df.to_csv(BASE / "replay_summary.csv", index=False)
-    bundle = {"rec": rec_bundle, "dates": win_dates, "strats": strats}
+    bundle = {"recs": rec_bundles, "dates": win_dates, "strats": strats}
     b64 = base64.b64encode(gzip.compress(json.dumps(bundle, separators=(",", ":")).encode(), compresslevel=6, mtime=0)).decode("ascii")
 
     ho = sum_df.set_index("rule").loc["hyb_5way_ofi"]

@@ -60,6 +60,10 @@
   #tblSum th[data-sort]:hover{color:#ebeff9}
   .st-name{display:inline-block;max-width:195px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom;color:#dce7f5;font-weight:500}
   .st-code{font-size:9.8px;color:#7fa0c4;margin-left:4px}
+  #tblSum td.yr-cell{cursor:pointer;border-radius:3px}
+  #tblSum td.yr-cell:hover{background:#1b3e63 !important}
+  #tblSum td.yr-sel{background:#1e4f80 !important;box-shadow:inset 0 0 0 1.5px #6fcffe}
+  .yr-badge{display:inline-block;padding:1px 7px;margin-left:6px;border-radius:4px;font-size:11px;font-weight:600;background:#14304d;color:#6fcffe;border:1px solid #3a78b5;vertical-align:middle}
   .badge{padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600}
   .b-ok{background:#0d2c26;color:#4cdeac;border:1px solid #1f6f5b}
   .b-warn{background:#33240d;color:#f5b041;border:1px solid #7a551a}
@@ -78,7 +82,7 @@
 
   <section class="card" id="stratCard">
     <div class="row wide">
-      <div class="row" style="gap:8px"><h2 style="font-size:14.5px">Top 10 MA-Alignment Strategies &amp; Benchmarks (5-Year True Warmup + Blind 2022 OOS)</h2><span class="chip b" style="font-size:10.5px;padding:1px 7px">Click any row to select · click header to sort</span></div>
+      <div class="row" style="gap:8px"><h2 style="font-size:14.5px">Top 10 MA-Alignment Strategies &amp; Benchmarks (5-Year True Warmup + Blind 2022 OOS)</h2><span class="chip b" style="font-size:10.5px;padding:1px 7px">Click any row or year cell to select · click header to sort</span></div>
       <span class="dim" style="font-size:11.5px">All 10 replay strategies · 5× max margin · true 29d warmup · 0 dead · 0 forced trims</span>
     </div>
     <div class="tbl-wrap"><table id="tblSum"></table></div>
@@ -201,7 +205,7 @@ const fmtPx = (v, sc) => v.toFixed(sc >= 100000 ? 5 : sc >= 10000 ? 4 : sc >= 10
 const cls = v => v > 0 ? 'green' : v < 0 ? 'red' : 'dim';
 
 let DB = null;
-const S = { strat: 'hyb_4way_ribmn', coin: 'ETH', showTri: true, showMA: true, showReb: true, showZZ: true, cmp: true, tL: 0, tR: 1, drag: null, geom: null, rHover: -1, hLeg: -1, mx: 0, my: 0, hk: 'daily', wk: 'recent', hHover: -1, eHover: -1, cHover: -1 };
+const S = { strat: 'hyb_4way_ribmn', coin: 'ETH', showTri: true, showMA: true, showReb: true, showZZ: true, cmp: true, tL: 0, tR: 1, drag: null, geom: null, rHover: -1, hLeg: -1, mx: 0, my: 0, hk: 'daily', wk: 'recent', hHover: -1, eHover: -1, cHover: -1, yr: '2026', cwk: 'recent' };
 
 function fmtKST(rm) {
   const d = new Date((DB.rec.base_min + rm + 540) * 60000), p = n => String(n).padStart(2, '0');
@@ -286,11 +290,18 @@ function drawPill(ctx, x, y, txt, bg, fg, align = 'left') {
   return { x0: rx, x1: rx + w, y0: ry, y1: ry + h };
 }
 
-async function unpack() {
-  const bin = atob(B64), bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const raw = JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
-  for (const [c, cp] of Object.entries(raw.rec.coins)) {
+const YR_MAP = {
+  '2022': { wk: 'oos22',  ci: 0, s: 0, e: null },
+  '2023': { wk: 'older',  ci: 1, s: 0, e: 365 * 1440 },
+  '2024': { wk: 'older',  ci: 2, s: 365 * 1440, e: null },
+  '2025': { wk: 'middle', ci: 3, s: 0, e: null },
+  '2026': { wk: 'recent', ci: 4, s: 0, e: null },
+};
+
+function ensureWinUnpacked(raw, wk) {
+  const rb = raw.recs[wk];
+  if (!rb || rb._done) return;
+  for (const [c, cp] of Object.entries(rb.coins)) {
     const inv = 1.0 / cp.sc;
     for (const k of ['o','h','l','c','pre']) cp[k] = cp[k].map(v => v * inv);
     const full = cp.pre.concat(cp.c), off = cp.pre.length, n = cp.c.length;
@@ -316,10 +327,36 @@ async function unpack() {
     cp.odir = odir;
   }
   for (const st of Object.values(raw.strats)) {
-    st.rec.eq = st.rec.eq.map(v => v * 0.1);
-    st.rec.gr = st.rec.gr.map(v => v * 0.01);
-    for (const c of Object.keys(st.rec.w)) st.rec.w[c] = st.rec.w[c].map(v => v * 0.001);
+    const sr = st.recs[wk];
+    if (!sr || sr._done) continue;
+    sr.eq = sr.eq.map(v => v * 0.1);
+    sr.gr = sr.gr.map(v => v * 0.01);
+    for (const c of Object.keys(sr.w)) sr.w[c] = sr.w[c].map(v => v * 0.001);
+    sr._done = true;
   }
+  rb._done = true;
+}
+
+function activateChartWin(wk) {
+  if (!DB || !DB.recs || !DB.recs[wk]) return false;
+  ensureWinUnpacked(DB, wk);
+  S.cwk = wk;
+  DB.rec = DB.recs[wk];
+  for (const st of Object.values(DB.strats)) st.rec = st.recs[wk];
+  return true;
+}
+
+async function unpack() {
+  const bin = atob(B64), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const raw = JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+  if (!raw.recs) {
+    raw.recs = { recent: raw.rec };
+    for (const st of Object.values(raw.strats)) st.recs = { recent: st.rec };
+  }
+  ensureWinUnpacked(raw, 'recent');
+  raw.rec = raw.recs.recent;
+  for (const st of Object.values(raw.strats)) st.rec = st.recs.recent;
   return raw;
 }
 
@@ -335,14 +372,18 @@ function renderKPI() {
   const legs = st.rec.legs[S.coin];
   let nw = 0, netSum = 0;
   for (const lg of legs) { const af = lg[5] + lg[6] - lg[7]; if (af >= 0) nw++; netSum += af; }
-  document.getElementById('expTitle').textContent = `${S.coin} · ${st.label.split('(')[0].trim()}`;
+  const yrInfo = YR_MAP[S.yr] || YR_MAP['2026'];
+  const hasC = DB.recs && DB.recs[yrInfo.wk];
+  const wkLbl = S.cwk === 'oos22' ? '2022 OOS' : S.cwk === 'older' ? (S.yr === '2023' || S.yr === '2024' ? S.yr + ' (of 2023–24)' : '2023–24') : S.cwk === 'middle' ? '2025' : '2026';
+  const note = hasC ? '' : ' <span class="dim" style="font-size:11px;font-weight:400">(candles: 2026 only · equity shows ' + S.yr + ')</span>';
+  document.getElementById('expTitle').innerHTML = `${S.coin} · ${st.label.split('(')[0].trim()}<span class="yr-badge">${wkLbl}</span>${note}`;
   document.getElementById('legPill').innerHTML = `${legs.length} legs · <span class="green">${nw}W</span> / <span class="red">${legs.length-nw}L</span> (${legs.length?(100*nw/legs.length).toFixed(0):0}%) · Net <span class="${cls(netSum)}">${fmtU(netSum)}</span>`;
-  document.getElementById('tblLegsTitle').textContent = `All Trade Legs · ${S.coin}USDT (Recent 360d · ${legs.length} legs)`;
+  document.getElementById('tblLegsTitle').textContent = `All Trade Legs · ${S.coin}USDT (${wkLbl} · ${legs.length} legs)`;
 }
 
 function setZoom(days) {
   const t = DB.rec.t, end = t[t.length - 1];
-  S.tR = end; S.tL = Math.max(t[0], end - days * 1440);
+  S.tR = end; S.tL = days >= 360 ? t[0] : Math.max(t[0], end - days * 1440);
   [['z14',14],['z30',30],['z90',90],['zAll',360]].forEach(([id, d]) => document.getElementById(id).setAttribute('aria-pressed', String(d === days)));
   drawReplay();
 }
@@ -908,12 +949,25 @@ function renderEps() {
 }
 
 let sumSort = { key: 'cal5_5bp', dir: -1 };
-function selectStrat(rule) {
-  if (!DB || !DB.strats[rule] || S.strat === rule) return;
+function selectStrat(rule, yr = null) {
+  if (!DB || !DB.strats[rule]) return;
+  const stratChg = S.strat !== rule;
+  const yrChg = yr !== null && YR_MAP[yr] && (S.yr !== yr || stratChg);
   S.strat = rule;
   const sel = document.getElementById('selStrat'); if (sel) sel.value = rule;
-  document.querySelectorAll('#tblSum tbody tr').forEach(tr => tr.classList.toggle('sel', tr.dataset.rule === rule));
-  updateAll();
+  if (yr && YR_MAP[yr]) {
+    S.yr = yr;
+    const yi = YR_MAP[yr];
+    S.wk = yi.wk; S.eHover = -1; S.cHover = yi.ci;
+    document.querySelectorAll('button[data-wk]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.wk === S.wk)));
+    if (activateChartWin(yi.wk)) {
+      const t = DB.rec.t, lo = t[0], hi = t[t.length - 1];
+      S.tL = Math.max(lo, yi.s);
+      S.tR = yi.e !== null ? Math.min(hi, yi.e) : hi;
+      [['z14',14],['z30',30],['z90',90],['zAll',360]].forEach(([id]) => document.getElementById(id).setAttribute('aria-pressed', String(id === 'zAll' && S.tL === lo && S.tR === hi)));
+    }
+  }
+  if (stratChg || yrChg) { renderSum(); updateAll(); }
 }
 function renderSum() {
   const cols = [
@@ -937,13 +991,19 @@ function renderSum() {
       return `<tr data-rule="${r.rule}" class="${has ? 'click' : 'dim'}${isSel ? ' sel' : ''}" title="${has ? 'Click to view ' + r.rule : 'Summary only'}">` +
         `<td class="l"><span class="blue" style="display:inline-block;width:10px">${isSel ? '▸' : ''}</span><span class="st-name">${title}</span><span class="st-code">${r.rule}</span></td>` +
         `<td class="${cls(r.c5_5bp)}"><b>${fmtP(r.c5_5bp,1)}</b></td><td class="red">${r.wdd5.toFixed(1)}%</td><td><b>${r.cal5_5bp.toFixed(2)}</b></td>` +
-        `<td class="${cls(r.y22_OOS)}">${y22Txt}</td><td class="red">${r.dd22 === 0 && r.y22_OOS === 0 ? '<span class="dim">—</span>' : r.dd22.toFixed(1)+'%'}</td>` +
-        `<td class="${cls(r.y23)}">${fmtP(r.y23,1)}</td><td class="${cls(r.y24)}">${fmtP(r.y24,1)}</td><td class="${cls(r.y25)}">${fmtP(r.y25,1)}</td><td class="${cls(r.y26)}">${fmtP(r.y26,1)}</td>` +
+        `<td class="${cls(r.y22_OOS)} yr-cell${isSel && S.yr==='2022' ? ' yr-sel' : ''}" data-yr="2022" title="View ${r.rule} · 2022">${y22Txt}</td><td class="red">${r.dd22 === 0 && r.y22_OOS === 0 ? '<span class="dim">—</span>' : r.dd22.toFixed(1)+'%'}</td>` +
+        `<td class="${cls(r.y23)} yr-cell${isSel && S.yr==='2023' ? ' yr-sel' : ''}" data-yr="2023" title="View ${r.rule} · 2023">${fmtP(r.y23,1)}</td>` +
+        `<td class="${cls(r.y24)} yr-cell${isSel && S.yr==='2024' ? ' yr-sel' : ''}" data-yr="2024" title="View ${r.rule} · 2024">${fmtP(r.y24,1)}</td>` +
+        `<td class="${cls(r.y25)} yr-cell${isSel && S.yr==='2025' ? ' yr-sel' : ''}" data-yr="2025" title="View ${r.rule} · 2025">${fmtP(r.y25,1)}</td>` +
+        `<td class="${cls(r.y26)} yr-cell${isSel && S.yr==='2026' ? ' yr-sel' : ''}" data-yr="2026" title="View ${r.rule} · 2026">${fmtP(r.y26,1)}</td>` +
         `<td class="blue">${r.avg_g.toFixed(2)}/${r.gmax.toFixed(2)}×</td><td>${r.be_bp.toFixed(1)}</td>` +
         `<td class="${cls(r.c5_2bp)}">${fmtP(r.c5_2bp,1)}</td><td class="${cls(r.c5_10bp)}">${fmtP(r.c5_10bp,1)}</td>` +
         `<td>${r.tr_yr}</td><td>${r.cflat.toFixed(0)}%</td></tr>`;
     }).join('') + '</tbody>';
-  tbl.querySelectorAll('tbody tr.click').forEach(tr => tr.addEventListener('click', () => { selectStrat(tr.dataset.rule); renderSum(); }));
+  tbl.querySelectorAll('tbody tr.click').forEach(tr => tr.addEventListener('click', e => {
+    const td = e.target.closest('td[data-yr]');
+    selectStrat(tr.dataset.rule, td ? td.dataset.yr : null);
+  }));
   tbl.querySelectorAll('thead th[data-sort]').forEach(th => th.addEventListener('click', () => {
     const k = th.dataset.sort;
     sumSort = (sumSort.key === k) ? { key: k, dir: -sumSort.dir } : { key: k, dir: k === 'rule' ? 1 : -1 };
