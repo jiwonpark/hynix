@@ -360,14 +360,55 @@ async function unpack() {
   return raw;
 }
 
+function calcYearKPI(st, yr) {
+  const yi = YR_MAP[yr] || YR_MAP['2026'];
+  const wd = st.win[yi.wk], eqAll = wd.eq;
+  const mid = Math.min(365, eqAll.length - 1);
+  const eq = yr === '2023' ? eqAll.slice(0, mid + 1) : yr === '2024' ? eqAll.slice(mid) : eqAll;
+  const ret = (eq[eq.length - 1] / eq[0] - 1) * 100;
+  let simp = 0, pk = eq[0], ddDaily = 0, uw = 0, maxUw = 0, sq = 0, wdW = 0, wdL = 0;
+  for (let i = 1; i < eq.length; i++) {
+    const r = eq[i] / eq[i - 1] - 1;
+    simp += r * 100;
+    if (r > 0) wdW++; else if (r < 0) wdL++;
+    if (eq[i] >= pk) { pk = eq[i]; uw = 0; }
+    else { const d = (eq[i] / pk - 1) * 100; if (d < ddDaily) ddDaily = d; uw++; if (uw > maxUw) maxUw = uw; sq += d * d; }
+  }
+  const ulcer = Math.sqrt(sq / Math.max(1, eq.length - 1));
+  const isFullWin = (yr === '2022' || yr === '2025' || yr === '2026');
+  let dd = isFullWin ? wd.stress_dd : ddDaily;
+  let peakG = st.meta.grossMax, avgG = st.meta.avg_gross, hasHr = false;
+  if (DB.recs && DB.recs[yi.wk] && st.recs && st.recs[yi.wk] && S.cwk === yi.wk) {
+    const t = DB.rec.t, gr = st.rec.gr, eqh = st.rec.eq;
+    let i0 = 0, i1 = t.length - 1;
+    if (yr === '2023') { while (i1 > 0 && t[i1] > 365 * 1440) i1--; }
+    else if (yr === '2024') { while (i0 < t.length - 1 && t[i0] < 365 * 1440) i0++; }
+    let gSum = 0, gMax = 0, pkh = eqh[i0], ddh = 0;
+    for (let i = i0; i <= i1; i++) {
+      gSum += gr[i]; if (gr[i] > gMax) gMax = gr[i];
+      if (eqh[i] >= pkh) pkh = eqh[i]; else { const d = (eqh[i] / pkh - 1) * 100; if (d < ddh) ddh = d; }
+    }
+    peakG = gMax; avgG = gSum / Math.max(1, i1 - i0 + 1); hasHr = true;
+    if (!isFullWin && ddh < dd) dd = ddh;
+  }
+  const isTrain = (yr === '2022' && ret === 0 && dd === 0 && wdW === 0 && wdL === 0);
+  const ratio = Math.abs(dd) > 0.05 ? ret / Math.abs(dd) : 0;
+  return { ret, simp, dd, isFullWin, ulcer, maxUw, peakG, avgG, hasHr, wdW, wdL, days: eq.length - 1, isTrain, ratio, endU: 1000 * (1 + ret / 100) };
+}
+
 function renderKPI() {
   const st = DB.strats[S.strat], m = st.meta;
-  const ok5 = m.grossMax < 5.0;
+  const yr = S.yr || '2026', yk = calcYearKPI(st, yr);
+  const yrTag = yr === '2022' ? '2022 OOS' : yr;
+  const ok5 = yk.peakG < 5.0;
+  const retBig = yk.isTrain ? '<span class="dim">train</span>' : fmtP(yk.ret, 2);
+  const ddLbl = yk.isFullWin ? 'Max DD (1m stress)' : (yk.hasHr ? 'Max DD (1h MTM)' : 'Max DD (daily)');
+  const fillsLbl = (yr === '2023' || yr === '2024') ? `${st.rec.fills.toLocaleString()} fills (23–24)` : `${st.rec.fills.toLocaleString()} fills`;
   document.getElementById('stats').innerHTML = `
-    <div><small>Blind 2022 OOS &amp; 5-Yr CAGR</small><b class="${cls(m.recent)}">${fmtP(m.recent)}</b><span class="sub">5-yr CAGR <strong style="color:#ebeff9">${fmtP(m.cagr)}</strong> · Rec cap ${m.cap_rec.toFixed(2)}% · ${st.rec.fills.toLocaleString()} fills</span></div>
-    <div><small>Worst 5-Yr DD &amp; Calmar</small><b class="red">${m.worst_dd.toFixed(2)}%</b><span class="sub">Calmar <strong style="color:#ebeff9">${m.calmar.toFixed(2)}</strong> · Ulcer ${m.ulcer.toFixed(2)} · Max UW ${m.max_uw_d}d</span></div>
-    <div><small>5× Gross (Avg / Peak)</small><b class="${ok5?'blue':'amber'}">${m.grossMax.toFixed(2)}×</b><span class="sub">Avg ${m.avg_gross.toFixed(2)}× · cap 4.0× · <strong style="color:${ok5?GREEN:AMBER}">${ok5?'Strict <5×':'Grazes 5×'}</strong></span></div>
-    <div><small>BE Fee &amp; 10 bp Stress</small><b class="green">${m.be_bp.toFixed(1)} bp</b><span class="sub">Joint 5m/10bp <strong style="color:#ebeff9">${fmtP(m.joint)}</strong> · ${m.month_loss} lose mo · 0 dead</span></div>
+    <div><small>${yrTag} Return (${yk.days}d)</small><b class="${yk.isTrain ? 'dim' : cls(yk.ret)}">${retBig}</b><span class="sub">Fixed base <strong style="color:#ebeff9">${fmtP(yk.simp, 1)}</strong> · All-yr <strong style="color:#ebeff9">${fmtP(m.cagr)}/yr</strong> · ${fillsLbl}</span></div>
+    <div><small>${yrTag} ${ddLbl}</small><b class="red">${yk.dd.toFixed(2)}%</b><span class="sub">Ratio <strong style="color:#ebeff9">${yk.ratio.toFixed(2)}</strong> · Max UW ${yk.maxUw}d · 5-yr worst ${m.worst_dd.toFixed(1)}% (Cal ${m.calmar.toFixed(2)})</span></div>
+    <div><small>${yrTag} Gross ${yk.hasHr ? '(Avg / Peak)' : '(5-Yr Avg / Peak)'}</small><b class="${ok5?'blue':'amber'}">${yk.peakG.toFixed(2)}×</b><span class="sub">Avg ${yk.avgG.toFixed(2)}× · 5-yr peak ${m.grossMax.toFixed(2)}× · <strong style="color:${ok5?GREEN:AMBER}">${ok5?'Strict <5×':'Grazes 5×'}</strong></span></div>
+    <div><small>${yrTag} Win Days · BE Fee (All-Yr)</small><b class="green">${m.be_bp.toFixed(1)} bp</b><span class="sub">${yrTag}: <strong style="color:#ebeff9">${yk.wdW}W / ${yk.wdL}L</strong> (${yk.wdW+yk.wdL?Math.round(100*yk.wdW/(yk.wdW+yk.wdL)):0}%) · 10bp <strong style="color:#ebeff9">${fmtP(m.joint)}/yr</strong> · 0 dead</span></div>
   `;
   const legs = st.rec.legs[S.coin];
   let nw = 0, netSum = 0;
