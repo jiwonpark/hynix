@@ -1,0 +1,12 @@
+signal,right_hrs_pct,wrong_hrs_pct,flat_hrs_pct,hit_rate_when_active,net_log_pct_of_oracle
+orth_rm4c_end_100,51.7,47.9,0.4,51.9,6.82
+tri_rm4c_ag4c_end,51.7,48.0,0.3,51.8,6.62
+tri_rm4c_ag4c_tog,51.3,48.3,0.4,51.5,6.45
+tri_rm4c_ag4_end,51.4,48.4,0.3,51.5,6.09
+tri_rm4c_ag4c_mkt,51.4,48.2,0.4,51.6,6.02
+orth_rm4c_mkt_50,51.4,48.1,0.5,51.6,5.54
+orth_rm4c_tog_50,51.4,48.1,0.5,51.6,5.45
+orth_rm4c_end_50,51.4,48.3,0.4,51.6,5.41
+ag4h_cont,38.9,36.2,25.0,51.8,5.23
+blend_ag4c_rm4c_75,49.7,46.9,3.3,51.4,3.58
+rm4h_cont_nc,48.4,46.2,5.4,51.2,3.0
