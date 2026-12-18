@@ -123,8 +123,12 @@ def main():
                 ll = np.array([float(z[max(0, m - 59) : m + 1, j, 2].min()) for m in t1])
                 oo = np.r_[cc[0], cc[:-1]]
                 _, _, zz_legs = soi.zigzag_dir_arr(cc, 0.02)
+                # 768-bar close prefix before recent starts so SMA 168/384/768 have zero warmup gap
+                p_start = max(0, int(ix1[0]) - 768)
+                pre_c = CL[p_start : int(ix1[0]), j]
                 coins_pack[c] = {
                     "sc": sc,
+                    "pre": [int(round(v * sc)) for v in pre_c],
                     "o": [int(round(v * sc)) for v in oo],
                     "h": [int(round(v * sc)) for v in hh],
                     "l": [int(round(v * sc)) for v in ll],
@@ -297,7 +301,8 @@ def main():
       </select>
     </label>
     <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkTri" checked /> PnL triangles</label>
-    <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkReb" /> Rebalance ticks</label>
+    <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkMA" checked /> MAs (12/48/7d/16d/32d)</label>
+    <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkReb" checked /> Rebalance ticks</label>
     <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkZZ" checked /> ZigZag(2%) oracle</label>
     <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkCmp" checked /> Baseline (<code>kelly_p20</code>)</label>
   </div>
@@ -389,7 +394,7 @@ const fmtPx = (v, sc) => v.toFixed(sc >= 100000 ? 5 : sc >= 10000 ? 4 : sc >= 10
 const cls = v => v > 0 ? 'green' : v < 0 ? 'red' : 'dim';
 
 let DB = null;
-const S = { strat: 'kel20_c14_033', coin: 'ETH', showTri: true, showReb: false, showZZ: true, cmp: true, tL: 0, tR: 1, drag: null, geom: null, rHover: -1, hLeg: -1, mx: 0, my: 0, hk: 'daily', wk: 'recent', hHover: -1, eHover: -1 };
+const S = { strat: 'kel20_c14_033', coin: 'ETH', showTri: true, showMA: true, showReb: true, showZZ: true, cmp: true, tL: 0, tR: 1, drag: null, geom: null, rHover: -1, hLeg: -1, mx: 0, my: 0, hk: 'daily', wk: 'recent', hHover: -1, eHover: -1 };
 
 function fmtKST(rm) {
   const d = new Date((DB.rec.base_min + rm + 540) * 60000), p = n => String(n).padStart(2, '0');
@@ -402,8 +407,26 @@ async function unpack() {
   const raw = JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
   for (const [c, cp] of Object.entries(raw.rec.coins)) {
     const inv = 1.0 / cp.sc;
-    for (const k of ['o','h','l','c']) cp[k] = cp[k].map(v => v * inv);
-    const odir = new Int8Array(raw.rec.t.length);
+    for (const k of ['o','h','l','c','pre']) cp[k] = cp[k].map(v => v * inv);
+    const full = cp.pre.concat(cp.c), off = cp.pre.length, n = cp.c.length;
+    const calcEMA = span => {
+      const k = 2 / (span + 1), out = new Float64Array(n);
+      let e = full[0];
+      for (let i = 1; i < full.length; i++) { e = full[i] * k + e * (1 - k); if (i >= off) out[i - off] = e; }
+      return out;
+    };
+    const calcSMA = win => {
+      const out = new Float64Array(n);
+      let sum = 0;
+      for (let i = 0; i < full.length; i++) {
+        sum += full[i];
+        if (i >= win) sum -= full[i - win];
+        if (i >= off) out[i - off] = sum / Math.min(i + 1, win);
+      }
+      return out;
+    };
+    cp.ma = { e12: calcEMA(12), e48: calcEMA(48), s168: calcSMA(168), s384: calcSMA(384), s768: calcSMA(768) };
+    const odir = new Int8Array(n);
     for (const [d, a, b] of cp.zz) for (let i = a; i < b; i++) odir[i] = d;
     cp.odir = odir;
   }
@@ -521,13 +544,29 @@ function drawReplay() {
     ctx.beginPath(); ctx.moveTo(xc, py(cp.h[i])); ctx.lineTo(xc, py(cp.l[i])); ctx.stroke();
     ctx.fillRect(xc - cw / 2, py(Math.max(cp.o[i], cp.c[i])), cw, Math.max(1, Math.abs(py(cp.o[i]) - py(cp.c[i]))));
   }
+  // Moving averages (zero-warmup EMA12, EMA48, SMA168=7d, SMA384=16d, SMA768=32d)
+  if (S.showMA && cp.ma) {
+    const maSpecs = [
+      ['e12', 'rgba(111,207,254,0.82)', 1.15, []],
+      ['e48', 'rgba(245,176,65,0.82)', 1.25, []],
+      ['s168', 'rgba(186,138,255,0.78)', 1.35, []],
+      ['s384', 'rgba(255,159,102,0.74)', 1.35, []],
+      ['s768', 'rgba(220,232,248,0.68)', 1.35, [5, 4]],
+    ];
+    for (const [mk, col, lw, dash] of maSpecs) {
+      const arr = cp.ma[mk];
+      ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.setLineDash(dash); ctx.beginPath();
+      for (let i = i0; i <= i1; i++) { const x = xOf(t[i]), y = py(arr[i]); i === i0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+      ctx.stroke(); ctx.restore();
+    }
+  }
   // Optional rebalance ticks (|Δw| > 4%)
   if (S.showReb) {
-    ctx.fillStyle = 'rgba(111,207,254,0.7)';
+    ctx.fillStyle = 'rgba(111,207,254,0.58)';
     for (let i = Math.max(1, i0); i <= i1; i++) {
       if (Math.sign(wt[i]) !== Math.sign(wt[i - 1])) continue;
       if (Math.abs(wt[i] - wt[i - 1]) >= 0.04) {
-        ctx.beginPath(); ctx.arc(xOf(t[i]), py(cp.c[i]), 2.2, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(xOf(t[i]), py(cp.c[i]), 1.8, 0, Math.PI * 2); ctx.fill();
       }
     }
   }
@@ -614,7 +653,22 @@ function drawReplay() {
   box(yE, eH, eMax.toFixed(0), null, eMin.toFixed(0), (1000 >= eMin && 1000 <= eMax) ? ey(1000) : null);
 
   const lbl = (yy, txt) => { ctx.fillStyle = 'rgba(10,17,29,0.82)'; ctx.fillRect(padL + 2, yy + 6, ctx.measureText(txt).width + 8, 13); ctx.fillStyle = '#9bb2cc'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText(txt, padL + 6, yy + 7); };
-  lbl(yP - 4, `${S.coin}USDT · 1h candles · shaded triangles = exact leg PnL (after fee) · ▲/▼/◆ = exact entry/exit` + (S.showZZ ? ' · dashed = ZigZag(2%)' : ''));
+  lbl(yP - 4, `${S.coin}USDT · 1h candles · shaded triangles = exact leg PnL (after fee) · ▲/▼/◆ = exact entry/exit` + (S.showReb ? ' · dots = rebal ≥4%' : '') + (S.showZZ ? ' · dashed = ZigZag(2%)' : ''));
+  if (S.showMA && cp.ma) {
+    const hiIdx = (S.rHover >= i0 && S.rHover <= i1) ? S.rHover : i1;
+    const items = [
+      [`EMA12 ${fmtPx(cp.ma.e12[hiIdx], sc)}`, '#6fcffe'],
+      [`EMA48 ${fmtPx(cp.ma.e48[hiIdx], sc)}`, '#f5b041'],
+      [`SMA7d ${fmtPx(cp.ma.s168[hiIdx], sc)}`, '#ba8aff'],
+      [`SMA16d ${fmtPx(cp.ma.s384[hiIdx], sc)}`, '#ff9f66'],
+      [`SMA32d ${fmtPx(cp.ma.s768[hiIdx], sc)}`, '#dce8f8'],
+    ];
+    let lx = padL + 6; const ly = yP + 20;
+    const totW = items.reduce((a, [tx]) => a + ctx.measureText(tx).width + 12, 0);
+    ctx.fillStyle = 'rgba(10,17,29,0.78)'; ctx.fillRect(padL + 2, ly - 1, totW, 13);
+    ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+    for (const [tx, col] of items) { ctx.fillStyle = col; ctx.fillText(tx, lx, ly); lx += ctx.measureText(tx).width + 12; }
+  }
   lbl(yA, `Top strip = Oracle dir · Bottom strip = Strategy dir · Bars = ${S.coin} weight (green = aligned, red = opposite)`);
   lbl(yE - 4, `Exact trim.so 6-coin equity (blue)` + (S.cmp && S.strat !== 'kelly_p20' ? ' vs kelly_p20 (dashed)' : '') + ` · End ${st.eq[i1].toFixed(1)} USDT`);
 
@@ -795,6 +849,7 @@ function updateAll() { S.hLeg = -1; renderKPI(); drawReplay(); renderLegsTable()
 document.getElementById('selStrat').addEventListener('change', e => { S.strat = e.target.value; updateAll(); });
 document.getElementById('selCoin').addEventListener('change', e => { S.coin = e.target.value; S.hLeg = -1; renderKPI(); drawReplay(); renderLegsTable(); });
 document.getElementById('chkTri').addEventListener('change', e => { S.showTri = e.target.checked; drawReplay(); });
+document.getElementById('chkMA').addEventListener('change', e => { S.showMA = e.target.checked; drawReplay(); });
 document.getElementById('chkReb').addEventListener('change', e => { S.showReb = e.target.checked; drawReplay(); });
 document.getElementById('chkZZ').addEventListener('change', e => { S.showZZ = e.target.checked; drawReplay(); });
 document.getElementById('chkCmp').addEventListener('change', e => { S.cmp = e.target.checked; drawReplay(); drawEq(); });
