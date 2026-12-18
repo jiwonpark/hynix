@@ -33,6 +33,8 @@
   #expCanvas{height:624px;cursor:crosshair}
   #histCanvas{height:240px;margin-top:6px}
   #eqCanvas{height:325px;margin-top:6px}
+  #compCanvas{height:215px;margin-top:6px;cursor:crosshair}
+  .leg-dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:middle}
   #floatTip{position:absolute;pointer-events:none;display:none;background:rgba(9,16,28,0.95);border:1px solid #355075;border-radius:8px;padding:8px 11px;font-size:12px;line-height:1.45;color:#ebeff9;box-shadow:0 8px 24px rgba(0,0,0,0.45);z-index:10;min-width:255px}
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:14px 0}
   @media(max-width:1050px){.grid2{grid-template-columns:1fr}}
@@ -146,6 +148,23 @@
     </section>
   </div>
 
+  <section class="card" id="compCard">
+    <div class="row wide">
+      <h2>Within-Year Compounding vs. Fixed 1,000 USDT Base (Selected Strategy · Trade-by-Trade)</h2>
+      <div class="row dim" style="gap:12px;font-size:11.5px">
+        <span><span class="leg-dot" style="background:#6fcffe"></span>Compounded (bets resize off live equity)</span>
+        <span><span class="leg-dot" style="background:#f5b041"></span>Fixed 1,000 USDT base (no compounding)</span>
+      </div>
+    </div>
+    <div class="grid2" style="margin:6px 0 0;align-items:start">
+      <div>
+        <div id="compTip" class="dim" style="font-size:11.5px">Hover any year for exact compounded vs. fixed-base profit (USDT).</div>
+        <canvas id="compCanvas"></canvas>
+      </div>
+      <div class="tbl-wrap" style="margin-top:4px;max-height:none"><table id="tblComp"></table></div>
+    </div>
+  </section>
+
   <section class="card">
     <div class="row wide">
       <h2>Top Worst Drawdown Episodes (Selected Strategy · Daily MTM, All 4 Windows)</h2>
@@ -173,7 +192,7 @@ const fmtPx = (v, sc) => v.toFixed(sc >= 100000 ? 5 : sc >= 10000 ? 4 : sc >= 10
 const cls = v => v > 0 ? 'green' : v < 0 ? 'red' : 'dim';
 
 let DB = null;
-const S = { strat: 'rb_b4rm_48h_kel', coin: 'ETH', showTri: true, showMA: true, showReb: true, showZZ: true, cmp: true, tL: 0, tR: 1, drag: null, geom: null, rHover: -1, hLeg: -1, mx: 0, my: 0, hk: 'daily', wk: 'recent', hHover: -1, eHover: -1 };
+const S = { strat: 'rb_b4rm_48h_kel', coin: 'ETH', showTri: true, showMA: true, showReb: true, showZZ: true, cmp: true, tL: 0, tR: 1, drag: null, geom: null, rHover: -1, hLeg: -1, mx: 0, my: 0, hk: 'daily', wk: 'recent', hHover: -1, eHover: -1, cHover: -1 };
 
 function fmtKST(rm) {
   const d = new Date((DB.rec.base_min + rm + 540) * 60000), p = n => String(n).padStart(2, '0');
@@ -884,7 +903,93 @@ function renderSum() {
     SUM.map(r => `<tr><td class="l"><code>${r.rule}</code></td><td>${r.cflat.toFixed(0)}%</td><td>${r.tr_yr}</td><td class="blue">${r.avg_g.toFixed(2)}/${r.gmax.toFixed(2)}×</td><td class="${cls(r.y22_OOS)}"><b>${fmtP(r.y22_OOS,1)}</b></td><td class="red">${r.dd22.toFixed(1)}%</td><td class="${cls(r.y23)}">${fmtP(r.y23,1)}</td><td class="${cls(r.y24)}">${fmtP(r.y24,1)}</td><td class="${cls(r.y25)}">${fmtP(r.y25,1)}</td><td class="${cls(r.y26)}">${fmtP(r.y26,1)}</td><td class="${cls(r.c5_2bp)}">${fmtP(r.c5_2bp,1)}</td><td class="${cls(r.c5_5bp)}"><b>${fmtP(r.c5_5bp,1)}</b></td><td class="${cls(r.c5_10bp)}">${fmtP(r.c5_10bp,1)}</td><td class="red">${r.wdd5.toFixed(1)}%</td><td><b>${r.cal5_5bp.toFixed(2)}</b></td><td>${r.be_bp.toFixed(1)}</td></tr>`).join('') + '</tbody>';
 }
 
-function updateAll() { S.hLeg = -1; renderKPI(); drawReplay(); renderLegsTable(); drawHist(); drawEq(); renderEps(); }
+function calcCompRows(win) {
+  const mk = (label, arr) => {
+    const comp = (arr[arr.length - 1] / arr[0] - 1) * 100;
+    let s = 0; for (let i = 1; i < arr.length; i++) s += (arr[i] / arr[i - 1] - 1);
+    const simp = s * 100;
+    return { label, comp, simp, diff: comp - simp, endC: 1000 * (1 + comp / 100), endS: 1000 * (1 + simp / 100), days: arr.length - 1 };
+  };
+  const old = win.older.eq, mid = Math.min(365, old.length - 1);
+  const rows = [
+    mk('2022 OOS', win.oos22.eq),
+    mk('2023', old.slice(0, mid + 1)),
+    mk('2024', old.slice(mid)),
+    mk('2025', win.middle.eq),
+    mk('2026*', win.recent.eq),
+  ];
+  let eqC = 1000, simpP = 0;
+  for (const wk of ['oos22', 'older', 'middle', 'recent']) {
+    const a = win[wk].eq;
+    eqC *= a[a.length - 1] / a[0];
+    for (let i = 1; i < a.length; i++) simpP += 1000 * (a[i] / a[i - 1] - 1);
+  }
+  const yrs = 1760.0 / 365.0;
+  const cagr = (Math.pow(Math.max(1e-6, eqC / 1000), 1 / yrs) - 1) * 100;
+  const simpYr = (simpP / 1000 / yrs) * 100;
+  return { rows, tot: { eqC, mult: eqC / 1000, cagr, eqS: 1000 + simpP, simpYr, yrs } };
+}
+
+function drawComp() {
+  const cv = document.getElementById('compCanvas'), tbl = document.getElementById('tblComp'), tip = document.getElementById('compTip');
+  if (!cv || !DB) return;
+  const { rows, tot } = calcCompRows(DB.strats[S.strat].win);
+  const fmtInt = v => Math.round(v).toLocaleString('en-US') + ' USDT';
+  const hov = (S.cHover >= 0 && S.cHover < rows.length) ? rows[S.cHover] : null;
+  if (hov) {
+    tip.innerHTML = `<b>${hov.label}</b> (${hov.days}d) · <span class="blue">Compounded ${fmtP(hov.comp, 1)}</span> (${fmtInt(hov.endC)}) · <span class="amber">Fixed base ${fmtP(hov.simp, 1)}</span> (${fmtInt(hov.endS)}) · Comp boost <b>${hov.diff >= 0 ? '+' : ''}${hov.diff.toFixed(1)} pp</b>`;
+  } else {
+    tip.innerHTML = `Hover any year · <b>4.82-yr chained:</b> <span class="blue">1,000 → ${fmtInt(tot.eqC)} (${tot.mult.toFixed(1)}× · ${fmtP(tot.cagr, 1)}/yr)</span> vs <span class="amber">Fixed ${fmtInt(tot.eqS)} (${fmtP(tot.simpYr, 1)}/yr)</span>`;
+  }
+  tbl.innerHTML = `<thead><tr><th class="l">Year</th><th class="blue">Compounded</th><th class="amber">Fixed Base</th><th>Comp Boost</th><th>End (Comp / Fixed)</th></tr></thead><tbody>` +
+    rows.map((r, i) => `<tr${S.cHover === i ? ' style="background:#15253d"' : ''}><td class="l"><b>${r.label}</b> <span class="dim">(${r.days}d)</span></td><td class="${cls(r.comp)}"><b>${fmtP(r.comp, 1)}</b></td><td class="${cls(r.simp)}">${fmtP(r.simp, 1)}</td><td class="dim">${r.diff >= 0 ? '+' : ''}${r.diff.toFixed(1)} pp</td><td>${Math.round(r.endC).toLocaleString('en-US')} / <span class="dim">${Math.round(r.endS).toLocaleString('en-US')}</span></td></tr>`).join('') +
+    `<tr style="background:#0a1424;border-top:1px solid #2c4363"><td class="l"><b>5-Yr (${tot.yrs.toFixed(2)}y)</b></td><td class="blue"><b>${fmtP(tot.cagr, 1)}/yr</b></td><td class="amber"><b>${fmtP(tot.simpYr, 1)}/yr</b></td><td class="dim">${tot.mult.toFixed(1)}× total</td><td><b>${Math.round(tot.eqC).toLocaleString('en-US')}</b> / <span class="dim">${Math.round(tot.eqS).toLocaleString('en-US')}</span></td></tr></tbody>`;
+
+  const rect = cv.getBoundingClientRect(); if (!rect.width) return;
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(rect.width * dpr); cv.height = Math.round(rect.height * dpr);
+  const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = rect.width, H = rect.height, pL = 44, pR = 12, pT = 18, pB = 26;
+  const cw = W - pL - pR, ch = H - pT - pB;
+  ctx.clearRect(0, 0, W, H);
+  let lo = Math.min(0, ...rows.flatMap(r => [r.comp, r.simp]));
+  let hi = Math.max(10, ...rows.flatMap(r => [r.comp, r.simp]));
+  const pad = (hi - lo) * 0.14 || 10; hi += pad; if (lo < 0) lo -= pad * 0.6;
+  const yOf = v => pT + ch - ((v - lo) / (hi - lo)) * ch;
+  const y0 = yOf(0);
+
+  // Horizontal grid
+  ctx.font = '10.5px -apple-system,BlinkMacSystemFont,sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (const tk of niceTicks(lo, hi, 4)) {
+    const yy = yOf(tk);
+    ctx.strokeStyle = tk === 0 ? '#385275' : '#18273a'; ctx.lineWidth = tk === 0 ? 1.2 : 1;
+    ctx.beginPath(); ctx.moveTo(pL, yy); ctx.lineTo(W - pR, yy); ctx.stroke();
+    ctx.fillStyle = '#8fa6c2'; ctx.fillText((tk > 0 ? '+' : '') + tk.toFixed(0) + '%', pL - 6, yy);
+  }
+
+  // Paired bars
+  const gw = cw / rows.length, bw = Math.min(28, Math.max(10, gw * 0.30)), gap = 4;
+  ctx.textAlign = 'center';
+  rows.forEach((r, i) => {
+    const cx = pL + (i + 0.5) * gw;
+    if (S.cHover === i) { ctx.fillStyle = 'rgba(111,207,254,0.07)'; ctx.fillRect(pL + i * gw + 2, pT, gw - 4, ch); }
+    const drawBar = (val, x, col, dimCol) => {
+      const yv = yOf(val), top = Math.min(y0, yv), bh = Math.max(2, Math.abs(yv - y0));
+      ctx.fillStyle = val >= 0 ? col : dimCol;
+      ctx.fillRect(x, top, bw, bh);
+      ctx.fillStyle = val >= 0 ? col : RED;
+      ctx.font = '10px -apple-system,BlinkMacSystemFont,sans-serif';
+      ctx.textBaseline = val >= 0 ? 'bottom' : 'top';
+      ctx.fillText((val >= 0 ? '+' : '') + Math.round(val) + '%', x + bw / 2, val >= 0 ? top - 3 : top + bh + 3);
+    };
+    drawBar(r.comp, cx - bw - gap / 2, BLUE, 'rgba(255,130,145,0.85)');
+    drawBar(r.simp, cx + gap / 2, AMBER, 'rgba(255,130,145,0.48)');
+    ctx.fillStyle = '#cbd8e8'; ctx.font = '11px -apple-system,BlinkMacSystemFont,sans-serif'; ctx.textBaseline = 'top';
+    ctx.fillText(r.label.replace(' OOS', ''), cx, pT + ch + 7);
+  });
+}
+
+function updateAll() { S.hLeg = -1; renderKPI(); drawReplay(); renderLegsTable(); drawHist(); drawEq(); drawComp(); renderEps(); }
 
 document.getElementById('selStrat').addEventListener('change', e => { S.strat = e.target.value; updateAll(); });
 document.getElementById('selCoin').addEventListener('change', e => { S.coin = e.target.value; S.hLeg = -1; renderKPI(); drawReplay(); renderLegsTable(); });
@@ -957,6 +1062,13 @@ document.getElementById('eqCanvas').addEventListener('mousemove', e => {
   drawEq();
 });
 document.getElementById('eqCanvas').addEventListener('mouseleave', () => { S.eHover = -1; drawEq(); });
+document.getElementById('compCanvas').addEventListener('mousemove', e => {
+  if (!DB) return;
+  const r = e.target.getBoundingClientRect(), x = e.clientX - r.left, pL = 44, cw = r.width - 56;
+  const idx = (x >= pL && x <= pL + cw) ? Math.min(4, Math.max(0, Math.floor((x - pL) / cw * 5))) : -1;
+  if (idx !== S.cHover) { S.cHover = idx; drawComp(); }
+});
+document.getElementById('compCanvas').addEventListener('mouseleave', () => { S.cHover = -1; drawComp(); });
 window.addEventListener('resize', () => { if (DB) updateAll(); });
 
 unpack().then(d => {
