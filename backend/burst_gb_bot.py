@@ -43,7 +43,7 @@ MARGIN_BUFFER_MULT = 1.25
 MIN_MARGIN_BUFFER_USD = 10.0
 MAX_EVENTS = 120
 MAX_HISTORY = 100
-EXCHANGE_INFO_TTL_S = 1800.0
+EXCHANGE_INFO_TTL_S = 21600.0  # 6h (lot sizes rarely change; avoids repeated ~2MB fetches)
 LIVE_SCAN_CACHE_TTL_S = 300.0
 REPLAY_CACHE_TTL_S = 1800.0
 
@@ -318,7 +318,25 @@ class BurstGbBot:
         now = _now_s()
         if not force and self._exchange_rules and (now - self._exchange_rules_ts) < EXCHANGE_INFO_TTL_S:
             return self._exchange_rules
-        data = await asyncio.wait_for(self.binance_client.request("GET", "/fapi/v1/exchangeInfo"), timeout=10.0)
+        data = None
+        last_err: Optional[Exception] = None
+        for attempt in range(2):
+            try:
+                data = await asyncio.wait_for(
+                    self.binance_client.request("GET", "/fapi/v1/exchangeInfo"),
+                    timeout=20.0,
+                )
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = exc
+                if attempt == 0:
+                    await asyncio.sleep(0.8)
+        if last_err is not None or not isinstance(data, dict):
+            if self._exchange_rules and not force:
+                logger.warning("exchangeInfo refresh failed (%s); reusing %d cached rules", last_err, len(self._exchange_rules))
+                return self._exchange_rules
+            raise last_err or RuntimeError("exchangeInfo returned invalid payload")
         rules: Dict[str, Tuple[Decimal, Decimal, Decimal]] = {}
         for row in data.get("symbols", []):
             sym = row.get("symbol")
@@ -620,8 +638,22 @@ class BurstGbBot:
     async def _maybe_execute_entries(self, scanner: Dict[str, Dict[str, Any]], acc_overview: Dict[str, Any]) -> None:
         if not self.state["enabled"]:
             return
+        warnings = self.state.get("reconcile_warnings") or {}
+        candidates = []
+        for sym in TRADED_SYMBOLS:
+            ev = scanner.get(sym)
+            if not ev or ev.get("signal_dir", 0) == 0:
+                continue
+            if self.state["last_traded_bar_s"].get(sym) == int(ev["bar_close_s"]):
+                continue
+            if sym in self.state["positions"] or sym in warnings:
+                continue
+            candidates.append((sym, ev))
+        if not candidates:
+            return  # no actionable signals — skip exchangeInfo & staleness noise
         if not acc_overview.get("authenticated") or acc_overview.get("stale"):
             self._log_event("warn", "Skipped live entries: account telemetry unavailable or stale")
+            self._save_state()
             return
         cfg = self.state["config"]
         summary = acc_overview.get("summary") or {}
@@ -632,17 +664,9 @@ class BurstGbBot:
         positions = acc_overview.get("positions") or []
         cur_gross = sum(abs(float(p.get("notional", 0.0))) for p in positions)
         rules = await self._ensure_exchange_rules()
-        warnings = self.state.get("reconcile_warnings") or {}
 
-        for sym in TRADED_SYMBOLS:
-            ev = scanner.get(sym)
-            if not ev or ev.get("signal_dir", 0) == 0:
-                continue
+        for sym, ev in candidates:
             bar_close_s = int(ev["bar_close_s"])
-            if self.state["last_traded_bar_s"].get(sym) == bar_close_s:
-                continue  # duplicate-bar guard
-            if sym in self.state["positions"] or sym in warnings:
-                continue
             if self.conflict_checker:
                 conflict = self.conflict_checker(sym)
                 if conflict:
@@ -734,7 +758,7 @@ class BurstGbBot:
             need_exit_check = bool(self.state["positions"])
 
             overview = None
-            if self.state["enabled"] or need_exit_check or need_scan:
+            if need_exit_check or need_scan:
                 try:
                     # Use fresh execution overview when enabled, cached telemetry otherwise
                     if self.state["enabled"]:
@@ -754,14 +778,29 @@ class BurstGbBot:
                     await self._check_live_exits(ex_pos)
 
             if need_scan:
+                scanner = None
                 try:
                     feat = await self.fetch_live_features(force=True)
                     scanner = self._evaluate_scanner(feat, ex_pos)
-                    if self.state["enabled"] and overview is not None:
-                        await self._maybe_execute_entries(scanner, overview)
                 except Exception as exc:
                     self._last_scan_error = str(exc)
                     logger.warning("BurstGbBot live scan failed: %s", exc)
+                if scanner is not None and self.state["enabled"]:
+                    try:
+                        # Refresh account once if there are actionable signals and overview was missing/stale
+                        has_sig = any(ev.get("signal_dir", 0) != 0 for ev in scanner.values())
+                        if has_sig and (not overview or not overview.get("authenticated") or overview.get("stale")):
+                            try:
+                                overview = await self.binance_client.get_detailed_account_overview()
+                                self._last_account = overview
+                            except Exception:
+                                pass
+                        if overview is not None:
+                            await self._maybe_execute_entries(scanner, overview)
+                    except Exception as exc:
+                        self._log_event("error", f"Entry evaluation failed: {exc}")
+                        self._save_state()
+                        logger.warning("BurstGbBot entry execution failed: %s", exc)
 
     # ---- Public API endpoints ----
 
