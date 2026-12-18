@@ -52,6 +52,7 @@ from .single_leg_take_profit import net_profit, stop_loss_status, trailing_stop_
 from .crypto_bot import CryptoBot
 from .causal_ridge import INTERVAL_SECONDS as FORECAST_INTERVAL_SECONDS, parse_binance_klines, parse_lighter_candles, run_causal_replay, simple_moving_average
 from .forecast_bot import ForecastTraderBot, LIGHTER_MARKETS as FORECAST_LIGHTER_MARKETS, canonical_symbol as forecast_canonical_symbol, to_binance_symbol as forecast_binance_symbol, to_lighter_symbol as forecast_lighter_symbol
+from .burst_gb_bot import BurstGbBot
 from .lighter_client import LighterClient
 from .lighter_crypto_bot import LighterCryptoBot, MARKETS as LIGHTER_CRYPTO_MARKETS
 from .lighter_bot import LighterPairBot
@@ -232,6 +233,20 @@ def _forecast_conflict_checker(venue: str, symbol: str) -> Optional[str]:
     return None
 
 forecast_bot = ForecastTraderBot(binance_client, lighter_client, conflict_checker=_forecast_conflict_checker)
+
+
+def _burst_gb_conflict_checker(symbol: str) -> Optional[str]:
+    sym = str(symbol or "").upper()
+    c_state = crypto_bot.public_state()
+    if c_state.get("selected_symbol") == sym and (c_state.get("enabled") or c_state.get("tranches")):
+        return f"Tab 4 crypto_bot already owns Binance Futures {sym}"
+    f_state = forecast_bot.public_state()
+    if f_state.get("venue") == "binance_futures" and f_state.get("selected_symbol") == sym and (f_state.get("enabled") or f_state.get("tranches")):
+        return f"Tab 11 forecast_bot already owns Binance Futures {sym}"
+    return None
+
+
+burst_gb_bot = BurstGbBot(binance_client, conflict_checker=_burst_gb_conflict_checker)
 _forecast_candles_cache: Dict[str, tuple[float, int, Any]] = {}
 _forecast_replay_cache: Dict[str, tuple[float, Any]] = {}
 _crypto_history_task: Optional[asyncio.Task] = None
@@ -871,6 +886,16 @@ async def forecast_bot_worker():
         await asyncio.sleep(5)
 
 
+async def burst_gb_bot_worker():
+    """Evaluate 5-coin HistGB burst bot (TP/hold exits ~30s, new 1h scan on UTC hour close)."""
+    while True:
+        try:
+            await burst_gb_bot.run_once()
+        except Exception:
+            logger.exception("Burst HistGB bot worker failed")
+        await asyncio.sleep(30)
+
+
 async def lighter_micro_worker():
     """Record and paper-evaluate BTC L2/tape without submitting exchange orders."""
     while True:
@@ -912,6 +937,7 @@ async def lifespan(app: FastAPI):
         await crypto_bot.verify_startup()
         await lighter_crypto_bot.verify_startup()
         await forecast_bot.verify_startup()
+        await burst_gb_bot.verify_startup()
         background_tasks = [
             asyncio.create_task(account_broadcaster()),
             asyncio.create_task(auto_tranche_worker()),
@@ -921,6 +947,7 @@ async def lifespan(app: FastAPI):
             asyncio.create_task(crypto_bot_worker()),
             asyncio.create_task(lighter_crypto_bot_worker()),
             asyncio.create_task(forecast_bot_worker()),
+            asyncio.create_task(burst_gb_bot_worker()),
             asyncio.create_task(lighter_micro_worker()),
             asyncio.create_task(upbit_book_monitor.run()),
             asyncio.create_task(realized_history_worker(_refresh_crypto_history_snapshot)),
@@ -2608,6 +2635,85 @@ async def flatten_forecast_trader(request: Request) -> JSONResponse:
         return JSONResponse({"success": True, "message": "Forecast Trader position closed and bot paused", "bot": bot})
     except Exception as error:
         return JSONResponse({"success": False, "error": str(error), "bot": forecast_bot.public_state()}, status_code=400)
+
+
+# ---- Burst HistGB (sz_r48_gb_percoin_cv, 5-coin Binance Futures) ----
+
+@app.get("/api/burst-gb/status")
+async def get_burst_gb_status(refresh: bool = False) -> Dict[str, Any]:
+    """Read-only live 5-coin scanner, per-condition verdicts, safeguards, and account telemetry."""
+    try:
+        return await burst_gb_bot.get_status(refresh=refresh)
+    except Exception as exc:
+        logger.exception("Burst HistGB status failed")
+        return {"success": False, "error": str(exc), "server_time_ms": int(time.time() * 1000)}
+
+
+@app.get("/api/burst-gb/replay")
+async def get_burst_gb_replay(
+    days: int = Query(7, ge=1, le=30),
+    fee_bps: Optional[float] = Query(None, ge=0.0, le=50.0),
+    config: Optional[str] = Query(None),
+) -> Dict[str, Any]:
+    """Read-only causal paper replay with independent entry_signals stream and optional config JSON."""
+    try:
+        override = json.loads(config) if config else None
+        if override is not None and not isinstance(override, dict):
+            raise ValueError("config must be a JSON object")
+        res = await burst_gb_bot.run_replay(days=days, fee_bps=fee_bps, config_override=override)
+        return {"success": True, **res}
+    except Exception as exc:
+        logger.exception("Burst HistGB replay failed")
+        return {"success": False, "error": str(exc), "entry_signals": [], "trades": [], "open_trades": []}
+
+
+@app.post("/api/burst-gb/config")
+async def configure_burst_gb(request: Request) -> JSONResponse:
+    if not terminal_authorized(request):
+        return JSONResponse({"success": False, "error": "Unlock the terminal first"}, status_code=401)
+    try:
+        body = await request.json()
+        status = await burst_gb_bot.configure(body)
+        return JSONResponse({"success": True, "status": status})
+    except Exception as error:
+        return JSONResponse({"success": False, "error": str(error)}, status_code=400)
+
+
+@app.post("/api/burst-gb/toggle")
+async def toggle_burst_gb(request: Request) -> JSONResponse:
+    if not terminal_authorized(request):
+        return JSONResponse({"success": False, "error": "Unlock the terminal first"}, status_code=401)
+    try:
+        body = await request.json()
+        enabled = bool(body.get("enabled", False))
+        if enabled and body.get("confirm_live_trading") is not True:
+            raise ValueError("Explicit confirmation required to arm autonomous live orders")
+        status = await burst_gb_bot.toggle(enabled)
+        return JSONResponse({"success": True, "status": status})
+    except Exception as error:
+        return JSONResponse({"success": False, "error": str(error)}, status_code=400)
+
+
+@app.post("/api/burst-gb/reconcile")
+async def reconcile_burst_gb(request: Request) -> JSONResponse:
+    if not terminal_authorized(request):
+        return JSONResponse({"success": False, "error": "Unlock the terminal first"}, status_code=401)
+    try:
+        status = await burst_gb_bot.reconcile()
+        return JSONResponse({"success": True, "status": status})
+    except Exception as error:
+        return JSONResponse({"success": False, "error": str(error)}, status_code=400)
+
+
+@app.post("/api/burst-gb/flatten")
+async def flatten_burst_gb(request: Request) -> JSONResponse:
+    if not terminal_authorized(request):
+        return JSONResponse({"success": False, "error": "Unlock the terminal first"}, status_code=401)
+    try:
+        status = await burst_gb_bot.flatten()
+        return JSONResponse({"success": True, "message": "Burst HistGB positions closed and bot paused", "status": status})
+    except Exception as error:
+        return JSONResponse({"success": False, "error": str(error)}, status_code=400)
 
 
 def _lighter_micro_decorated_conditions(

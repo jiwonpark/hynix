@@ -15,6 +15,7 @@ const tabIds = [
   "tabContentStrategyLab",
   "tabContentUpbitScanner",
   "tabContentMultiSpan",
+  "tabContentBurstGb",
 ];
 
 for (const id of tabIds) {

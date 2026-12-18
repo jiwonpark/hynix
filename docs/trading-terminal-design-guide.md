@@ -890,3 +890,15 @@ the same symbol, interval, limit, and historical end time; never silently change
 market when retrying. Public requests omit account credentials. Parent cancellation,
 per-request deadlines, completed-candle validation, and the overall loading timeout
 apply to both paths. An empty proxy response is an error, not a valid empty chart.
+
+
+## Burst HistGB tab (`sz_r48_gb_percoin_cv`, 5-coin Binance Futures)
+
+The **Burst HistGB** tab (`burst-gb-tab.js`, `backend/burst_gb_strategy.py`, `backend/burst_gb_bot.py`, `backend/burst_gb_models.json`) implements the 5-coin (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `BNBUSDT`, `DOGEUSDT`) 1h burst sniper sized by 1-per-coin `HistGradientBoostingClassifier` trees exported to pure JSON (`0.00e+00` parity against scikit-learn, zero `sklearn`/`scipy` dependency at runtime).
+
+- **Universe contract:** `XRPUSDT` is fetched strictly for cross-coin median/breadth features to match training 1:1 and is never traded.
+- **Model provenance & zero-leakage routing:** Completed bars strictly before `2026-12-16 00:00:00 UTC` use `fold_2026` (trained on `2022–2025` with a 7-day purge gap). Live bars on or after `2026-12-16 00:00:00 UTC` use `live_2027` (trained on `2022–2026`). The UI header keeps a concise disclosure noting that the 5-year CV study's `2022–2025` folds saw later years during training while `2026` was forward-in-time.
+- **Data contract:** Evaluates entry conditions strictly on completed UTC 1h candles (`1h` + `5m` taker buy/sell quote volume + `8h` funding rates). The latest forming 1h candle is surfaced separately and never used for signals.
+- **Condition controls & safeguards:** Every optional entry, sizing, and exit predicate (`z4_gate`, `qr4_gate`, `room_gate`, `ml_prob_gate`, `ml_sizing`, `kelly_vol`, `tp_exit`, `max_hold_exit`, direction filter, and per-coin toggles) is independently toggleable with editable thresholds and displays both `LIVE` and `PAPER` `PASS`/`WAITING`/`OFF`/`UNAVAILABLE`/`N/A` badges. Edits immediately affect `GET /api/burst-gb/replay` without mutating live config; persisting live changes requires authenticated `POST /api/burst-gb/config`. Always-active execution safeguards (fresh account telemetry, account-wide gross leverage cap defaulting to `4.5×` with `1.0×` scale and `2.5×` per-coin cap, `1.25×` initial margin buffer, order-book spread & `exchangeInfo` lot filters, position reconciliation, cross-bot conflict check, and duplicate-bar guard) are shown separately without decorative switches and labeled as live-only.
+- **Entry-signal invariant:** `run_paper_replay` returns all qualifying completed 1h candles in `entry_signals` without consulting simulated position state, and chart entry arrows are rendered strictly from `entry_signals` (distinguishing `entry signals` from `simulated fills`).
+- **Arming & safety:** Starts `enabled: false` (`OFF`). Arming requires terminal authentication plus `confirm_live_trading: true` and an explicit browser confirmation dialog. Emergency Flatten closes all bot-tracked positions with `reduce_only=True` and pauses the bot.
