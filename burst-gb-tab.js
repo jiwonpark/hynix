@@ -323,6 +323,8 @@
       this._geom = null;
       this._drag = null;
       this._zzCache = {};
+      this._replayRetries = 0;
+      this._replayRetryTimer = null;
       this._toastMsg = "";
       this._toastErr = false;
     }
@@ -591,6 +593,10 @@
         clearInterval(this._pollTimer);
         this._pollTimer = null;
       }
+      if (this._replayRetryTimer) {
+        clearTimeout(this._replayRetryTimer);
+        this._replayRetryTimer = null;
+      }
     }
 
     async loadStatus(refresh = false) {
@@ -614,22 +620,35 @@
       }
     }
 
-    async loadReplay() {
+    async loadReplay(isAutoRetry = false) {
       if (this.loadingReplay) return;
+      if (!isAutoRetry) {
+        this._replayRetries = 0;
+        if (this._replayRetryTimer) { clearTimeout(this._replayRetryTimer); this._replayRetryTimer = null; }
+      }
       this.loadingReplay = true;
       this.errors.replay = null;
-      // Clear stale replay badge while loading
       const sumEl = document.getElementById("bgbReplaySummary");
       if (sumEl) sumEl.textContent = `Running ${this.replayDays}d causal paper replay (fetching 5m + 1h bars across 6 coins)…`;
+      if (!this.replayPayload) this._drawCanvasNotice(`Loading ${this.replayDays}d causal replay…`);
       try {
         const qs = new URLSearchParams({ days: String(this.replayDays), fee_bps: String(this.replayFeeBps) });
         if (this.draftConfig) qs.set("config", JSON.stringify(this.draftConfig));
-        const data = await apiGet(`/api/burst-gb/replay?${qs.toString()}`, 60000);
+        const data = await apiGet(`/api/burst-gb/replay?${qs.toString()}`, 75000);
         if (!data || data.success !== true) throw new Error(data?.error || "Replay failed");
         this.replayPayload = data;
+        this._replayRetries = 0;
       } catch (err) {
         this.errors.replay = String(err?.message || err);
-        this.replayPayload = null;
+        // Keep last good replay visible (design-guide refresh invariant); only auto-retry when chart is still empty
+        if (!this.replayPayload && this.active && this._replayRetries < 2) {
+          this._replayRetries += 1;
+          const delayMs = this._replayRetries * 4000;
+          this._replayRetryTimer = setTimeout(() => {
+            this._replayRetryTimer = null;
+            if (this.active && !this.replayPayload) this.loadReplay(true);
+          }, delayMs);
+        }
       } finally {
         this.loadingReplay = false;
         this.renderReplayAndChart();
@@ -637,6 +656,25 @@
         this.renderSubTable();
         this._notifyLoading();
       }
+    }
+
+    _drawCanvasNotice(msg) {
+      const cv = typeof document !== "undefined" ? document.getElementById("bgbExpCanvas") : null;
+      if (!cv) return;
+      const rect = cv.getBoundingClientRect();
+      if (!rect.width) return;
+      const dpr = window.devicePixelRatio || 1;
+      cv.width = Math.round(rect.width * dpr);
+      cv.height = Math.round(rect.height * dpr);
+      const ctx = cv.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = "#0a111d";
+      ctx.fillRect(0, 0, rect.width, rect.height);
+      ctx.font = "13px system-ui";
+      ctx.fillStyle = "#9bb2cc";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(msg, rect.width / 2, rect.height / 2);
     }
 
     _readDraftFromDom() {
@@ -1097,9 +1135,14 @@
       const sumEl = document.getElementById("bgbReplaySummary");
       if (titleEl) titleEl.textContent = `${this.selectedSymbol} · 1h Replay`;
 
-      if (this.errors.replay) {
-        if (sumEl) sumEl.innerHTML = `<span style="color:${C_RED};"><b>Replay error:</b> ${esc(this.errors.replay)}</span>`;
+      if (this.errors.replay && !this.replayPayload) {
+        const retryTxt = this._replayRetryTimer ? ` · auto-retrying (${this._replayRetries}/2)…` : "";
+        if (sumEl) {
+          sumEl.innerHTML = `<span style="color:${C_RED};"><b>Replay error:</b> ${esc(this.errors.replay)}${retryTxt}</span> <button id="bgbBtnInlineRetry" class="bgb-rc-btn" type="button" style="margin-left:6px;">↻ Retry Chart</button>`;
+          document.getElementById("bgbBtnInlineRetry")?.addEventListener("click", () => this.loadReplay(false));
+        }
         if (cntEl) { cntEl.textContent = "Replay unavailable"; cntEl.className = "bgb-badge bgb-unavail"; }
+        this._drawCanvasNotice(`Replay unavailable: ${this.errors.replay}${retryTxt}`);
         return;
       }
       const rep = this.replayPayload;

@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 import uuid
 from decimal import Decimal, ROUND_DOWN
@@ -45,7 +46,8 @@ MAX_EVENTS = 120
 MAX_HISTORY = 100
 EXCHANGE_INFO_TTL_S = 21600.0  # 6h (lot sizes rarely change; avoids repeated ~2MB fetches)
 LIVE_SCAN_CACHE_TTL_S = 300.0
-REPLAY_CACHE_TTL_S = 1800.0
+REPLAY_CACHE_TTL_S = 3600.0
+RECONCILE_GRACE_MS = 120_000  # never clear a position < 2m after entry fill
 
 
 def _now_s() -> float:
@@ -93,6 +95,7 @@ class BurstGbBot:
         self._replay_cache_key: Optional[Tuple[int, int]] = None
         self._replay_cache_ts: float = 0.0
         self._replay_cache_feat: Optional[Dict[str, Any]] = None
+        self._prewarm_task: Optional[asyncio.Task] = None
 
     def _default_state(self) -> Dict[str, Any]:
         return {
@@ -299,18 +302,48 @@ class BurstGbBot:
             k1h_tasks = [self._get_klines_paginated(sym, "1h", need_1h) for sym in ALL_SYMBOLS]
             k5m_tasks = [self._get_klines_paginated(sym, "5m", need_5m) for sym in ALL_SYMBOLS]
             fnd_tasks = [self._get_funding(sym, 200) for sym in ALL_SYMBOLS]
-            results = await asyncio.wait_for(
-                asyncio.gather(*k1h_tasks, *k5m_tasks, *fnd_tasks),
-                timeout=90.0,
-            )
-            k1h_map = {sym: results[i] for i, sym in enumerate(ALL_SYMBOLS)}
-            k5m_map = {sym: results[6 + i] for i, sym in enumerate(ALL_SYMBOLS)}
-            fnd_map = {sym: results[12 + i] for i, sym in enumerate(ALL_SYMBOLS)}
-            feat = await asyncio.to_thread(extract_features_from_klines, k1h_map, k5m_map, fnd_map, now_s)
-            self._replay_cache_key = key
-            self._replay_cache_ts = now_s
-            self._replay_cache_feat = feat
-            return feat
+            try:
+                results = await asyncio.wait_for(
+                    asyncio.gather(*k1h_tasks, *k5m_tasks, *fnd_tasks),
+                    timeout=90.0,
+                )
+                k1h_map = {sym: results[i] for i, sym in enumerate(ALL_SYMBOLS)}
+                k5m_map = {sym: results[6 + i] for i, sym in enumerate(ALL_SYMBOLS)}
+                fnd_map = {sym: results[12 + i] for i, sym in enumerate(ALL_SYMBOLS)}
+                feat = await asyncio.to_thread(extract_features_from_klines, k1h_map, k5m_map, fnd_map, now_s)
+                self._replay_cache_key = key
+                self._replay_cache_ts = now_s
+                self._replay_cache_feat = feat
+                return feat
+            except Exception as exc:
+                if (
+                    self._replay_cache_feat is not None
+                    and self._replay_cache_key is not None
+                    and self._replay_cache_key[0] == days_clamped
+                ):
+                    logger.warning("Replay fetch failed (%s); serving previous cached %dd replay", exc, days_clamped)
+                    return self._replay_cache_feat
+                raise
+
+    def _schedule_replay_prewarm(self) -> None:
+        if self._prewarm_task is not None and not self._prewarm_task.done():
+            return
+        latest_closed_s = (int(_now_s()) // 3600) * 3600
+        if self._replay_cache_feat is not None and self._replay_cache_key == (7, latest_closed_s):
+            return
+
+        async def _job():
+            try:
+                await asyncio.sleep(2.0)
+                await self.fetch_replay_features(7)
+                logger.info("BurstGbBot pre-warmed 7d replay cache for bar %s", latest_closed_s)
+            except Exception as exc:
+                logger.warning("BurstGbBot 7d replay pre-warm failed: %s", exc)
+
+        try:
+            self._prewarm_task = asyncio.create_task(_job())
+        except RuntimeError:
+            pass
 
     # ---- Exchange filters, quotes, and sizing helpers ----
 
@@ -427,17 +460,72 @@ class BurstGbBot:
             "timestamp_ms": overview.get("timestamp") or _now_ms(),
         }
 
-    def _reconcile_positions(self, exchange_positions: List[Dict[str, Any]]) -> Dict[str, str]:
+    def _try_recover_false_clear(self, sym: str, ex: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Recover a bot-opened position if a prior stale-telemetry read falsely cleared it within 120s of fill."""
+        ex_amt = float(ex.get("position_amt", 0.0))
+        if abs(ex_amt) <= 1e-8:
+            return None
+        ex_side = "LONG" if ex_amt > 0 else "SHORT"
+        ex_qty = abs(ex_amt)
+        events = [e for e in self.state.get("events", []) if e.get("symbol") == sym]
+        if len(events) < 2:
+            return None
+        # Find the most recent trade/clear events for this symbol
+        last_clear = None
+        last_open = None
+        for ev in reversed(events):
+            msg = str(ev.get("message") or "")
+            if msg.startswith("Closed "):
+                return None  # already legitimately closed
+            if last_clear is None and "no longer on exchange; cleared." in msg:
+                last_clear = ev
+                continue
+            if last_clear is not None and msg.startswith(f"Opened {ex_side} "):
+                last_open = ev
+                break
+        if not last_clear or not last_open:
+            return None
+        dt_ms = int(last_clear.get("time_ms", 0)) - int(last_open.get("time_ms", 0))
+        if not (0 <= dt_ms <= RECONCILE_GRACE_MS):
+            return None
+        m = re.match(r"Opened\s+(LONG|SHORT)\s+([0-9.eE+-]+)\s+@\s+([0-9.eE+-]+)", str(last_open.get("message") or ""))
+        if not m:
+            return None
+        logged_qty = float(m.group(2))
+        logged_px = float(m.group(3))
+        if abs(logged_qty - ex_qty) > max(1e-5, logged_qty * 0.01):
+            return None
+        entry_ms = int(last_open.get("time_ms", _now_ms()))
+        entry_px = float(ex.get("entry_price") or logged_px)
+        max_hold_h = int(self.state["config"].get("max_hold_hours", 48))
+        return {
+            "side": ex_side,
+            "qty": ex_qty,
+            "entry_price": entry_px,
+            "entry_time_ms": entry_ms,
+            "expire_time_ms": entry_ms + max_hold_h * 3600 * 1000,
+            "recovered_from_false_clear": True,
+        }
+
+    def _reconcile_positions(
+        self,
+        exchange_positions: List[Dict[str, Any]],
+        *,
+        allow_clear: bool = False,
+    ) -> Dict[str, str]:
         ex_map = {p.get("symbol"): p for p in exchange_positions if abs(float(p.get("position_amt", 0.0))) > 1e-8}
         warnings: Dict[str, str] = {}
         changed = False
+        now_ms = _now_ms()
         for sym in list(self.state["positions"].keys()):
             tracked = self.state["positions"][sym]
             ex = ex_map.get(sym)
             if ex is None:
-                self._log_event("warn", f"Tracked {tracked['side']} position no longer on exchange; cleared.", symbol=sym)
-                self.state["positions"].pop(sym, None)
-                changed = True
+                age_ms = now_ms - int(tracked.get("entry_time_ms", 0))
+                if allow_clear and age_ms >= RECONCILE_GRACE_MS:
+                    self._log_event("warn", f"Tracked {tracked['side']} position no longer on exchange; cleared.", symbol=sym)
+                    self.state["positions"].pop(sym, None)
+                    changed = True
                 continue
             ex_amt = float(ex.get("position_amt", 0.0))
             tr_signed = float(tracked["qty"]) * (1.0 if tracked["side"] == "LONG" else -1.0)
@@ -445,8 +533,18 @@ class BurstGbBot:
                 warnings[sym] = f"Exchange {ex_amt:+.6g} differs from tracked {tr_signed:+.6g}"
         for sym in TRADED_SYMBOLS:
             if sym in ex_map and sym not in self.state["positions"]:
-                ex_amt = float(ex_map[sym].get("position_amt", 0.0))
-                warnings[sym] = f"Unmanaged Binance position ({ex_amt:+.6g}); bot will skip entries"
+                recovered = self._try_recover_false_clear(sym, ex_map[sym]) if allow_clear else None
+                if recovered is not None:
+                    self.state["positions"][sym] = recovered
+                    self._log_event(
+                        "info",
+                        f"Recovered {recovered['side']} {recovered['qty']:g} @ {recovered['entry_price']:.4g} after prior stale-telemetry clear",
+                        symbol=sym,
+                    )
+                    changed = True
+                else:
+                    ex_amt = float(ex_map[sym].get("position_amt", 0.0))
+                    warnings[sym] = f"Unmanaged Binance position ({ex_amt:+.6g}); bot will skip entries"
         self.state["reconcile_warnings"] = warnings
         if changed:
             self._save_state()
@@ -772,9 +870,10 @@ class BurstGbBot:
                     self._last_account = overview
 
             ex_pos = (overview or {}).get("positions") or []
-            if overview and overview.get("authenticated"):
-                self._reconcile_positions(ex_pos)
-                if need_exit_check:
+            is_fresh_overview = bool(overview and overview.get("authenticated") and not overview.get("stale"))
+            if is_fresh_overview:
+                self._reconcile_positions(ex_pos, allow_clear=True)
+                if bool(self.state["positions"]):
                     await self._check_live_exits(ex_pos)
 
             if need_scan:
@@ -782,6 +881,7 @@ class BurstGbBot:
                 try:
                     feat = await self.fetch_live_features(force=True)
                     scanner = self._evaluate_scanner(feat, ex_pos)
+                    self._schedule_replay_prewarm()
                 except Exception as exc:
                     self._last_scan_error = str(exc)
                     logger.warning("BurstGbBot live scan failed: %s", exc)
@@ -814,8 +914,7 @@ class BurstGbBot:
             overview = self._last_account or {"authenticated": False, "error": str(exc), "positions": []}
 
         ex_pos = overview.get("positions") or [] if overview.get("authenticated") else []
-        if overview.get("authenticated"):
-            self._reconcile_positions(ex_pos)
+        # Never mutate/clear tracked positions from read-only cached telemetry in get_status!
 
         now_s = _now_s()
         latest_closed_s = (int(now_s) // 3600) * 3600
@@ -823,16 +922,11 @@ class BurstGbBot:
             try:
                 feat = await self.fetch_live_features(force=refresh)
                 self._evaluate_scanner(feat, ex_pos)
+                self._schedule_replay_prewarm()
             except Exception as exc:
                 self._last_scan_error = str(exc)
         elif self._live_feat is not None:
             self._evaluate_scanner(self._live_feat, ex_pos)
-
-        if not self._exchange_rules:
-            try:
-                await self._ensure_exchange_rules()
-            except Exception:
-                pass
 
         scanner = {}
         for sym in TRADED_SYMBOLS:
@@ -894,7 +988,7 @@ class BurstGbBot:
                 if not overview.get("authenticated"):
                     raise ValueError(overview.get("error") or "Binance Futures API not authenticated")
                 await self._ensure_exchange_rules(force=True)
-                self._reconcile_positions(overview.get("positions") or [])
+                self._reconcile_positions(overview.get("positions") or [], allow_clear=True)
                 self.state["enabled"] = True
                 self._log_event("warn", "Autonomous live trading ARMED (Binance Futures)")
             else:
@@ -909,7 +1003,7 @@ class BurstGbBot:
             if not overview.get("authenticated"):
                 raise ValueError(overview.get("error") or "Binance Futures API not authenticated")
             self._last_account = overview
-            warns = self._reconcile_positions(overview.get("positions") or [])
+            warns = self._reconcile_positions(overview.get("positions") or [], allow_clear=True)
             self._log_event("info", f"Manual reconcile complete ({len(warns)} warning(s))")
             self._save_state()
         return await self.get_status(refresh=True)

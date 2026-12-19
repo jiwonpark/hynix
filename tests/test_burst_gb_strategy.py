@@ -308,4 +308,30 @@ def test_bot_safeguards_and_duplicate_bar_guard(tmp_path: Path):
         assert client.orders[1]["reduce_only"] is True
         assert "ETHUSDT" not in bot.state["positions"]
 
+        # 9. Grace window & allow_clear=False never wipe freshly opened position on stale telemetry
+        now_ms = int(time.time() * 1000)
+        bot.state["positions"]["SOLUSDT"] = {
+            "side": "LONG", "qty": 2.39, "entry_price": 56.91,
+            "entry_time_ms": now_ms - 5000,
+            "expire_time_ms": now_ms + 48 * 3600_000,
+        }
+        bot._reconcile_positions([], allow_clear=False)
+        assert "SOLUSDT" in bot.state["positions"]
+        bot._reconcile_positions([], allow_clear=True)  # still within 120s grace window!
+        assert "SOLUSDT" in bot.state["positions"]
+
+        # 10. Recovery adopts position falsely cleared within 120s of open
+        bot.state["positions"].clear()
+        bot.state["events"] = [
+            {"time_ms": now_ms - 50_000, "level": "trade", "symbol": "DOGEUSDT", "message": "Opened LONG 3480 @ 0.04713 (~164.0 USDT, P=48.8%)"},
+            {"time_ms": now_ms - 45_000, "level": "warn", "symbol": "DOGEUSDT", "message": "Tracked LONG position no longer on exchange; cleared."},
+        ]
+        warns = bot._reconcile_positions(
+            [{"symbol": "DOGEUSDT", "position_amt": 3480.0, "entry_price": 0.04713, "notional": 175.0}],
+            allow_clear=True,
+        )
+        assert "DOGEUSDT" in bot.state["positions"]
+        assert "DOGEUSDT" not in warns
+        assert bot.state["positions"]["DOGEUSDT"]["qty"] == 3480.0
+
     asyncio.run(_run())
