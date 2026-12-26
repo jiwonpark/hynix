@@ -8,6 +8,7 @@ import uuid
 from decimal import Decimal
 
 from . import burst_gb_strategy as gb
+from . import burst_handover as handover
 from . import burst_hold as hold
 
 
@@ -110,37 +111,83 @@ class HoldExecution:
             for s in cfg["enabled_coins"]:
                 if s not in rules:
                     raise ValueError(f"{s} filters unavailable")
-                conflict = self.conflict_checker(s) if self.conflict_checker else None
+            if "archive_tab4" in body or "confirm_archive_tab4" in body:
+                review = body.get("archive_tab4")
+                if (
+                    target != hold.ID
+                    or body.get("confirm_archive_tab4") is not True
+                    or not review
+                    or not isinstance(review, dict)
+                    or self.tab4_bot is None
+                    or review.get("symbol") not in cfg["enabled_coins"]
+                    or review != handover.candidate(self.tab4_bot)
+                ):
+                    raise ValueError("Refresh and separately confirm the paused Tab 4 entry")
+                async with self.tab4_bot.lock:
+                    proof = await handover.prove_closed(self.tab4_bot, review)
+                    await self._finish_switch(cfg, target, review, proof)
+            else:
+                await self._finish_switch(cfg, target)
+        return await self.get_status()
+
+    async def _finish_switch(self, cfg, target, review=None, proof=None):
+        await self.verify_flat(await self.binance_client.get_detailed_account_overview())
+        final = await self.binance_client.get_detailed_account_overview()
+        verify_account(final)
+        if differences(final, {}):
+            raise ValueError("Markets changed during activation")
+        if target == hold.ID:
+            hold.current()
+
+        # No awaits between checking ownership and persisting the two locked states.
+        previous = copy.deepcopy(self.state)
+        old = previous["strategy_id"]
+        sibling = self.tab4_bot if review else None
+        original = sibling.state if sibling else None
+        wrote_pause = False
+        try:
+            if sibling:
+                sibling.state = handover.archive_state(sibling, review, proof)
+            for symbol in cfg["enabled_coins"]:
+                conflict = self.conflict_checker(symbol) if self.conflict_checker else None
                 if conflict:
                     raise ValueError(conflict)
-            await self.verify_flat(await self.binance_client.get_detailed_account_overview())
-            final = await self.binance_client.get_detailed_account_overview()
-            verify_account(final)
-            if differences(final, {}):
-                raise ValueError("Markets changed during activation")
-            if target == hold.ID:
-                hold.current()
-            previous = copy.deepcopy(self.state)
-            try:
-                self._last_scan_error = None
-                self.state.setdefault("saved_configs", {})[old] = self.state["config"]
-                self.state.update(
-                    strategy_id=target,
-                    config=cfg,
-                    enabled=True,
-                    reconcile_warnings={},
-                    last_traded_bar_s={},
-                    armed_at_s=int(time.time()),
-                    hold_step=0,
-                )
-                self._log_event(
-                    "warn", f"Switched from {old} to {target}. Waiting for the next completed hour."
-                )
+            if sibling:
+                # Even a crash between writes must not free BTC for the outgoing bot.
+                self.state["enabled"] = False
                 self._save_state()
-            except Exception:
-                self.state = previous
-                raise
-        return await self.get_status()
+                wrote_pause = True
+                sibling._save()
+                self._log_event(
+                    "info",
+                    "Archived verified flat Tab 4 entry. Original fill retained.",
+                    symbol=review["symbol"],
+                )
+            self.state.setdefault("saved_configs", {})[old] = self.state["config"]
+            self.state.update(
+                strategy_id=target,
+                config=cfg,
+                enabled=True,
+                reconcile_warnings={},
+                last_traded_bar_s={},
+                armed_at_s=int(time.time()),
+                hold_step=0,
+            )
+            self._log_event("warn", f"Switched from {old} to {target}. Waiting for the next completed hour.")
+            self._save_state()
+            self._last_scan_error = None
+        except Exception:
+            self.state = previous
+            if sibling:
+                sibling.state = original
+                if wrote_pause:
+                    try:
+                        sibling._save()
+                        self._save_state()
+                    except Exception:
+                        self.state["enabled"] = False
+                        raise
+            raise
 
     async def hold_status(self, overview):
         c = self.state["config"]

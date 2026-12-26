@@ -788,17 +788,30 @@
           Object.keys(checked).some(k => JSON.stringify(cfg[k]) !== JSON.stringify(checked[k]))) {
         return this._setToast("Run Paper Replay for these settings before switching.",true);
       }
+      const review = target === HOLD && cfg.enabled_coins.includes(st.tab4_review?.symbol) ? st.tab4_review : null;
+      const blocked = cfg.enabled_coins.find(s=>st.market_conflicts?.[s] && s!==review?.symbol);
+      if (blocked) return this._setToast(st.market_conflicts[blocked], true);
+      if (review && !window.confirm([
+        "Review the paused Tab 4 record",
+        review.symbol+" · "+(review.side===1 ? "Long" : "Short")+" "+review.qty+" · "+fmtKstFull(review.time),
+        "Archive this entry only if Binance confirms offsetting fills, no position and no working orders?",
+        "The original fill and verification history are retained. Tab 4 stays paused. No closing order is sent.",
+        "Only the next confirmation submits both changes. Cancel either prompt to leave both bots unchanged."
+      ].join("\n\n"))) return;
       const question = [
         "Replace "+strategyName(st.strategy_id)+" and arm "+strategyName(target)+" for LIVE Binance Futures orders?",
         "Markets · "+cfg.enabled_coins.join(", "), "Direction · "+cfg.direction_mode,
         "Scale "+cfg.risk_scale+"× · Coin cap "+cfg.per_coin_cap+"× · Account cap "+cfg.max_gross_leverage+"× · Exchange "+cfg.exchange_leverage+"×",
         target===HOLD ? "The channel can reverse a small breakout. Idle rules can keep positions past the time limit. No automatic stop loss." : "Idle retention ends. HistGB uses five markets.",
+        ...(review ? ["The verified "+review.symbol+" record in Tab 4 will also be archived."] : []),
         "Requires flat markets and no working orders. No positions are closed by switching. Live losses are possible."
       ];
       if (!window.confirm(question.join("\n\n"))) return;
       this.busyAction = true;
+      this._setToast("Checking Binance positions, orders and ownership…");
       try {
         const reply = await apiPost("/api/burst-gb/toggle", {enabled:true,confirm_live_trading:true,
+          ...(review ? {archive_tab4:review, confirm_archive_tab4:true} : {}),
           replace_strategy:st.strategy_id,strategy_id:target,config:cfg});
         this.statusPayload = reply.status;
         this.draftConfig = {...reply.status.config,strategy_id:reply.status.strategy_id};
@@ -921,15 +934,17 @@
         const button = document.getElementById("bgbReplace");
         button.hidden = !previewing;
         button.style.display = previewing ? "inline-block" : "none";
-        button.textContent = "Replace live with "+strategyName(this.preview);
+        const review = candidate && this.draftConfig?.enabled_coins?.includes(st.tab4_review?.symbol) ? st.tab4_review : null;
+        button.textContent = review ? "Review Tab 4 & switch to Hold" : "Replace live with "+strategyName(this.preview);
         const unavailable = candidate && !st.hold_ready;
-        const conflict = (this.draftConfig?.enabled_coins || []).map(s => st.market_conflicts?.[s]).find(Boolean);
+        const conflict = (this.draftConfig?.enabled_coins || []).filter(s=>s!==review?.symbol).map(s => st.market_conflicts?.[s]).find(Boolean);
         button.disabled = unavailable || !st.account?.authenticated || st.account.stale || !!this.errors.status;
         const save = document.getElementById("bgbBtnSaveCfg");
         save.disabled = previewing;
         save.style.display = previewing ? "none" : "";
         document.getElementById("bgbPreviewNote").textContent = (previewing ? "Paper only · "+strategyName(st.strategy_id)+" remains selected. Unlock and confirm to switch while flat." : "Replaying the configured strategy.") +
           (unavailable ? " "+(st.hold_error || "Awaiting fresh Hold data.") : "") +
+          (previewing && review ? " Tab 4 has a saved "+review.qty+" "+review.symbol+" entry. Archiving it requires verified fills and a separate confirmation." : "") +
           (previewing && conflict ? " "+conflict+"." : "");
       }
       if (badge) {

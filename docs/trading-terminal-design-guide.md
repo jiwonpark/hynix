@@ -951,3 +951,17 @@ The prebuilt classifier bundle is tracked. For research reproduction, point
 `STUDIES` at the archived studies and run `scripts/export_burst_hold.py` to refit
 the classifiers or `scripts/check_burst_hold.py` to check the decision rules
 using archived forecasts. Neither script is part of the live trading loop.
+
+If paused Tab 4 has exactly one unmatched entry, the Hold preview offers
+**Review Tab 4 & switch to Hold**. Unlock and review the entry separately
+from the live strategy confirmation. Cancel either prompt to leave both bots
+unchanged. No request to switch is sent until both prompts are accepted.
+
+The server rechecks the same saved entry under both bot locks, matches the
+original Binance order and quantity, requires fills that offset it exactly,
+and checks a fresh flat position, open orders, conditional orders and account
+mode. An enabled Tab 4, pending order, ambiguous history, another owner or
+changed record blocks the handover. The original entry keeps its verification
+history. The archive sends no closing order and creates no synthetic P&L.
+Tab 4 stays paused. A crash between the two state saves leaves Burst paused
+until reviewed. The handover never runs on startup, replay, or status reads.

@@ -38,6 +38,7 @@ from .burst_gb_strategy import (
 )
 
 from . import burst_hold as hold
+from .burst_handover import candidate
 from .burst_hold_execution import HoldExecution, differences, signed, verify_account
 
 logger = logging.getLogger(__name__)
@@ -71,11 +72,13 @@ class BurstGbBot(HoldExecution):
         state_path: Optional[Path] = None,
         conflict_checker: Optional[Callable[[str], Optional[str]]] = None,
         model_path: Optional[str] = None,
+        tab4_bot: Optional[Any] = None,
     ):
         self.binance_client = binance_client
         self.state_path = Path(state_path) if state_path else STATE_FILE
         self.conflict_checker = conflict_checker
         self.model_path = model_path
+        self.tab4_bot = tab4_bot
         self._lock = asyncio.Lock()
         self._hold_lock = asyncio.Lock()
         self._hold_cache = None
@@ -942,6 +945,7 @@ class BurstGbBot(HoldExecution):
             s: reason for s in ALL_SYMBOLS
             if self.conflict_checker and (reason := self.conflict_checker(s))
         }
+        status["tab4_review"] = candidate(self.tab4_bot) if before == STRATEGY_ID else None
         status["hold_ready"] = False
         try:
             panel = await asyncio.to_thread(hold.current)

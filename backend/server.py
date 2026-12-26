@@ -238,7 +238,7 @@ forecast_bot = ForecastTraderBot(binance_client, lighter_client, conflict_checke
 def _burst_gb_conflict_checker(symbol: str) -> Optional[str]:
     sym = str(symbol or "").upper()
     c_state = crypto_bot.public_state()
-    if c_state.get("selected_symbol") == sym and (c_state.get("enabled") or c_state.get("tranches")):
+    if c_state.get("selected_symbol") == sym and (c_state.get("enabled") or c_state.get("tranches") or c_state.get("pending_order") or c_state.get("recovery_required")):
         return f"Tab 4 crypto_bot already owns Binance Futures {sym}"
     f_state = forecast_bot.public_state()
     if f_state.get("venue") == "binance_futures" and f_state.get("selected_symbol") == sym and (f_state.get("enabled") or f_state.get("tranches")):
@@ -246,7 +246,7 @@ def _burst_gb_conflict_checker(symbol: str) -> Optional[str]:
     return None
 
 
-burst_gb_bot = BurstGbBot(binance_client, conflict_checker=_burst_gb_conflict_checker)
+burst_gb_bot = BurstGbBot(binance_client, conflict_checker=_burst_gb_conflict_checker, tab4_bot=crypto_bot)
 _forecast_candles_cache: Dict[str, tuple[float, int, Any]] = {}
 _forecast_replay_cache: Dict[str, tuple[float, Any]] = {}
 _crypto_history_task: Optional[asyncio.Task] = None

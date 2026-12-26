@@ -197,3 +197,145 @@ def test_flat_replay_does_not_inherit_pre_window_positions():
     result = h.replay(p, d, c, 1, 5)
     assert not result["entry_signals"]
     assert not result["summary"]["simulated_fills_count"]
+
+
+def test_handover_requires_exchange_proof_and_explicit_consent(tmp_path, monkeypatch):
+    import copy
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from backend.burst_handover import candidate
+
+    async def run():
+        client = AsyncMock()
+        now = int(time.time())
+        row = {"side": 1, "price": 100, "qty": 0.002, "time": now - 600, "order_id": "112"}
+        symbol = "BTCUSDT"
+        tab4 = SimpleNamespace(
+            state={
+                "enabled": False,
+                "recovery_required": True,
+                "pending_order": None,
+                "last_error": "Exchange position differs from the bot's persisted fills",
+                "tranches": [row],
+                "selected_symbol": symbol,
+                "execution_history": [dict(row, event="ENTRY", symbol=symbol)],
+            },
+            lock=asyncio.Lock(),
+            _save=Mock(),
+            _fetch_user_trade_window=AsyncMock(),
+            client=client,
+        )
+
+        def conflict(sym):
+            return "Tab 4 busy" if sym == symbol and tab4.state["tranches"] else None
+
+        path = tmp_path / "bot.json"
+        bot = BurstGbBot(client, state_path=path, tab4_bot=tab4, conflict_checker=conflict)
+        bot.state["enabled"] = True
+        bot._save_state()
+        bot.hold_decisions = AsyncMock(return_value=(None, None))
+        bot.get_status = AsyncMock(return_value={"success": True})
+        monkeypatch.setattr(h, "current", dict)
+        bot._ensure_exchange_rules = AsyncMock(return_value={s: True for s in h.SYMBOLS})
+        client.get_detailed_account_overview.return_value = live()
+        before = copy.deepcopy(tab4.state)
+        record = candidate(tab4)
+        assert record and record["symbol"] == symbol
+        body = {
+            "strategy_id": h.ID,
+            "replace_strategy": STRATEGY_ID,
+            "enabled": True,
+            "config": h.config(),
+            "confirm_live_trading": True,
+            "archive_tab4": record,
+            "confirm_archive_tab4": True,
+        }
+        for invalid in (
+            dict(body, confirm_archive_tab4=1),
+            dict(body, confirm_live_trading=False),
+            dict(body, archive_tab4=dict(record, order="stale")),
+        ):
+            with pytest.raises(ValueError):
+                await bot.replace_strategy(invalid)
+        for k, v in (
+            ("enabled", True),
+            ("pending_order", {"cid": "x"}),
+            ("tranches", [row, row]),
+            ("recovery_required", False),
+        ):
+            previous = tab4.state[k]
+            tab4.state[k] = v
+            with pytest.raises(ValueError):
+                await bot.replace_strategy(body)
+            tab4.state[k] = previous
+        tab4._fetch_user_trade_window.assert_not_awaited()
+        fill = {
+            "symbol": symbol,
+            "side": "BUY",
+            "id": 1,
+            "orderId": 112,
+            "qty": "0.002",
+            "positionSide": "BOTH",
+            "time": row["time"] * 1000,
+        }
+        sell = dict(fill, id=2, orderId=113, side="SELL", time=fill["time"] + 300000)
+        for rows in (
+            [],
+            [fill],
+            [fill, dict(sell, qty="0.001")],
+            [fill, dict(sell, id=1)],
+            [fill, dict(sell, positionSide="LONG")],
+            [dict(fill, orderId=111), sell],
+        ):
+            tab4._fetch_user_trade_window.return_value = rows
+            with pytest.raises(ValueError):
+                await bot.replace_strategy(body)
+        tab4._fetch_user_trade_window.return_value = [sell, fill]
+        flat = [{"symbol": symbol, "positionSide": "BOTH", "positionAmt": "0"}]
+        ok = [flat, [], [], {"dualSidePosition": False}]
+        for replies in (
+            [[]],
+            [[dict(flat[0], positionAmt="0.001")]],
+            [flat, [{"symbol": symbol}]],
+            [flat, [], [{"symbol": symbol}]],
+        ):
+            client.request.side_effect = replies
+            with pytest.raises(ValueError):
+                await bot.replace_strategy(body)
+        client.request.side_effect = ok
+        bot.conflict_checker = lambda sym: "Tab 11 busy" if sym == symbol else None
+        with pytest.raises(ValueError, match="Tab 11 busy"):
+            await bot.replace_strategy(body)
+        assert tab4.state == before
+        tab4._save.assert_not_called()
+        assert bot.state["strategy_id"] == STRATEGY_ID and bot.state["enabled"]
+        bot.conflict_checker = conflict
+        # Even a failure on the last durable write restores both previous states.
+        orig_save = bot._save_state
+
+        def fail_on_hold():
+            if bot.state["strategy_id"] == h.ID:
+                raise OSError("disk")
+            orig_save()
+
+        bot._save_state = fail_on_hold
+        client.request.side_effect = ok
+        with pytest.raises(OSError):
+            await bot.replace_strategy(body)
+        assert tab4.state == before
+        assert BurstGbBot(client, state_path=path).state["enabled"]
+        assert bot.state["strategy_id"] == STRATEGY_ID
+        bot._save_state = orig_save
+        client.request.side_effect = ok
+        await bot.replace_strategy(body)
+        assert (
+            not tab4.state["enabled"] and not tab4.state["recovery_required"] and not tab4.state["tranches"]
+        )
+        assert tab4.state["execution_history"][0]["flat_reconciliation"]["record"] == row
+        assert bot.state["strategy_id"] == h.ID and bot.state["enabled"]
+        assert all(c.args[0] == "GET" for c in client.request.await_args_list)
+        client.create_order.assert_not_awaited()
+        client.set_leverage.assert_not_awaited()
+
+    run_in_loop(run())

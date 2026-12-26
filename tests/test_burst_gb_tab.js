@@ -84,6 +84,22 @@ async function verifyHoldPreview() {
     enabled:true, confirm_live_trading:true, strategy_id:target, replace_strategy:original, config:settings
   }}]);
   assert.equal(fake.statusPayload.strategy_id,target);
+  const review = {symbol:"XRPUSDT",qty:3,order:"112",side:1,time:1700000000};
+  fake.statusPayload = {...live, tab4_review:review, market_conflicts:{XRPUSDT:"Tab 4 busy"}};
+  const prompts = [];
+  const choices = [false, true, false, true, true];
+  window.confirm = t=>{ prompts.push(t); return choices.shift(); };
+  await fake._replace();
+  assert.equal(requests.length,1);
+  await fake._replace();
+  assert.equal(requests.length,1);
+  assert.match(prompts[0],/Archive this entry/);
+  assert.match(prompts[2],/LIVE Binance/);
+  await fake._replace();
+  assert.equal(requests.length,2);
+  assert.deepEqual(requests[1].body.archive_tab4,review);
+  assert.equal(requests[1].body.confirm_archive_tab4,true);
+  assert.equal(requests[1].body.confirm_live_trading,true);
   console.log("Hold preview and authenticated replacement checks passed");
 }
 verifyHoldPreview().catch(e=>{ console.error(e); process.exitCode=1; });
