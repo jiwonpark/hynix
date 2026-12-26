@@ -2688,7 +2688,12 @@ async def toggle_burst_gb(request: Request) -> JSONResponse:
         enabled = bool(body.get("enabled", False))
         if enabled and body.get("confirm_live_trading") is not True:
             raise ValueError("Explicit confirmation required to arm autonomous live orders")
-        status = await burst_gb_bot.toggle(enabled)
+        if "replace_strategy" in body:
+            status = await burst_gb_bot.replace_strategy(body)
+        elif "strategy_id" in body:
+            status = await burst_gb_bot.toggle(enabled, strategy_id=body["strategy_id"])
+        else:
+            status = await burst_gb_bot.toggle(enabled)
         return JSONResponse({"success": True, "status": status})
     except Exception as error:
         return JSONResponse({"success": False, "error": str(error)}, status_code=400)
@@ -2711,7 +2716,7 @@ async def flatten_burst_gb(request: Request) -> JSONResponse:
         return JSONResponse({"success": False, "error": "Unlock the terminal first"}, status_code=401)
     try:
         status = await burst_gb_bot.flatten()
-        return JSONResponse({"success": True, "message": "Burst HistGB positions closed and bot paused", "status": status})
+        return JSONResponse({"success": True, "message": "Burst positions closed and bot paused", "status": status})
     except Exception as error:
         return JSONResponse({"success": False, "error": str(error)}, status_code=400)
 

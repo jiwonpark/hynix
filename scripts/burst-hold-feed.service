@@ -1,0 +1,18 @@
+[Unit]
+Description=Hourly Binance public market inputs for Burst Hold
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/skhynix
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+ExecStart=/home/ubuntu/myenv/bin/python -Bu -m backend.burst_hold_build
+Nice=10
+TimeoutStartSec=15min
+Restart=on-failure
+RestartSec=45s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/ubuntu/skhynix/backend/data/burst_hold

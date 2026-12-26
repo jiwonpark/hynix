@@ -1,5 +1,4 @@
-/* Hyperion Tab: Burst HistGB (sz_r48_gb_percoin_cv)
- * 5-coin (BTC/ETH/SOL/BNB/DOGE, XRP excluded) 1h burst sniper sized by per-coin HistGB.
+/* Hyperion Burst. Five-coin HistGB and six-coin Hold share one live executor.
  * Live-ready Binance Futures executor (starts OFF, gated by terminal auth + explicit confirm),
  * per-condition PASS/WAITING/OFF/UNAVAILABLE/N/A badges, separate always-active execution safeguards,
  * and causal paper replay with a strictly position-independent `entry_signals` stream.
@@ -12,6 +11,19 @@
   "use strict";
 
   const SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "DOGEUSDT"];
+  const HIST = "sz_r48_gb_percoin_cv", HOLD = "release_hold_pool";
+  const markets = (id) => id === HOLD ? [...SYMBOLS.slice(0,3), "XRPUSDT", ...SYMBOLS.slice(3)] : SYMBOLS;
+  const strategyName = (id) => id === HOLD ? "Hold · All idle hours" : "Burst HistGB";
+  const holdRules = [
+    ["pressure", "Flow tilt", [["flow_pct", "%"]]],
+    ["inventory", "Opposing inventory trim", [["trim_pct", "%"]]],
+    ["counter", "Countertrend adjustment", [["counter_pct", "%"],["slow_hours","h"],["smooth_hours","h avg"]]],
+    ["channel", "Keep matching side", [["channel_hours","h channel"]]],
+    ["learned", "Keep if value exceeds", [["hold_min_bp","bp"],["hold_hours","h"],["damage_pct","% penalty"]]]
+  ];
+  const holdSize = [["active_pct","% base"],["xrp_pct","% XRP"],["budget","× budget"],["tolerance_pct","% tolerance"]];
+  const holdInputs = (fields,cfg) => fields.map(([k,unit]) =>
+    `<label><input id="bgbThr_${k}" class="bgb-num" type="number" step="any" value="${Number(cfg[k])}" /> ${unit}</label>`).join(" ");
   const STATUS_POLL_MS = 60000;
   const API_TIMEOUT_MS = 45000;
 
@@ -362,11 +374,11 @@
           <div class="bgb-head">
             <div>
               <h2 class="bgb-title">
-                Burst HistGB · 5-Coin 1h Sniper
+                <span id="bgbActiveTitle">Burst · Binance Futures</span>
                 <span id="bgbStateBadge" class="bgb-badge bgb-off">OFF</span>
                 <span id="bgbModelBadge" class="bgb-badge bgb-off">Model: —</span>
               </h2>
-              <p class="bgb-sub">
+              <p class="bgb-sub" id="bgbLegacy">
                 Strategy <code>sz_r48_gb_percoin_cv</code> · Binance Futures · <b>BTC, ETH, SOL, BNB, DOGE</b> (XRP excluded from trading; used only for cross-coin breadth).
                 Enters on completed 1h bursts sized by 1-per-coin HistGB trees; exits at take-profit or max hold.
               </p>
@@ -382,7 +394,18 @@
           <div id="bgbTimeBanner" class="bgb-banner">
             <span>Loading latest completed 1h candle &amp; account status…</span>
           </div>
-          <div class="bgb-banner warn">
+          <div class="bgb-banner" style="gap:12px;align-items:center">
+            <label>Replay strategy <select id="bgbStrategy" class="bgb-sel" disabled>
+              <option value="sz_r48_gb_percoin_cv">Burst HistGB · 5 coins</option>
+              <option value="release_hold_pool">Hold · All idle hours · 6 coins</option>
+            </select></label>
+            <span id="bgbPreviewNote" style="flex:1;min-width:180px">Loading live strategy…</span>
+            <button id="bgbReplace" type="button" class="bgb-btn bgb-btn-primary" hidden>Replace live strategy</button>
+          </div>
+          <div id="bgbHoldInfo" class="bgb-banner" style="display:none">
+            <span><b>Hold · All idle hours</b> · BTC, ETH, SOL, BNB, DOGE and XRP. Hourly breakout signals, trees and neural nets for sizing, an inventory forecast and a weekly regression for exits. XRP uses tree sizing only. The channel can reverse a small target. Idle rules can keep existing units after the breakout ends. Only active breakouts can add exposure. Execution starts five minutes later. The adjusted direction can differ from the entry arrow.</span>
+          </div>
+          <div id="bgbCvInfo" class="bgb-banner warn">
             <span><b>Model disclosure:</b> 5-yr CV study scored <b>+221.8%/yr</b>, worst drop <b>-38.2%</b>, Calmar <b>5.81</b>, peak <b>3.32×</b> (2022–2025 folds saw later years in training; 2026 was forward-in-time). Live bars (≥ 2026-12-16 UTC) use <code>live_2027</code> (trained 2022–2026); earlier replay bars use <code>fold_2026</code> (trained 2022–2025 only) for zero leakage. Aggressive default: <b>1.0× scale / 4.5× gross cap</b>.</span>
           </div>
         </section>
@@ -391,7 +414,7 @@
 
         <section class="panel tableBoundPanel">
           <div class="tableHead compact">
-            <strong>5-Coin Live Scanner (Click a row to inspect conditions &amp; chart)</strong>
+            <strong><span id="bgbScanTitle">Live scanner</span> · Select a market to inspect conditions and chart</strong>
             <span id="bgbScanMeta" style="font-size:11px;color:#64748b;">—</span>
           </div>
           <div class="tableWrap">
@@ -399,7 +422,7 @@
               <thead>
                 <tr>
                   <th>Coin</th><th>Last Close</th><th>4h Z</th><th>4h Vol</th><th>Room 1h</th>
-                  <th>4h OFI</th><th>HistGB P(real)</th><th>ML Mult</th><th>Kelly</th>
+                  <th>4h OFI</th><th>Model P(real)</th><th>ML Mult</th><th>Kelly</th>
                   <th>Target Wt</th><th>Signal</th><th>Live Pos</th>
                 </tr>
               </thead>
@@ -466,8 +489,9 @@
               <label>Exch lev <input id="bgbExchLev" class="bgb-num" type="number" step="1" min="1" max="10" />×</label>
               <label>Max spread <input id="bgbMaxSpread" class="bgb-num" type="number" step="1" min="1" max="100" />bp</label>
             </div>
+            <div class="bgb-coins" id="bgbHoldSize"></div>
             <div class="bgb-cond-row bgb-cond-hdr">
-              <span>On</span><span>Condition</span><span>Threshold</span><span>Measured (Live)</span><span>LIVE</span><span>PAPER</span>
+              <span>On</span><span>Condition</span><span>Threshold</span><span>Measured</span><span>LIVE</span><span>PAPER</span>
             </div>
             <div id="bgbCondRows"></div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
@@ -475,7 +499,7 @@
               <button id="bgbBtnResetCfg" class="bgb-btn" type="button">Reset Defaults</button>
             </div>
             <p style="font-size:10.5px;color:#64748b;margin:6px 0 0;">
-              Edits apply immediately to <b>Run Paper Replay</b> without changing live config. Click <b>Save Live Config</b> (requires unlock) to persist to the live daemon.
+              Run Paper Replay to test edits. Live changes require unlock. To edit active Hold settings, pause and reconcile to flat first.
             </p>
           </section>
 
@@ -518,13 +542,27 @@
       });
       byId("bgbBtnSaveCfg")?.addEventListener("click", () => this._saveConfig());
       byId("bgbBtnResetCfg")?.addEventListener("click", () => {
-        const def = this.statusPayload?.default_config;
+        const def = this.statusPayload?.defaults?.[this.preview] || this.statusPayload?.default_config;
         if (def) {
-          this.draftConfig = JSON.parse(JSON.stringify(def));
+          this.draftConfig = {...def, strategy_id:this.preview};
           this.renderConditions();
-          this._setToast("Draft reset to research defaults (click Save Live Config to persist)");
+          this._setToast("Draft reset. Run Paper Replay to check the defaults.");
         }
       });
+      byId("bgbStrategy").addEventListener("change", () => {
+        const key = byId("bgbStrategy").value, st = this.statusPayload;
+        if (!st?.defaults?.[key]) return;
+        this.draftConfig = {...(key===st.strategy_id ? st.config : st.saved_configs?.[key] || st.defaults[key]), strategy_id:key};
+        this.replayFeeBps = this.draftConfig.fee_bps;
+        byId("bgbReplayFee").value = this.replayFeeBps;
+        if (!markets(key).includes(this.selectedSymbol)) this.selectedSymbol = "ETHUSDT";
+        this._tL = this._tR = this.replayPayload = null;
+        this._zzCache = {};
+        this.errors.replay = null;
+        this.renderAll();
+        this.loadReplay();
+      });
+      byId("bgbReplace").addEventListener("click", () => this._replace());
       byId("bgbBtnToggle")?.addEventListener("click", () => this._toggleBot());
       byId("bgbBtnReconcile")?.addEventListener("click", () => this._reconcileBot());
       byId("bgbBtnFlatten")?.addEventListener("click", () => this._flattenBot());
@@ -561,6 +599,9 @@
           this.renderSubTable();
         });
       });
+      document.getElementById("tabContentBurstGb").addEventListener("change", (e) => {
+        if (e.target.closest(".bgb-grid2")) this._readDraftFromDom();
+      });
       this._highlightDayBtns();
     }
 
@@ -575,8 +616,8 @@
       this.active = true;
       this.mount();
       this._initChartsIfNeeded();
-      if (!this.statusPayload) this.loadStatus(false);
-      else this.renderAll();
+      if (this.statusPayload) this.renderAll();
+      this.loadStatus(false);
       if (!this.replayPayload) this.loadReplay();
       if (!this._pollTimer) {
         this._pollTimer = setInterval(() => {
@@ -608,9 +649,12 @@
         if (!data || data.success !== true) throw new Error(data?.error || "Status request failed");
         this.statusPayload = data;
         if (!this.draftConfig && data.config) {
-          this.draftConfig = JSON.parse(JSON.stringify(data.config));
+          this.draftConfig = {...data.config, strategy_id:data.strategy_id};
         }
         this._updateNavPill(Boolean(data.enabled));
+        const latest = this.preview === HOLD ? data.hold_bar_s : data.last_completed_bar_s;
+        if (latest && !this.loadingReplay && (this.replayPayload?.summary?.end_time_s < latest ||
+            (this.errors.replay && !this.replayPayload))) this.loadReplay();
       } catch (err) {
         this.errors.status = String(err?.message || err);
       } finally {
@@ -621,7 +665,7 @@
     }
 
     async loadReplay(isAutoRetry = false) {
-      if (this.loadingReplay) return;
+      if (this.loadingReplay) { this.replayQueued = true; return; }
       if (!isAutoRetry) {
         this._replayRetries = 0;
         if (this._replayRetryTimer) { clearTimeout(this._replayRetryTimer); this._replayRetryTimer = null; }
@@ -636,6 +680,7 @@
         if (this.draftConfig) qs.set("config", JSON.stringify(this.draftConfig));
         const data = await apiGet(`/api/burst-gb/replay?${qs.toString()}`, 75000);
         if (!data || data.success !== true) throw new Error(data?.error || "Replay failed");
+        if (this.draftConfig && data.strategy_id !== this.preview) { this.replayQueued = true; return; }
         this.replayPayload = data;
         this._replayRetries = 0;
       } catch (err) {
@@ -651,6 +696,8 @@
         }
       } finally {
         this.loadingReplay = false;
+        if (this.replayQueued) { this.replayQueued = false; this.loadReplay(); return; }
+        this.renderScanner();
         this.renderReplayAndChart();
         this.renderConditions();
         this.renderSubTable();
@@ -688,7 +735,7 @@
         return Number.isFinite(v) ? v : fb;
       };
       const coins = [];
-      SYMBOLS.forEach((sym) => {
+      markets(this.preview).forEach((sym) => {
         if (byId(`bgbCoin_${sym}`)?.checked) coins.push(sym);
       });
       if (byId(`bgbCoin_${SYMBOLS[0]}`)) cfg.enabled_coins = coins;
@@ -703,6 +750,8 @@
       cfg.use_ml_sizing = checked("bgbUse_ml_sizing", cfg.use_ml_sizing);
       cfg.ml_p_floor = num("bgbThr_ml_p_floor", cfg.ml_p_floor);
       cfg.ml_p_span = num("bgbThr_ml_p_span", cfg.ml_p_span);
+      cfg.ml_mult_min = num("bgbThr_ml_mult_min", cfg.ml_mult_min);
+      cfg.ml_mult_max = num("bgbThr_ml_mult_max", cfg.ml_mult_max);
       cfg.use_kelly_vol = checked("bgbUse_kelly_vol", cfg.use_kelly_vol);
       cfg.kelly_target_vol = num("bgbThr_kelly_target_vol", cfg.kelly_target_vol);
       cfg.use_take_profit = checked("bgbUse_tp_exit", cfg.use_take_profit);
@@ -715,8 +764,49 @@
       cfg.exchange_leverage = num("bgbExchLev", cfg.exchange_leverage);
       cfg.max_book_spread_bps = num("bgbMaxSpread", cfg.max_book_spread_bps);
       cfg.fee_bps = num("bgbReplayFee", cfg.fee_bps);
+      if (this.preview === HOLD) {
+        for (const [key] of holdRules) cfg["use_"+key] = checked("bgbUse_"+key,cfg["use_"+key]);
+        for (const [key] of [...holdSize,...holdRules.flatMap(rule => rule[2])]) cfg[key] = num("bgbThr_"+key,cfg[key]);
+      }
       this.draftConfig = cfg;
       return cfg;
+    }
+
+    get preview() {
+      return this.draftConfig?.strategy_id || this.statusPayload?.strategy_id || HIST;
+    }
+
+    async _replace() {
+      const st = this.statusPayload, target = this.preview;
+      if (!st || st.strategy_id === target || this.busyAction || this.loadingReplay) return;
+      if (!window.terminalLockManager?.token) return this._setToast("Unlock the terminal first.",true);
+      const cfg = this._readDraftFromDom();
+      if (this.errors.status || !st.account?.authenticated || st.account.stale) return this._setToast("Refresh account data first.",true);
+      if (target===HOLD && (!st.hold_ready || this.replayPayload?.summary?.end_time_s !== st.hold_bar_s)) return this._setToast("Wait for an up-to-date Hold replay.",true);
+      const checked = this.replayPayload?.config;
+      if (!checked || this.replayPayload.strategy_id !== target || this.errors.replay ||
+          Object.keys(checked).some(k => JSON.stringify(cfg[k]) !== JSON.stringify(checked[k]))) {
+        return this._setToast("Run Paper Replay for these settings before switching.",true);
+      }
+      const question = [
+        "Replace "+strategyName(st.strategy_id)+" and arm "+strategyName(target)+" for LIVE Binance Futures orders?",
+        "Markets · "+cfg.enabled_coins.join(", "), "Direction · "+cfg.direction_mode,
+        "Scale "+cfg.risk_scale+"× · Coin cap "+cfg.per_coin_cap+"× · Account cap "+cfg.max_gross_leverage+"× · Exchange "+cfg.exchange_leverage+"×",
+        target===HOLD ? "The channel can reverse a small breakout. Idle rules can keep positions past the time limit. No automatic stop loss." : "Idle retention ends. HistGB uses five markets.",
+        "Requires flat markets and no working orders. No positions are closed by switching. Live losses are possible."
+      ];
+      if (!window.confirm(question.join("\n\n"))) return;
+      this.busyAction = true;
+      try {
+        const reply = await apiPost("/api/burst-gb/toggle", {enabled:true,confirm_live_trading:true,
+          replace_strategy:st.strategy_id,strategy_id:target,config:cfg});
+        this.statusPayload = reply.status;
+        this.draftConfig = {...reply.status.config,strategy_id:reply.status.strategy_id};
+        this._updateNavPill(reply.status.enabled);
+        this.renderAll();
+        this._setToast(strategyName(target)+" armed.");
+      } catch (err) { this._setToast(err.message,true); this.loadStatus(); }
+      finally { this.busyAction = false; }
     }
 
     async _saveConfig() {
@@ -727,7 +817,7 @@
         const cfg = this._readDraftFromDom();
         const res = await apiPost("/api/burst-gb/config", cfg);
         this.statusPayload = res.status;
-        this.draftConfig = JSON.parse(JSON.stringify(res.status.config));
+        this.draftConfig = {...res.status.config,strategy_id:res.status.strategy_id};
         this.renderAll();
         this._setToast("Live config saved & re-evaluated.");
       } catch (err) {
@@ -743,17 +833,17 @@
       if (next) {
         const cfg = this.statusPayload.config || {};
         const ok = window.confirm(
-          `Arm autonomous LIVE Binance Futures orders for Burst HistGB?\n\n` +
+          `Arm autonomous LIVE Binance Futures orders for ${strategyName(this.statusPayload.strategy_id)}?\n\n` +
           `Coins: ${(cfg.enabled_coins || []).join(", ")}\n` +
           `Scale: ${cfg.risk_scale}× · Coin cap: ${cfg.per_coin_cap}× · Gross cap: ${cfg.max_gross_leverage}×\n` +
-          `Backtest worst drop was -38.2%. Real orders will be placed on qualifying 1h candle closes.`
+          `Real orders may lose money. Review the saved strategy and limits before proceeding.`
         );
         if (!ok) return;
       }
       this.busyAction = true;
       this._setToast(next ? "Arming…" : "Pausing…");
       try {
-        const res = await apiPost("/api/burst-gb/toggle", { enabled: next, confirm_live_trading: next });
+        const res = await apiPost("/api/burst-gb/toggle", { enabled: next, confirm_live_trading: next, strategy_id:this.statusPayload.strategy_id });
         this.statusPayload = res.status;
         this._updateNavPill(Boolean(res.status.enabled));
         this.renderAll();
@@ -783,7 +873,7 @@
 
     async _flattenBot() {
       if (this.busyAction) return;
-      if (!window.confirm("EMERGENCY FLATTEN: close all Burst HistGB tracked Binance Futures positions at MARKET (reduce-only) and pause the bot?")) return;
+      if (!window.confirm("EMERGENCY FLATTEN: close all Burst tracked Binance Futures positions at MARKET (reduce-only) and pause the bot?")) return;
       this.busyAction = true;
       this._setToast("Flattening…");
       try {
@@ -818,18 +908,42 @@
       const strip = document.getElementById("bgbAccountStrip");
 
       const enabled = Boolean(st?.enabled);
+      const sel = document.getElementById("bgbStrategy");
+      const previewing = st && this.preview!==st.strategy_id;
+      const candidate = this.preview===HOLD;
+      if (st) {
+        sel.disabled = !st.defaults;
+        sel.value = this.preview;
+        document.getElementById("bgbActiveTitle").textContent = strategyName(st.strategy_id)+" · 1h";
+        document.getElementById("bgbScanTitle").textContent = previewing ? "Paper preview · "+strategyName(this.preview) : "Live scanner · "+strategyName(st.strategy_id);
+        document.getElementById("bgbHoldInfo").style.display = candidate ? "flex" : "none";
+        for (const id of ["bgbLegacy","bgbCvInfo"]) document.getElementById(id).style.display = candidate ? "none" : "";
+        const button = document.getElementById("bgbReplace");
+        button.hidden = !previewing;
+        button.style.display = previewing ? "inline-block" : "none";
+        button.textContent = "Replace live with "+strategyName(this.preview);
+        const unavailable = candidate && !st.hold_ready;
+        const conflict = (this.draftConfig?.enabled_coins || []).map(s => st.market_conflicts?.[s]).find(Boolean);
+        button.disabled = unavailable || !st.account?.authenticated || st.account.stale || !!this.errors.status;
+        const save = document.getElementById("bgbBtnSaveCfg");
+        save.disabled = previewing;
+        save.style.display = previewing ? "none" : "";
+        document.getElementById("bgbPreviewNote").textContent = (previewing ? "Paper only · "+strategyName(st.strategy_id)+" remains selected. Unlock and confirm to switch while flat." : "Replaying the configured strategy.") +
+          (unavailable ? " "+(st.hold_error || "Awaiting fresh Hold data.") : "") +
+          (previewing && conflict ? " "+conflict+"." : "");
+      }
       if (badge) {
         badge.textContent = enabled ? "LIVE · ARMED" : "OFF · PAUSED";
         badge.className = badgeClass(enabled ? "LIVE" : "OFF");
       }
       if (toggleBtn) {
-        toggleBtn.textContent = enabled ? "Pause Live Trading" : "Arm Live Trading";
+        toggleBtn.textContent = (enabled ? "Pause " : "Arm ")+strategyName(st?.strategy_id);
         toggleBtn.classList.toggle("armed", enabled);
       }
       if (mbadge) {
-        const selEv = st?.scanner?.[this.selectedSymbol];
+        const selEv = previewing ? null : st?.scanner?.[this.selectedSymbol];
         const mset = selEv?.model_set || (st?.models?.live_cutoff_utc ? "live_2027" : "—");
-        mbadge.textContent = `Model: ${mset}`;
+        mbadge.textContent = previewing ? "Live · "+strategyName(st.strategy_id) : `Model: ${mset}`;
         mbadge.className = "bgb-badge " + (mset === "live_2027" ? "bgb-pass" : "bgb-off");
       }
 
@@ -857,7 +971,7 @@
         strip.innerHTML = `<div class="bgb-kpi"><div class="bgb-kpi-lbl">Binance Futures Account</div><div class="bgb-kpi-val">Loading…</div></div>`;
         return;
       }
-      if (!acc || !acc.authenticated) {
+      if (!acc || !acc.authenticated || this.errors.status) {
         strip.innerHTML = `
           <div class="bgb-kpi" style="grid-column:1/-1;border-color:#fecaca;background:#fef2f2;">
             <div class="bgb-kpi-lbl" style="color:#991b1b;">Binance Futures Account Unavailable (Not Zero)</div>
@@ -874,7 +988,7 @@
         <div class="bgb-kpi">
           <div class="bgb-kpi-lbl">Total Equity ${staleNote}</div>
           <div class="bgb-kpi-val">${fmtUsd(acc.equity_usd)}</div>
-          <div class="bgb-kpi-sub">Wallet: ${fmtUsd(acc.wallet_balance_usd)}</div>
+          <div class="bgb-kpi-sub">Wallet: ${fmtUsd(acc.wallet_balance_usd)} · ${acc.timestamp_ms ? fmtKstFull(acc.timestamp_ms/1000) : "Time unavailable"}</div>
         </div>
         <div class="bgb-kpi">
           <div class="bgb-kpi-lbl">Available Margin</div>
@@ -903,9 +1017,11 @@
         tbody.innerHTML = `<tr><td colspan="12" style="color:#64748b;">${esc(this.errors.status || "Loading scanner…")}</td></tr>`;
         return;
       }
-      if (meta) meta.textContent = `Evaluated on completed 1h candle: ${st.last_completed_bar_kst || "—"}`;
-      tbody.innerHTML = SYMBOLS.map((sym) => {
-        const ev = st.scanner[sym] || {};
+      const previewing = this.preview !== st.strategy_id;
+      const scan = previewing ? this.replayPayload?.latest_paper_eval : st.scanner;
+      if (meta) meta.textContent = "Completed hour · "+((previewing ? this.replayPayload?.summary?.end_kst : st.last_completed_bar_kst) || "—");
+      tbody.innerHTML = markets(this.preview).map((sym) => {
+        const ev = scan?.[sym] || {};
         const sel = sym === this.selectedSymbol ? " selected" : "";
         const z4 = ev.z4 != null ? `${ev.z4 >= 0 ? "+" : ""}${ev.z4.toFixed(2)}σ` : "—";
         const qr4 = ev.qr4 != null ? `${ev.qr4.toFixed(2)}×` : "—";
@@ -914,9 +1030,9 @@
         const pr = ev.p_real != null ? `${(ev.p_real * 100).toFixed(1)}%` : "—";
         const mlm = ev.ml_mult != null ? `${ev.ml_mult.toFixed(2)}×` : "—";
         const kel = ev.kelly_mult != null ? `${ev.kelly_mult.toFixed(2)}×` : "—";
-        const tw = ev.target_weight ? `${ev.target_weight > 0 ? "+" : ""}${ev.target_weight.toFixed(2)}×` : "0.00×";
+        const tw = ev.target_weight == null ? "—" : ev.target_weight ? `${ev.target_weight > 0 ? "+" : ""}${ev.target_weight.toFixed(2)}×` : "0.00×";
         const tp = ev.tracked_position;
-        const posTxt = tp
+        const posTxt = previewing ? "Paper" : tp
           ? `<span class="${badgeClass(tp.side)}">${esc(tp.side)} ${Number(tp.qty).toPrecision(4)}</span>`
           : (ev.reconcile_warning ? `<span class="bgb-badge bgb-wait" title="${esc(ev.reconcile_warning)}">WARN</span>` : `<span style="color:#94a3b8;">Flat</span>`);
         const dim = ev.coin_enabled === false ? ` style="opacity:0.5;"` : "";
@@ -924,7 +1040,7 @@
           <tr class="bgb-scan-row${sel}" data-sym="${esc(sym)}"${dim}>
             <td><b>${esc(sym)}</b></td>
             <td>${fmtPx(ev.price)}</td>
-            <td class="${ev.z4 != null && Math.abs(ev.z4) > (st.config?.z4_min || 2) ? (ev.z4 > 0 ? "bgb-pos" : "bgb-neg") : ""}">${z4}</td>
+            <td class="${ev.z4 != null && Math.abs(ev.z4) > ((previewing ? this.replayPayload : st)?.config?.z4_min || 2) ? (ev.z4 > 0 ? "bgb-pos" : "bgb-neg") : ""}">${z4}</td>
             <td>${qr4}</td>
             <td><span class="${badgeClass(rm === "LONG" ? "PASS" : rm === "SHORT" ? "SHORT" : "OFF")}">${rm}</span></td>
             <td>${ofi}</td>
@@ -957,13 +1073,13 @@
       if (!cfg || !rowsEl) return;
 
       if (titleEl) titleEl.textContent = `Strategy Conditions & Verdicts (${this.selectedSymbol})`;
-      const liveEv = this.statusPayload?.scanner?.[this.selectedSymbol];
+      const liveEv = this.statusPayload?.strategy_id===this.preview ? this.statusPayload?.scanner?.[this.selectedSymbol] : null;
       const paperEv = this.replayPayload?.latest_paper_eval?.[this.selectedSymbol];
-      if (stampEl) stampEl.textContent = `LIVE: ${liveEv?.bar_close_kst || "—"}`;
+      if (stampEl) stampEl.textContent = `LIVE · ${liveEv?.bar_close_kst || "—"} / PAPER · ${paperEv?.bar_close_kst || "—"}`;
 
       if (coinsEl) {
         const enSet = new Set(cfg.enabled_coins || []);
-        coinsEl.innerHTML = `<span style="font-weight:600;color:#475569;">Coins:</span>` + SYMBOLS.map((sym) =>
+        coinsEl.innerHTML = `<span style="font-weight:600;color:#475569;">Coins:</span>` + markets(this.preview).map((sym) =>
           `<label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;"><input type="checkbox" id="bgbCoin_${sym}" ${enSet.has(sym) ? "checked" : ""} /> ${sym.replace("USDT", "")}</label>`
         ).join("");
       }
@@ -991,12 +1107,19 @@
         { key: "max_hold_exit", useKey: "use_max_hold", label: "Max-Hold Exit", thrHtml: `<input id="bgbThr_max_hold_hours" class="bgb-num" type="number" step="1" min="1" max="336" value="${cfg.max_hold_hours}" />h` },
       ];
 
+      const hold = this.preview===HOLD;
+      specs.find(s => s.key==="ml_sizing").thrHtml += " " + holdInputs([["ml_mult_min","× min"],["ml_mult_max","× max"]],cfg);
+      document.getElementById("bgbHoldSize").innerHTML = hold ? holdInputs(holdSize,cfg) : "";
+      if (hold) {
+        for (const sp of specs) sp.label = sp.label.replace("HistGB","Model").replace("Take-Profit Exit","End breakout · profit").replace("Max-Hold Exit","End breakout · time");
+        for (const [key,label,params] of holdRules) specs.push({key,label,useKey:"use_"+key,thrHtml:holdInputs(params,cfg)});
+      }
       rowsEl.innerHTML = specs.map((sp) => {
         const lc = liveMap[sp.key];
         const pc = paperMap[sp.key];
         const lSt = lc ? lc.status : "UNAVAILABLE";
         const pSt = pc ? pc.status : (this.loadingReplay ? "WAIT" : "UNAVAILABLE");
-        const meas = lc ? lc.measured : "—";
+        const meas = lc ? lc.measured : pc ? "Paper "+pc.measured : "—";
         const tipL = lc ? `${lc.detail} (threshold: ${lc.threshold})` : "No live evaluation yet";
         const tipP = pc ? `${pc.detail} (measured: ${pc.measured})` : "Run paper replay";
         return `
@@ -1152,7 +1275,7 @@
       const bars = rep.chart_bars?.[this.selectedSymbol] || [];
       const allSigs = rep.entry_signals || [];
       const symSigs = allSigs.filter((x) => x.symbol === this.selectedSymbol);
-      const symFills = symSigs.filter((x) => x.filled).length;
+      const symFills = s.fills_by_symbol?.[this.selectedSymbol] ?? symSigs.filter((x) => x.filled).length;
 
       if (bars.length) {
         const minT = bars[0].time, maxT = bars[bars.length - 1].time + 3600;
@@ -1183,7 +1306,7 @@
       if (sumEl) {
         const retCol = Number(s.net_return_pct || 0) >= 0 ? C_GREEN : C_RED;
         sumEl.innerHTML = `
-          <b>5-Coin Paper Replay (${s.bars_evaluated}h · ${s.fee_bps} bp/side):</b>
+          ${this.errors.replay ? "<b>Last successful replay · update failed</b> " : ""}<b>${esc(strategyName(rep.strategy_id))} · Paper replay (${s.bars_evaluated}h · ${s.fee_bps} bp/side):</b>
           Net <b style="color:${retCol};">${fmtPct(s.net_return_pct)}</b> (${fmtUsd(s.ending_equity)}) ·
           Max DD <b style="color:${C_RED};">${fmtPct(s.max_drawdown_pct)}</b> ·
           <b>${s.entry_signals_count}</b> entry signals · <b>${s.simulated_fills_count}</b> simulated fills (${s.closed_trades} closed, ${s.open_trades} open) ·
@@ -1533,7 +1656,7 @@
       lbl(yA, `Top strip = Oracle dir · Bottom strip = Strategy dir · Bars = ${this.selectedSymbol} weight`);
       const eq0 = eqArr[i0]?.equity ?? 1000, eq1 = eqArr[i1]?.equity ?? 1000;
       const wRet = eq0 > 0 ? (eq1 / eq0 - 1) * 100 : 0;
-      lbl(yE - 4, `5-coin equity (blue) · ${wRet >= 0 ? "+" : ""}${wRet.toFixed(1)}% in view · End ${eq1.toFixed(1)} USDT`);
+      lbl(yE - 4, `${markets(rep.strategy_id).length}-coin equity (blue) · ${wRet >= 0 ? "+" : ""}${wRet.toFixed(1)}% in view · End ${eq1.toFixed(1)} USDT`);
 
       let curXPill = null;
       if (hovering) {
@@ -1671,7 +1794,7 @@
               <td>${Number(p.size).toPrecision(5)}</td><td>${fmtPx(p.entry_price)}</td><td>${fmtPx(p.mark_price)}</td>
               <td>${fmtUsd(p.notional)}</td><td>${p.leverage}×</td>
               <td class="${p.unrealized_pnl >= 0 ? "bgb-pos" : "bgb-neg"}">${p.unrealized_pnl >= 0 ? "+" : ""}${fmtUsd(p.unrealized_pnl)}</td>
-              <td><span class="${badgeClass(owned ? "PASS" : "OFF")}">${owned ? "BURST GB" : "OTHER"}</span></td>
+              <td><span class="${badgeClass(owned ? "PASS" : "OFF")}">${owned ? strategyName(st.strategy_id) : "OTHER"}</span></td>
             </tr>
           `;
         }).join("") + `</tbody></table>`;

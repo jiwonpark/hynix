@@ -42,3 +42,48 @@ assert.match(js, /drawTriLR/, "Must use horizontal left/right triangle marker co
 assert.match(js, /Paper entry \(faint = skipped signal\)/, "Must show left/right paper vs live marker legend");
 
 console.log("Burst HistGB tab wiring and UI invariants passed");
+
+// Run the confirmation logic against an in-memory terminal. No network access.
+async function verifyHoldPreview() {
+  const original = "sz_r48_gb_percoin_cv", target = "release_hold_pool";
+  const settings = {
+    strategy_id:target, enabled_coins:["ETHUSDT","XRPUSDT"], direction_mode:"both",
+    exchange_leverage:5, risk_scale:1, per_coin_cap:2.5, max_gross_leverage:4.5
+  };
+  const live = {strategy_id:original, enabled:true, account:{authenticated:true}, hold_ready:true, hold_bar_s:3600};
+  const preview = {config:{...settings}, strategy_id:target, summary:{end_time_s:3600}};
+  const fake = new tab.constructor();
+  const requests = [];
+  let dialogs = 0;
+  global.window = {terminalLockManager:{}, confirm: text => {
+    assert.match(text, /XRPUSDT/);
+    assert.match(text, /No automatic stop loss/);
+    return ++dialogs === 2;
+  }};
+  global.fetch = async (url, opts) => {
+    requests.push({url, body:JSON.parse(opts.body), auth:opts.headers.Authorization});
+    return {ok:true, json:async()=>({status:{enabled:true,strategy_id:target,config:settings}})};
+  };
+  Object.assign(fake,{statusPayload:live, replayPayload:preview, draftConfig:{...settings},
+    _readDraftFromDom(){return this.draftConfig;}, _setToast(){}, _updateNavPill(){}, renderAll(){}});
+  await fake._replace();
+  window.terminalLockManager.token = "mock";
+  fake.draftConfig.risk_scale = 0.7;
+  await fake._replace();
+  fake.draftConfig.risk_scale = 1;
+  live.hold_ready = false;
+  await fake._replace();
+  assert.equal(dialogs, 0);
+  live.hold_ready = true;
+  await fake._replace();
+  assert.equal(dialogs, 1);
+  assert.equal(requests.length, 0);
+  assert.equal(fake.statusPayload.strategy_id, original);
+  await fake._replace();
+  assert.deepEqual(requests,[{url:"/api/burst-gb/toggle",auth:"Bearer mock",body:{
+    enabled:true, confirm_live_trading:true, strategy_id:target, replace_strategy:original, config:settings
+  }}]);
+  assert.equal(fake.statusPayload.strategy_id,target);
+  console.log("Hold preview and authenticated replacement checks passed");
+}
+verifyHoldPreview().catch(e=>{ console.error(e); process.exitCode=1; });

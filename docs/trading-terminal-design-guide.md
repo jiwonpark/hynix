@@ -902,3 +902,52 @@ The **Burst HistGB** tab (`burst-gb-tab.js`, `backend/burst_gb_strategy.py`, `ba
 - **Condition controls & safeguards:** Every optional entry, sizing, and exit predicate (`z4_gate`, `qr4_gate`, `room_gate`, `ml_prob_gate`, `ml_sizing`, `kelly_vol`, `tp_exit`, `max_hold_exit`, direction filter, and per-coin toggles) is independently toggleable with editable thresholds and displays both `LIVE` and `PAPER` `PASS`/`WAITING`/`OFF`/`UNAVAILABLE`/`N/A` badges. Edits immediately affect `GET /api/burst-gb/replay` without mutating live config; persisting live changes requires authenticated `POST /api/burst-gb/config`. Always-active execution safeguards (fresh account telemetry, account-wide gross leverage cap defaulting to `4.5×` with `1.0×` scale and `2.5×` per-coin cap, `1.25×` initial margin buffer, order-book spread & `exchangeInfo` lot filters, position reconciliation, cross-bot conflict check, and duplicate-bar guard) are shown separately without decorative switches and labeled as live-only.
 - **Entry-signal invariant:** `run_paper_replay` returns all qualifying completed 1h candles in `entry_signals` without consulting simulated position state, and chart entry arrows are rendered strictly from `entry_signals` (distinguishing `entry signals` from `simulated fills`).
 - **Arming & safety:** Starts `enabled: false` (`OFF`). Arming requires terminal authentication plus `confirm_live_trading: true` and an explicit browser confirmation dialog. Emergency Flatten closes all bot-tracked positions with `reduce_only=True` and pauses the bot.
+
+### Hold · All idle hours (`release_hold_pool`)
+
+The Burst tab has one executor and a separate replay selector. The header names the
+configured live strategy. Selecting Hold previews BTC, ETH, SOL, XRP, BNB and DOGE
+on Binance Futures. Selecting HistGB restores its five-market preview. A preview
+does not save state. Live verdicts for an inactive strategy are unavailable.
+The chart uses completed 1h candles only. Change its replay window between 7, 14
+and 30 days or zoom into a shorter period. Forming prices never drive these signals.
+
+Hold sizes hourly breakouts with per-market gradient-boosted trees and a three-seed
+neural ensemble trained on the data preceding the 2026 research window. XRP uses
+the tree only. These classifiers are frozen. A rolling inventory regression is
+refit every 28 days. A weekly regression uses up to 180 days of matured examples
+to estimate the value of retaining units in idle hours. There is no RL policy.
+The countertrend adjustment can change a small target's direction. A matching
+channel or a qualifying hold score can retain existing units beyond the breakout
+time limit. Idle permission alone cannot open a position. There is no stop loss.
+
+Entry arrows mark every qualifying completed hour, including repeats. The replay
+starts flat and ignores earlier breakouts for new orders. It reprices every five
+minutes, delays execution by one five-minute step, charges the selected fee per
+side and includes funding. The retention model's training labels use the archived
+5 bp per-side assumption. Replay ignores actual lot sizes, spread, partial fills,
+account margin and competing bots. Its public candle history, finite warmup and
+execution assumptions can produce different results from the archived study.
+
+To replace the live strategy, select the candidate and run its replay, unlock the
+terminal and confirm **Replace live with …**. The authenticated toggle checks the
+expected previous strategy, a current panel, available markets, account freshness,
+one-way mode, working and conditional orders, tracked and exchange positions and
+pending submissions. It does not close positions. A successful switch saves the
+old settings, arms the replacement and waits for a new completed hour. The usual
+save and arm controls cannot switch strategies. Default limits are 3× active
+budget, 2.5× per coin, 4.5× gross across the account and 5× exchange leverage.
+Pause blocks additions. Reductions continue. Reconcile an interrupted submission
+by client order ID before any retry. Edit live Hold rules only when paused and flat.
+
+For deployment, build the feed helper on the target host from the checkout root
+with `c++ -O3 -std=c++17 -shared -fPIC backend/burst_hold_curve.cpp -o backend/burst_hold_curve.so`.
+The feed uses NumPy and pandas. Create the writable `backend/data/burst_hold`
+directory owned by the service user, install both `scripts/burst-hold-feed.*`
+units and enable the timer. The job reads public market data only and atomically
+publishes the hourly panel. Check its service result and the status fields
+`hold_ready` and `hold_bar_s` after an update. Stale inputs block Hold execution.
+The prebuilt classifier bundle is tracked. For research reproduction, point
+`STUDIES` at the archived studies and run `scripts/export_burst_hold.py` to refit
+the classifiers or `scripts/check_burst_hold.py` to check the decision rules
+using archived forecasts. Neither script is part of the live trading loop.

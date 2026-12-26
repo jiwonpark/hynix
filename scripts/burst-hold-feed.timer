@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Burst Hold after each completed UTC hour
+
+[Timer]
+OnCalendar=*-*-* *:00:09 UTC
+AccuracySec=1s
+Persistent=true
+OnBootSec=90s
+
+[Install]
+WantedBy=timers.target

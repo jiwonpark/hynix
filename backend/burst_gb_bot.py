@@ -1,6 +1,6 @@
-"""Persisted, fail-closed autonomous Binance Futures executor for `sz_r48_gb_percoin_cv`.
+"""Shared Burst executor. Only explicitly confirmed Hold deployments can trade XRP.
 
-Trades the 5-coin basket (BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, DOGEUSDT; XRPUSDT is fetched
+Legacy HistGB trades the 5-coin basket (BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, DOGEUSDT; XRPUSDT is fetched
 strictly for cross-coin features and is NEVER traded).
 
 Starts `enabled: False`. Every mutating action (config, toggle/arm, reconcile, flatten) must be
@@ -37,6 +37,9 @@ from .burst_gb_strategy import (
     unavailable_coin_snapshot,
 )
 
+from . import burst_hold as hold
+from .burst_hold_execution import HoldExecution, differences, signed, verify_account
+
 logger = logging.getLogger(__name__)
 
 STATE_FILE = Path(__file__).resolve().parent / "burst_gb_bot_state.json"
@@ -58,8 +61,8 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
-class BurstGbBot:
-    """Autonomous 5-coin Binance Futures executor for the per-coin HistGB burst strategy."""
+class BurstGbBot(HoldExecution):
+    """One Binance Futures executor for either HistGB or Hold."""
 
     def __init__(
         self,
@@ -74,6 +77,10 @@ class BurstGbBot:
         self.conflict_checker = conflict_checker
         self.model_path = model_path
         self._lock = asyncio.Lock()
+        self._hold_lock = asyncio.Lock()
+        self._hold_cache = None
+        self._hold_replay_lock = asyncio.Lock()
+        self._hold_replay_cache = None
         self._live_fetch_lock = asyncio.Lock()
         self._replay_fetch_lock = asyncio.Lock()
         self._http_sem = asyncio.Semaphore(3)
@@ -119,7 +126,16 @@ class BurstGbBot:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 base["enabled"] = bool(raw.get("enabled", False))
-                base["config"] = normalize_config(raw.get("config"))
+                strategy = raw.get("strategy_id", STRATEGY_ID)
+                if strategy not in (STRATEGY_ID, hold.ID):
+                    raise ValueError("Unknown stored strategy")
+                base["strategy_id"] = strategy
+                for name in ("saved_configs","pending_order","hold_step","armed_at_s","reconcile_warnings"):
+                    if name in raw:
+                        base[name] = raw[name]
+                if strategy == hold.ID and (not raw.get("armed_at_s") or not isinstance(raw.get("config"),dict)):
+                    raise ValueError("Missing Hold activation state")
+                base["config"] = (hold.config if strategy==hold.ID else normalize_config)(raw.get("config"))
                 if isinstance(raw.get("positions"), dict):
                     base["positions"] = raw["positions"]
                 if isinstance(raw.get("last_traded_bar_s"), dict):
@@ -373,7 +389,7 @@ class BurstGbBot:
         rules: Dict[str, Tuple[Decimal, Decimal, Decimal]] = {}
         for row in data.get("symbols", []):
             sym = row.get("symbol")
-            if sym not in TRADED_SYMBOLS or row.get("status") != "TRADING":
+            if sym not in ALL_SYMBOLS or row.get("status") != "TRADING":
                 continue
             filters = {f["filterType"]: f for f in row.get("filters", [])}
             lot = filters.get("MARKET_LOT_SIZE") or {}
@@ -608,18 +624,19 @@ class BurstGbBot:
             "rule": "Single coin cap before rounding",
         })
         warns = self.state.get("reconcile_warnings") or {}
+        pending = self.state.get("pending_order")
         items.append({
             "key": "reconciliation",
             "label": "Position Reconciliation",
-            "status": "PASS" if not warns else "WAITING",
-            "measured": "Synced" if not warns else f"{len(warns)} warning(s)",
+            "status": "WAITING" if warns or pending else "PASS" if auth_ok else "UNAVAILABLE",
+            "measured": "Pending order" if pending else f"{len(warns)} warning(s)" if warns else "Synced" if auth_ok else "—",
             "rule": "Blocks entries on unmanaged/drifted symbols",
         })
         items.append({
             "key": "spread_filter",
             "label": "Order-Book Spread & Lot Filters",
             "status": "PASS" if self._exchange_rules else "UNAVAILABLE",
-            "measured": f"{len(self._exchange_rules)}/5 symbols loaded · max {cfg['max_book_spread_bps']:.0f}bp",
+            "measured": f"{len(self._exchange_rules)}/6 symbol filters loaded · max {cfg['max_book_spread_bps']:.0f}bp",
             "rule": "Live bookTicker & exchangeInfo checked on order",
         })
         items.append({
@@ -734,13 +751,15 @@ class BurstGbBot:
                     self._save_state()
 
     async def _maybe_execute_entries(self, scanner: Dict[str, Dict[str, Any]], acc_overview: Dict[str, Any]) -> None:
-        if not self.state["enabled"]:
+        if not self.state["enabled"] or self.state["strategy_id"] != STRATEGY_ID:
             return
         warnings = self.state.get("reconcile_warnings") or {}
         candidates = []
         for sym in TRADED_SYMBOLS:
             ev = scanner.get(sym)
             if not ev or ev.get("signal_dir", 0) == 0:
+                continue
+            if int(ev["bar_close_s"]) <= self.state.get("armed_at_s",0):
                 continue
             if self.state["last_traded_bar_s"].get(sym) == int(ev["bar_close_s"]):
                 continue
@@ -850,6 +869,14 @@ class BurstGbBot:
     async def run_once(self) -> None:
         """One background tick: exit checks (~30s), plus full 1h scan & entries on new closed UTC hour."""
         async with self._lock:
+            if self.state['strategy_id']==hold.ID:
+                try:
+                    await self.tick_hold()
+                    self._last_scan_error = None
+                except Exception as exc:
+                    self._last_scan_error = str(exc)
+                    logger.warning("Hold execution blocked: %s", exc)
+                return
             now_s = _now_s()
             latest_closed_s = (int(now_s) // 3600) * 3600
             need_scan = (self._live_feat_bar_s != latest_closed_s) or (self._live_feat is None)
@@ -905,13 +932,47 @@ class BurstGbBot:
     # ---- Public API endpoints ----
 
     async def get_status(self, *, refresh: bool = False) -> Dict[str, Any]:
+        before = self.state["strategy_id"]
+        status = await self._status(refresh)
+        if self.state["strategy_id"] != before:
+            return await self.get_status()
+        status["saved_configs"] = copy.deepcopy(self.state.get("saved_configs",{}))
+        status["defaults"] = {STRATEGY_ID:DEFAULT_CONFIG,hold.ID:hold.config()}
+        status["market_conflicts"] = {
+            s: reason for s in ALL_SYMBOLS
+            if self.conflict_checker and (reason := self.conflict_checker(s))
+        }
+        status["hold_ready"] = False
+        try:
+            panel = await asyncio.to_thread(hold.current)
+            status["hold_ready"] = True
+            status["hold_bar_s"] = int(panel["close_s"][-1])
+        except Exception as exc:
+            status["hold_error"] = str(exc)
+        return status
+
+    async def _status(self, refresh):
         cfg = self.state["config"]
         # Refresh telemetry & live scan if requested or not yet populated
         try:
             overview = await self.binance_client.get_detailed_account_telemetry()
+            if overview.get("stale"):
+                overview = await self.binance_client.get_detailed_account_overview()
+            if overview.get("authenticated"):
+                summary = overview.get("summary") or {}
+                fields = ("total_equity_usd", "total_wallet_balance_usd", "available_margin_usd", "total_unrealized_pnl_usd")
+                if not isinstance(overview.get("positions"), list) or not overview.get("timestamp") or not all(
+                    math.isfinite(float(summary.get(key, "nan"))) for key in fields
+                ):
+                    raise ValueError("Incomplete Binance account response")
+                age = time.time() - overview["timestamp"] / 1000
+                if not -2 <= age <= 15:
+                    overview = dict(overview, stale=True, cache_age_seconds=age)
             self._last_account = overview
         except Exception as exc:
-            overview = self._last_account or {"authenticated": False, "error": str(exc), "positions": []}
+            overview = {"authenticated": False, "error": str(exc), "positions": []}
+        if self.state["strategy_id"] == hold.ID:
+            return await self.hold_status(overview)
 
         ex_pos = overview.get("positions") or [] if overview.get("authenticated") else []
         # Never mutate/clear tracked positions from read-only cached telemetry in get_status!
@@ -971,24 +1032,44 @@ class BurstGbBot:
 
     async def configure(self, body: Dict[str, Any]) -> Dict[str, Any]:
         async with self._lock:
+            if body.get("strategy_id", STRATEGY_ID)!=self.state["strategy_id"]:
+                raise ValueError("Strategy changes require explicit replacement confirmation")
+            if self.state["strategy_id"]==hold.ID and (self.state["enabled"] or self.state["positions"] or self.state.get("pending_order")):
+                raise ValueError("Pause Hold and reconcile to flat before changing its live rules")
             merged = dict(self.state["config"])
             if isinstance(body, dict):
                 merged.update(body)
-            self.state["config"] = normalize_config(merged)
+            self.state["config"] = (hold.config if self.state["strategy_id"]==hold.ID else normalize_config)(merged)
             self._log_event("info", "Updated live strategy configuration")
             self._save_state()
         return await self.get_status(refresh=False)
 
-    async def toggle(self, enabled: bool) -> Dict[str, Any]:
+    async def toggle(self, enabled: bool, strategy_id: str = STRATEGY_ID) -> Dict[str, Any]:
         async with self._lock:
             if enabled:
+                if self.state["enabled"]:
+                    raise ValueError("Already armed")
+                if strategy_id != self.state["strategy_id"]:
+                    raise ValueError("Active strategy changed. Refresh before arming.")
+                if strategy_id == hold.ID:
+                    await self.hold_decisions(self.state["config"])
+                    if self.state.get('pending_order'):
+                        raise ValueError("Reconcile pending Hold order first")
                 # Verify model bundle and exchange filters before arming
                 self._bundle()
                 overview = await self.binance_client.get_detailed_account_overview()
                 if not overview.get("authenticated"):
                     raise ValueError(overview.get("error") or "Binance Futures API not authenticated")
                 await self._ensure_exchange_rules(force=True)
-                self._reconcile_positions(overview.get("positions") or [], allow_clear=True)
+                if strategy_id == hold.ID:
+                    verify_account(overview)
+                    if differences(overview,self.state["positions"]):
+                        raise ValueError("Position mismatch")
+                    if not self.state["positions"]:
+                        await self.verify_flat(overview)
+                        self.state["armed_at_s"] = int(time.time())
+                else:
+                    self._reconcile_positions(overview.get("positions") or [], allow_clear=True)
                 self.state["enabled"] = True
                 self._log_event("warn", "Autonomous live trading ARMED (Binance Futures)")
             else:
@@ -999,6 +1080,11 @@ class BurstGbBot:
 
     async def reconcile(self) -> Dict[str, Any]:
         async with self._lock:
+            if self.state["strategy_id"] == hold.ID:
+                await self.reconcile_hold()
+                if self.state["reconcile_warnings"]:
+                    raise ValueError("Review unmatched exchange positions")
+                return await self.get_status()
             overview = await self.binance_client.get_detailed_account_overview()
             if not overview.get("authenticated"):
                 raise ValueError(overview.get("error") or "Binance Futures API not authenticated")
@@ -1011,6 +1097,16 @@ class BurstGbBot:
     async def flatten(self) -> Dict[str, Any]:
         async with self._lock:
             self.state["enabled"] = False
+            self._save_state()
+            if self.state["strategy_id"] == hold.ID:
+                await self.reconcile_hold()
+                if self.state["reconcile_warnings"]:
+                    raise ValueError("Cannot flatten positions with unmatched exchange quantities")
+                for sym,pos in list(self.state["positions"].items()):
+                    await self.place_hold(sym,-signed(pos),True,int(time.time()),0.,"MANUAL_FLATTEN")
+                if self.state["positions"]:
+                    raise ValueError("Partial flatten, reconcile remaining inventory")
+                return await self.get_status()
             overview = await self.binance_client.get_detailed_account_overview()
             ex_map = {p.get("symbol"): p for p in (overview.get("positions") or [])}
             closed = []
@@ -1037,7 +1133,23 @@ class BurstGbBot:
         config_override: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         days_c = max(1, min(30, int(days)))
-        merged = dict(self.state["config"])
+        strategy = (config_override or {}).get('strategy_id',self.state['strategy_id'])
+        if strategy not in (hold.ID,STRATEGY_ID):
+            raise ValueError("Unknown strategy")
+        stored = self.state["config"] if strategy==self.state["strategy_id"] else self.state.get("saved_configs",{}).get(strategy,{})
+        merged = dict(stored)
+        if strategy==hold.ID:
+            cfg = hold.config({**merged, **(config_override or {})})
+            fee = fee_bps if fee_bps is not None else cfg['fee_bps']
+            async with self._hold_replay_lock:
+                panel = await asyncio.to_thread(hold.current)
+                key = (int(panel["close_s"][-1]), cfg, days_c, fee)
+                if self._hold_replay_cache and self._hold_replay_cache[0]==key:
+                    return self._hold_replay_cache[1]
+                p,d = await self.hold_decisions(cfg,days_c)
+                result = await asyncio.to_thread(hold.replay,p,d,cfg,days_c,fee)
+                self._hold_replay_cache = (key,result)
+                return result
         if isinstance(config_override, dict):
             merged.update(config_override)
         cfg = normalize_config(merged)
