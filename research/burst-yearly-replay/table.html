@@ -1,0 +1,44 @@
+<header>
+  <div>
+    <div class="meta">Hyperion &nbsp; / &nbsp; Offline research &nbsp; / &nbsp; KST</div>
+    <h1>Year-by-year growth</h1>
+  </div>
+  <nav><a href="#chart">Trades ↓</a><a href="#months">Monthly returns ↓</a>
+    <a href="/windows" id="windowsLink">Compare windows</a><a href="/cv#tblSum">Original CV table ↗</a>
+  </nav>
+</header>
+<p id="scope">Simulated portfolio returns after fees and funding · 1,000 USDT per test window · Shared 5× entry limit</p>
+<section class="panel" id="tblSum">
+  <div class="row wide">
+    <div class="group">
+      <h2>Strategies <span class="blue" id="count"></span></h2>
+      <input type="search" id="find" aria-label="Search strategies" placeholder="Search strategies">
+      <select id="eligible" aria-label="Strategy group">
+        <option value="all">All strategies</option><option value="forward">Forward tests</option>
+        <option value="cv">Original CV</option><option value="robust">Pass 15 / 15</option>
+        <option value="six">Six coins</option>
+      </select>
+    </div>
+    <div class="group">
+      <select id="scenario" aria-label="Execution and data assumptions">
+        <option>5 bp · 5 min</option><option>5 bp · 10 min</option>
+        <option>10 bp · 5 min</option><option>10 bp · 10 min</option>
+        <option>5 bp + 5 bp adverse · 5 min</option><option>Rebuilt inputs · 5 bp · 5 min</option>
+      </select>
+      <select id="ddMode" aria-label="Drawdown measure">
+        <option value="dd">Range drawdown</option><option value="close">5m close drawdown</option>
+      </select>
+      <label><input id="delta" type="checkbox">vs. proxy</label>
+    </div>
+  </div>
+  <p id="criteria" class="sub"></p>
+  <div class="wrap" id="ranking"><table id="rank" aria-label="Year-by-year net portfolio growth"><thead></thead><tbody></tbody></table></div>
+  <p id="rankFoot" class="sub">Loading returns…</p>
+  <details id="coverage"><summary>Dates, training and risk measures</summary>
+    <p>The headings follow the original replay. Dates below are in KST. Each result covers the dates shown, including partial years.</p>
+    <div id="dates"></div>
+    <p>The 700-day account carries equity and open positions across the 2023/24 boundary. The next two accounts start independently. Avg/yr compounds the window returns over 1,395 tested days for forward tests and 1,760 for the original cross-validation (CV). Gaps earn no modeled return and are excluded from the day count.</p>
+    <p>The newer rows use earlier data for training. 2022 has no forward test. These histories have been used repeatedly to select strategies. The original 12 use rotating cross-validation that includes later training years for 2022–25. Their drawdowns use the original stress model. They appear only with the default assumptions and should be evaluated separately.</p>
+    <p>Worst DD is the largest peak-to-trough loss across the test windows. Calmar divides Avg/yr by its magnitude. Tests count comparisons with higher net return and smaller drawdown than the HistGB proxy across three windows and five executions. Differences against the proxy use percentage points for returns and drawdown.</p>
+  </details>
+</section>
