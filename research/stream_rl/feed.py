@@ -1,6 +1,7 @@
 """Single writer. No authenticated endpoints, user configuration or trading imports."""
 import argparse
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -25,14 +26,51 @@ def now_ms():
     return time.time_ns() // 1_000_000
 
 
-def publish(path, obj, durable=False):
+def encode(obj):
+    return json.dumps(obj, allow_nan=False, separators=(",", ":"))
+
+
+def write_atomic(path, payload, durable=False):
+    started = time.monotonic()
     temp = path.with_suffix(".tmp")
     with temp.open("w") as f:
-        json.dump(obj, f, allow_nan=False, separators=(",", ":"))
+        f.write(payload)
         if durable:
             f.flush()
             os.fsync(f.fileno())
     temp.replace(path)
+    elapsed = time.monotonic() - started
+    if durable and elapsed > .5:
+        print(f"Slow paper checkpoint {elapsed:.3f}s", flush=True)
+
+
+class Checkpoints:
+    """Serialize on the feed thread. Move only the immutable bytes to disk."""
+
+    def __init__(self, path):
+        self.path = path
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="checkpoint")
+        self.pending = None
+        self.last_ms = self.last_fills = 0
+
+    def update(self, exp, now):
+        if self.pending is not None:
+            if not self.pending.done():
+                return  # Coalesce new fills into the next complete snapshot.
+            self.pending.result()
+            self.pending = None
+        fills = exp.fill_count
+        if fills != self.last_fills or now - self.last_ms >= 15000:
+            payload = encode(exp.checkpoint())
+            self.pending = self.pool.submit(write_atomic, self.path, payload, True)
+            self.last_ms, self.last_fills = now, fills
+
+    def close(self, exp):
+        # An earlier write must never replace the final shutdown checkpoint.
+        self.pool.shutdown(wait=True)
+        write_atomic(self.path, encode(exp.checkpoint()), True)
+        if self.pending is not None:
+            self.pending.result()
 
 
 async def run(state, public):
@@ -41,7 +79,8 @@ async def run(state, public):
     trial = SequenceTrial(library(), previous.get("sequence"))
     exp = Experiment(now_ms(), saved, comparison=Comparison(previous, trial=trial))
     delay = 1
-    checkpoint = last_publish = last_fills = 0
+    checkpoints = Checkpoints(state)
+    last_publish = 0
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
             while True:
@@ -60,24 +99,21 @@ async def run(state, public):
                             exp.ingest(frame.json(), now)
                             if now - opened > 30000:
                                 delay = 1
-                            fills = exp.fill_count
-                            if fills != last_fills or now - checkpoint >= 15000:
-                                publish(state, exp.checkpoint(), durable=True)
-                                last_fills, checkpoint = fills, now
+                            checkpoints.update(exp, now)
                             if now - last_publish >= 950:
-                                publish(public, exp.snapshot(now))
+                                write_atomic(public, encode(exp.snapshot(now)))
                                 last_publish = now
                 except (aiohttp.ClientError, asyncio.TimeoutError, ConnectionError,
                         KeyError, ValueError, TypeError, OverflowError) as exc:
                     print(f"Feed retry in {delay}s: {type(exc).__name__} {exc}", flush=True)
                     exp.data["gaps"] += 1
                     exp.reset()
-                    publish(public, exp.snapshot(now_ms(), f"Reconnecting in {delay}s"))
+                    write_atomic(public, encode(exp.snapshot(now_ms(), f"Reconnecting in {delay}s")))
                     await asyncio.sleep(delay)
                     delay = min(30, delay * 2)
     finally:
-        publish(state, exp.checkpoint(), durable=True)
-        publish(public, exp.snapshot(now_ms(), "Worker stopped"))
+        checkpoints.close(exp)
+        write_atomic(public, encode(exp.snapshot(now_ms(), "Worker stopped")))
 
 
 async def main():

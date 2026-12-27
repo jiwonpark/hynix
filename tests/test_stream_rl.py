@@ -423,3 +423,59 @@ def test_neural_candle_signals_and_learning_ignore_paper_inventory(native):
         assert sum(row[3] for row in a.signals[k]) > 0
         assert a.execution[k].data == b.execution[k].data
         assert a.nets[k].checkpoint() == b.nets[k].checkpoint()
+
+
+def test_checkpoint_stall_does_not_block_ingestion_or_mutate_pending_snapshot(tmp_path, monkeypatch):
+    import threading
+    from research.stream_rl import feed
+
+    path = tmp_path / "state.json"
+    entered, release = threading.Event(), threading.Event()
+    original = feed.write_atomic
+
+    def slow_write(filename, text, durable):
+        assert durable
+        entered.set()
+        assert release.wait(5)
+        original(filename, text, durable)
+
+    monkeypatch.setattr(feed, "write_atomic", slow_write)
+    exp = warm()
+    exp.ingest(trade(1, 6030), 6030)
+    writer = feed.Checkpoints(path)
+    try:
+        writer.update(exp, 15000)
+        assert entered.wait(5)
+        first = writer.pending
+        exp.ingest(depth(2), 6130)
+        assert exp.online.count == 1
+        writer.update(exp, 15100)
+        assert writer.pending is first and not path.exists()
+        release.set()
+        first.result(timeout=5)
+        assert json.loads(path.read_text())["online"]["count"] == 0
+        writer.update(exp, 15101)
+        assert writer.pending is not first
+        exp.ingest(depth(3), 6400)
+    finally:
+        release.set()
+        writer.close(exp)
+    saved = json.loads(path.read_text())
+    assert saved["online"]["count"] == 1 and saved["book_id"] == 3
+    assert not path.with_suffix(".tmp").exists()
+
+
+def test_background_checkpoint_errors_are_visible_and_shutdown_flushes(tmp_path, monkeypatch):
+    from research.stream_rl import feed
+    path = tmp_path / "state.json"
+    exp = Experiment(0)
+    writer = feed.Checkpoints(path)
+    def failed(*args):
+        raise OSError("simulated disk error")
+    with monkeypatch.context() as m:
+        m.setattr(feed, "write_atomic", failed)
+        writer.update(exp, 15000)
+        assert isinstance(writer.pending.exception(timeout=5), OSError)
+    with pytest.raises(OSError, match="disk error"):
+        writer.close(exp)
+    assert json.loads(path.read_text())["started"] == 0

@@ -1019,8 +1019,11 @@ and a dedicated `venv` under `/opt/skhynix-rl`. Install
 `scripts/skhynix-rl.service` and enable the service. Link only
 `/var/www/skhynix/stream-rl.json` to `/run/skhynix-rl/snapshot.json`. Keep the
 private checkpoint in `/var/lib/skhynix-rl/state.json`. The service writes it
-on fills, every 15 seconds, and on clean shutdown. A restart restores the
-table and both wallets and waits for fresh data. Replacing this worker only
+on fills, every 15 seconds, and on clean shutdown. The feed serializes the
+complete private state and hands it to a single disk writer. When storage is
+slow, new fills are included in the next snapshot after that write finishes.
+Clean shutdown waits for pending writes and saves the final state. A restart
+restores the learners and wallets and waits for fresh data. Replacing this worker only
 requires restarting `skhynix-rl`. The trading daemon imports none of its code.
 Use `scripts/deploy_frontend.sh stream-rl.html` for the page.
 
