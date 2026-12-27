@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import json
 from collections import deque
@@ -21,6 +22,7 @@ if __package__:
         vwap,
     )
     from .sequence import NETWORKS, STEPS, Events
+    from .stages import MODELS, NEITHER, UP, auc, predict, separate, update
 else:
     from large_moves import conditional_means, grade, learn, logistic, result
     from multiscale import HORIZONS, LOOKBACKS, Context, Encoders, inputs
@@ -35,8 +37,10 @@ else:
         vwap,
     )
     from sequence import NETWORKS, STEPS, Events
+    from stages import MODELS, NEITHER, UP, auc, predict, separate, update
 
 ARMS = {f"{k}_{h}": (k, h) for h in HORIZONS for k in NETWORKS}
+MATCHED = {f"{k}_{h}": (k, h) for h in HORIZONS for k in MODELS}
 MAX_DELAY = 1000
 
 
@@ -64,11 +68,14 @@ def expected(means, probs):
 
 
 class Readout:
-    def __init__(self, seconds, params, saved):
+    def __init__(self, seconds, params, saved, stages=None):
+        self.staged = stages is not None
         self.seconds = seconds
         self.params = params
         self.data = saved or dict(
-            weights={k: [row[:] for row in p["weights"]] for k, p in params["models"].items()},
+            weights=deepcopy(stages)
+            if self.staged
+            else {k: [row[:] for row in p["weights"]] for k, p in params["models"].items()},
             updates=[0, 0, 0],
             checks=[0, 0, 0],
             totals=[0.0, 0.0, 0.0],
@@ -79,11 +86,15 @@ class Readout:
             interrupted_checks=0,
             scores={
                 k: dict(brier=0.0, calls=0, hits=0, buys=0, wins=0, continuous=0.0)
-                for k in (*NETWORKS, "frequency")
+                for k in (MODELS if self.staged else (*NETWORKS, "frequency"))
             },
         )
         self.data["dropped"] += self.data.pop("outstanding", 0)
         self.queue = deque()
+        if self.staged and not saved:
+            self.data["recent"] = []
+            for row in self.data["scores"].values():
+                row.update(move_loss=0.0, direction_loss=0.0, direction_correct=0.0)
         self.refresh()
 
     def refresh(self):
@@ -98,6 +109,25 @@ class Readout:
         calls = {k: logistic(self.data["weights"][k], x[k]) for k in NETWORKS}
         calls["frequency"] = self.params["frequency"]
         return x, calls, {k: expected(self.means, p) for k, p in calls.items()}
+
+    def compare(self, joint, means):
+        # Reuse the exact normalized inputs and incumbent forecast at issue.
+        x, existing, _ = joint
+        calls = {k: existing[k] for k in NETWORKS}
+        for k in NETWORKS:
+            calls["split_" + k] = predict(self.data["weights"][k], x[k])
+        return x, calls, {k: expected(means, p) for k, p in calls.items()}
+
+    def score_stages(self, calls, y):
+        recent = self.data["recent"]
+        recent.append([y, {k: separate(p) for k, p in calls.items()}])
+        del recent[:-100]
+        for k, (move, up) in recent[-1][1].items():
+            row = self.data["scores"][k]
+            row["move_loss"] += (move - (y != NEITHER)) ** 2
+            if y != NEITHER:
+                row["direction_loss"] += (up - (y == UP)) ** 2
+                row["direction_correct"] += 0.5 if up == 0.5 else int((up > 0.5) == (y == UP))
 
     def mature(self, now, buy, sell, segment):
         d = self.data
@@ -126,14 +156,20 @@ class Readout:
                     grade(row, p, y, values[k])
                     if not interrupted:
                         row["continuous"] += row["brier"] - before
+                if self.staged:
+                    self.score_stages(calls, y)
             d["updates"][y] += 1
             d["totals"][y] += net
             d["interrupted"] += int(interrupted)
             for k in NETWORKS:
+                if self.staged:
+                    update(d["weights"][k], x[k], y)
+                    continue
                 # Bounded normalized step on the original, pre-outcome features.
                 rate = 0.025 / max(1.0, sum(v * v for v in x[k]))
                 learn(d["weights"][k], x[k], y, rate)
-            self.refresh()
+            if not self.staged:
+                self.refresh()
 
     def report(self, current):
         d = self.data
@@ -148,6 +184,18 @@ class Readout:
                 p=current[1][k] if current else None,
                 value=current[2][k] if current else None,
             )
+            if self.staged:
+                signs = sum(d["checks"][:2])
+                recent = d["recent"]
+                move, up = separate(current[1][k]) if current else (None, None)
+                scores[k].update(
+                    move=move,
+                    up_given_move=up,
+                    move_brier=row["move_loss"] / n if n else None,
+                    direction_brier=row["direction_loss"] / signs if signs else None,
+                    move_auc=auc([(v[k][0], y != NEITHER) for y, v in recent]),
+                    direction_auc=auc([(v[k][1], y == UP) for y, v in recent if y != NEITHER]),
+                )
         return dict(
             seconds=self.seconds,
             tests=n,
@@ -163,29 +211,23 @@ class Readout:
         )
 
 
-class HorizonTrial:
-    """One shared decision per eligible closed second. Score fixed, delayed endpoints."""
+class PaperRun:
+    """The original and the paired experiment use identical execution and scoring clocks."""
 
-    def __init__(self, lib, base, bundle, saved=None):
-        state = saved or {}
+    def __init__(self, bundle, state, arms, heads):
         if state and state.get("id") != bundle["id"]:
-            raise ValueError("five-horizon run requires its original bundle")
+            raise ValueError("paper run requires its original bundle")
         self.bundle = bundle
-        self.encoders = Encoders(lib, base)
-        self.heads = {
-            str(h): Readout(h, bundle["stats"][str(h)], state.get("heads", {}).get(str(h)))
-            for h in HORIZONS
-        }
+        self.arms = arms
+        self.heads = heads
         self.stats = state.get("stats") or dict(
-            ready_ms=None, decisions=0, quoted=0, issued=0, signals={k: 0 for k in ARMS}
+            ready_ms=None, decisions=0, quoted=0, issued=0, signals={k: 0 for k in arms}
         )
-        self.wallets = {k: Wallet(state.get("wallets", {}).get(k)) for k in ARMS}
+        self.wallets = {k: Wallet(state.get("wallets", {}).get(k)) for k in arms}
         self.exits = state.get("exits", {})
         self.signals = {
-            k: deque(state.get("entry_signals", {}).get(k, []), maxlen=HISTORY + 2) for k in ARMS
+            k: deque(state.get("entry_signals", {}).get(k, []), maxlen=HISTORY + 2) for k in arms
         }
-        self.context = Context()
-        self.raw = deque(maxlen=STEPS + 1)
         self.segment = 0
         self.issued = self.reading = self.current = self.order = None
 
@@ -207,35 +249,16 @@ class HorizonTrial:
         # A fixed-time outcome can still be observed on a fresh, timely exit.
         # Never retain an unfilled entry, stale forecast or partial raw window.
         self.segment += 1
-        self.raw.clear()
         self.reading = self.current = self.order = None
 
-    def observe(self, now, source, bids, asks, trade):
-        if source == "candle":
-            if len(self.raw) == STEPS + 1:
-                events = Events()
-                for stamp, b, a, print_row in self.raw:
-                    x = events.append(stamp, (b[0][0] + a[0][0]) / 2, b, a, print_row)
-                self.decide(now, x)
-            return
-        self.raw.append((now, bids, asks, trade))
-        if source == "trade":
-            self.context.add_trade(now // 1000, trade[2])
-        else:
-            self.context.add_book(now // 1000, bids, asks)
-            self.settle(now, bids, asks)
-
-    def decide(self, now, window):
-        context = self.context.features(now // 1000)
-        channels = self.encoders.features(window, context)
-        calls = {h: head.predict(channels) for h, head in self.heads.items()}
+    def issue(self, now, reading, calls):
         self.current = calls
-        self.reading = dict(ms=now, source="candle", coverage=context[::7])
+        self.reading = reading
         if self.stats["ready_ms"] is None:
             self.stats["ready_ms"] = now
         self.stats["decisions"] += 1
         entries = set()
-        for key, (k, h) in ARMS.items():
+        for key, (k, h) in self.arms.items():
             if calls[str(h)][2][k] > 0:
                 entries.add(key)
                 self.stats["signals"][key] += 1
@@ -275,7 +298,7 @@ class HorizonTrial:
             before = wallet.count
             wallet.execute(Step(key, start, "candle", (), (), mid, buy, sell, now), (1, 1))
             if before != wallet.count:
-                self.exits[key] = start + ARMS[key][1] * 1000
+                self.exits[key] = start + self.arms[key][1] * 1000
 
     def report(self, now, mid):
         current = self.current if mid else None
@@ -292,3 +315,87 @@ class HorizonTrial:
                 k: [r for r in rows if r[0] > now - HISTORY * 1000] for k, rows in self.signals.items()
             },
         )
+
+
+class HorizonTrial(PaperRun):
+    """One shared decision per eligible closed second, with optional matched wallets."""
+
+    def __init__(self, lib, base, bundle, saved=None, stages=None):
+        state = saved or {}
+        self.encoders = Encoders(lib, base)
+        self.context = Context()
+        self.raw = deque(maxlen=STEPS + 1)
+        self.paired = None
+        if stages is None and "paired" in state:
+            raise ValueError("missing two-stage package for saved experiment")
+
+        def heads(src, params=None):
+            return {
+                h: Readout(
+                    int(h),
+                    bundle["stats"][h],
+                    src.get("heads", {}).get(h),
+                    params[h] if params else None,
+                )
+                for h in map(str, HORIZONS)
+            }
+
+        super().__init__(bundle, state, ARMS, heads(state))
+        if stages is not None:
+            pair = state.get("paired", {})
+            metadata = dict(bundle, id=stages["id"], heldout=stages["heldout"])
+            self.paired = PaperRun(metadata, pair, MATCHED, heads(pair, stages["stats"]))
+
+    @property
+    def fill_count(self):
+        return super().fill_count + (self.paired.fill_count if self.paired else 0)
+
+    def checkpoint(self):
+        state = super().checkpoint()
+        if self.paired:
+            state["paired"] = self.paired.checkpoint()
+        return state
+
+    def report(self, now, mid):
+        data = super().report(now, mid)
+        if self.paired:
+            data["paired"] = self.paired.report(now, mid)
+        return data
+
+    def suspend(self):
+        super().suspend()
+        self.raw.clear()
+        if self.paired:
+            self.paired.suspend()
+
+    def settle(self, now, bids, asks):
+        super().settle(now, bids, asks)
+        if self.paired:
+            self.paired.settle(now, bids, asks)
+
+    def observe(self, now, source, bids, asks, trade):
+        if source == "candle":
+            if len(self.raw) == STEPS + 1:
+                events = Events()
+                for stamp, b, a, print_row in self.raw:
+                    x = events.append(stamp, (b[0][0] + a[0][0]) / 2, b, a, print_row)
+                self.decide(now, x)
+            return
+        self.raw.append((now, bids, asks, trade))
+        if source == "trade":
+            self.context.add_trade(now // 1000, trade[2])
+        else:
+            self.context.add_book(now // 1000, bids, asks)
+            self.settle(now, bids, asks)
+
+    def decide(self, now, window):
+        context = self.context.features(now // 1000)
+        channels = self.encoders.features(window, context)
+        calls = {h: head.predict(channels) for h, head in self.heads.items()}
+        reading = dict(ms=now, source="candle", coverage=context[::7])
+        self.issue(now, reading, calls)
+        if self.paired:
+            paired = {
+                h: head.compare(calls[h], self.heads[h].means) for h, head in self.paired.heads.items()
+            }
+            self.paired.issue(now, reading, paired)

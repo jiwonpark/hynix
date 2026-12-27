@@ -1339,3 +1339,40 @@ learning on every valid label. Display interruptions, ungraded calls and
 late drops separately. Unavailable scores and stale account marks stay
 unavailable. No authenticated account, futures, margin or exchange orders
 are involved.
+
+### Two-stage ETH spot comparison
+
+The paired experiment shares the five-horizon decision, raw features, frozen
+encoders and training-only input scaling. Each horizon and network has two
+binary logistic layers. Every valid endpoint trains the move probability.
+Only a realized move that clears costs trains the probability of up given a
+move. A move with low predicted probability still trains direction. Multiply
+these probabilities to get the unconditional up probability. Down uses the
+complementary conditional probability. Neither is one minus move probability.
+
+Run the offline fit with the existing five-horizon cache and model package.
+
+```sh
+python3 -m research.stream_rl.fit_stages "$work/cache" "$work"
+```
+
+Use separate September validation Brier scores for the two layers. Save the
+fit before reading the three later days and verify the frozen three-class
+models reproduce their original scores. The package records the parent model
+ID. Keep the locked fit and caches outside the checkout. The evaluation file
+records selection, daily results and uninterrupted checks.
+
+The current online three-class forecasts are copied at issue into the new
+comparison with their own fresh shadow wallets. Each pair shares the same
+conditional net payoffs, quote timing and long-only execution policy. The
+twenty new wallets are independent of the ten running wallets. Each has its
+own signal stream, positions and outcomes. The separate paper page reports
+fixed experiments with no live bot configuration or exchange orders.
+
+Report probability of a move and conditional direction separately. The move
+score uses every disjoint check. Direction uses only realized moves, including
+those for which neither was the most probable class. Ties receive half credit.
+Brier error and hits accumulate since the paired start. AUC uses the most
+recent 100 disjoint checks per horizon and is unavailable until both relevant
+classes occur in that window. Mark interruptions, late drops and pending
+observations separately. Never substitute zero for an unobserved score.

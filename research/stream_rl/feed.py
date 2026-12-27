@@ -16,12 +16,14 @@ if __package__:
     from .sequence import SequenceTrial, library
     from .large_moves import LargeMoves, pretrained_bundle
     from .horizon_trial import HorizonTrial, load_bundle
+    from .stages import load_stages
 else:
     from comparison import Comparison
     from paper import Experiment, STREAMS
     from sequence import SequenceTrial, library
     from large_moves import LargeMoves, pretrained_bundle
     from horizon_trial import HorizonTrial, load_bundle
+    from stages import load_stages
 
 URL = "wss://data-stream.binance.vision/stream?streams=" + "/".join(STREAMS)
 
@@ -85,7 +87,8 @@ async def run(state, public):
     base = pretrained_bundle()
     large = LargeMoves(lib, sequence.get("large"), bundle=base)
     trial = SequenceTrial(lib, sequence, large=large)
-    horizons = HorizonTrial(lib, base, load_bundle(base), (saved or {}).get("horizons"))
+    joint = load_bundle(base)
+    horizons = HorizonTrial(lib, base, joint, (saved or {}).get("horizons"), load_stages(joint))
     exp = Experiment(now_ms(), saved, comparison=Comparison(previous, trial=trial), horizons=horizons)
     delay = 1
     checkpoints = Checkpoints(state)

@@ -859,3 +859,104 @@ def test_longer_offline_labels_use_executable_endpoints_and_exact_times():
     assert points[0][2] == 0 and points[1][2] == 1 and points[0][4]
     assert len(samples(day,300,True)) == 1
     assert not samples(day,900,False)
+
+
+def make_staged(native, saved=None):
+    from research.stream_rl.horizon_trial import load_bundle, HorizonTrial
+    from research.stream_rl.large_moves import pretrained_bundle
+    from research.stream_rl.stages import load_stages
+
+    base = pretrained_bundle()
+    bundle = load_bundle(base)
+    return HorizonTrial(native, base, bundle, saved, load_stages(bundle))
+
+
+def test_staged_direction_ignores_quiet_windows_and_auc_requires_both_classes():
+    from research.stream_rl.stages import predict, update, separate, auc
+
+    x = (1., 0.)
+    model = dict(move=[0., 0.], direction=[0., 0.])
+    assert predict(model, x) == (.25, .25, .5)
+    update(model, x, 2)
+    assert model["move"][0] < 0 and model["direction"] == [0., 0.]
+    update(model, x, 0)
+    assert separate(predict(model, x))[1] > .5
+    update(model, x, 1)
+    assert separate(predict(model, x))[1] < .5
+    assert auc([]) is None and auc([(.9, True)]) is None
+    assert auc([(.9, True), (.3, False), (.9, False)]) == .75
+
+
+def test_two_stage_preserves_run_compares_same_checkpoints_and_restores(native):
+    from research.stream_rl.stages import MODELS
+    single = make_horizons(native)
+    staged = make_staged(native)
+    feed_seconds([Experiment(0, horizons=x) for x in (single, staged)], 941)
+    actual = staged.report(941900, 100.)
+    paired = actual.pop("paired")
+    assert actual == single.report(941900, 100.)
+    assert len(paired["wallets"]) == 20
+    assert paired["issued"] == actual["issued"]
+    assert "weights" not in json.dumps(paired, allow_nan=False)
+    for f, old in zip(paired["forecasts"], actual["forecasts"]):
+        assert f["tests"] == old["tests"] > 0
+        assert f["updates"] == old["updates"] and f["checks"] == old["checks"]
+        assert set(f["scores"]) == set(MODELS)
+        for k in ("gru", "tcn"):
+            assert f["scores"][k]["p"] == old["scores"][k]["p"]
+            assert f["scores"][k]["value"] == old["scores"][k]["value"]
+            assert f["scores"][k]["brier"] == old["scores"][k]["brier"]
+            score = f["scores"]["split_"+k]
+            assert sum(score["p"]) == pytest.approx(1.)
+            assert score["p"][0] == pytest.approx(score["move"]*score["up_given_move"])
+            assert score["move_brier"] is not None
+            assert (score["direction_brier"] is None) == (not sum(f["checks"][:2]))
+    saved = json.loads(json.dumps(staged.checkpoint(), allow_nan=False))
+    new = make_staged(native, saved)
+    assert new.paired.stats == staged.paired.stats
+    for h, head in new.paired.heads.items():
+        original = staged.paired.heads[h]
+        assert head.data["weights"] == original.data["weights"]
+        assert head.data["dropped"] == original.data["dropped"] + len(original.queue)
+        assert head.report(None)["scores"] == original.report(None)["scores"]
+    saved["paired"]["id"] = "wrong bundle"
+    with pytest.raises(ValueError):
+        make_staged(native, saved)
+
+
+def test_two_stage_upgrade_signals_inventory_delayed_labels_and_gaps(native):
+    from research.stream_rl.sequence import Window
+    incumbent = make_horizons(native)
+    incumbent.stats["decisions"] = 9000
+    a, b = [make_staged(native, json.loads(json.dumps(incumbent.checkpoint()))) for _ in range(2)]
+    for wallet in b.paired.wallets.values():
+        wallet.cash = 0
+    for trial in (a, b):
+        matched = trial.paired
+        assert not matched.stats["decisions"]
+        assert trial.stats["decisions"] == 9000
+        head = matched.heads["60"]
+        for model in head.data["weights"].values():
+            for row in model.values():
+                row[0] = 100.
+        trial.decide(1000, Window())
+        issued = matched.current["60"][1]["split_gru"]
+        trial.settle(1099, [(100., 1)], [(100.01, 1)])
+        assert not matched.fill_count
+        trial.settle(1100, [(100., 1)], [(100.01, 1)])
+        trial.decide(2000, Window())
+        trial.settle(2100, [(100., 1)], [(100.01, 1)])
+        trial.suspend()
+        trial.settle(61100, [(99., 1)], [(99.01, 1)])
+        result = head.report(None)
+        assert result["checks"] == [0, 1, 0] and not result["continuous"]
+        assert result["last"]["calls"]["split_gru"] == issued
+        assert result["scores"]["split_gru"]["direction_brier"] > .99
+        assert result["scores"]["split_gru"]["direction_auc"] is None
+        assert result["scores"]["split_gru"]["direction_correct"] == 0
+        trial.settle(182001, [(101., 1)], [(101.01, 1)])
+        assert matched.heads["180"].data["dropped"] == 1
+        assert not sum(matched.heads["180"].data["updates"])
+    assert a.paired.signals == b.paired.signals
+    assert a.paired.stats["signals"]["split_gru_60"] == 2
+    assert a.paired.wallets["split_gru_60"].closed == 1 and not b.paired.fill_count
