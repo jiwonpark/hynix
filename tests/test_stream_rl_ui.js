@@ -94,6 +94,8 @@ assert.match(script,/aggregate\(data\.bars,data\.comparison\.sequence\.entry_sig
 assert.match(script,/Sequence trial unavailable/);
 console.log('GRU, TCN and linear matched checks, recent skill, balances, signal sources and ledger passed');
 
+assert.ok(vm.runInContext("fiveMode && !largeMode",ctx));
+vm.runInContext("fiveMode=false;largeMode=true",ctx);
 const bigWallets=Object.fromEntries(vm.runInContext('Object.keys(largeNames)',ctx).map(k=>[k,{...wallet}]));
 const classes=['gru','tcn','flow','blend','probe','frequency'];
 const binaryForecasts=[60,180].map(seconds=>({
@@ -160,3 +162,44 @@ assert.match($('preRows').innerHTML,/pretcn_60/);
 assert.doesNotMatch($('preRows').innerHTML,/NaN|undefined|pregru_180/);
 assert.ok($('preSummary').textContent.includes(bundle.heldout['60'].tests.toLocaleString('en-US')+' checks'));
 console.log('Historical split, frozen forecast scores and same-start live model comparisons passed');
+
+const fiveBundle=JSON.parse(fs.readFileSync(path.join(__dirname,'../research/stream_rl/five_models.json'),'utf8'));
+const fiveKeys=vm.runInContext('Object.keys(fiveNames)',ctx);
+assert.equal(fiveKeys.length,10);
+const keyed=fn=>Object.fromEntries(fiveKeys.map(k=>[k,fn(k)]));
+const five=payload.horizons={
+  ready_ms:1000,decisions:32,quoted:30,issued:3,stride_s:10,
+  history:fiveBundle,reading:{ms:10100,coverage:[1,.5,.1]},exits:{},
+  wallets:keyed(()=>({...wallet})), entry_signals:keyed(()=>[]),signals:keyed(()=>0),
+  forecasts:[60,180,300,600,900].map(seconds=>({
+    seconds,tests:0,updates:[0,0,0],interrupted:0,pending:3,dropped:0,continuous:0,
+    scores:Object.fromEntries(['gru','tcn','frequency'].map(k=>[k,{p:[.02,.03,.95],value:-18,brier:null,
+      calls:0,hits:0,continuous:null}]))
+  }))
+};
+five.forecasts[0].last={settled:90000,outcome:2,interrupted:true};
+Object.assign(five.forecasts[0],{updates:[0,0,2],tests:1,pending:1,interrupted:2});
+five.forecasts[0].scores.gru.brier=.15;
+five.forecasts[0].scores.frequency.brier=.20;
+five.signals.tcn_900=7;
+Object.assign(five.wallets.tcn_900,{equity:1002,cash:1002,realized:2,count:2,closed:1});
+vm.runInContext('largeMode=false;fiveMode=true;fiveCard(data)',ctx);
+assert.ok(ctx.fiveValid(five));
+assert.equal($('fiveRows').innerHTML.match(/<tr /g).length,10);
+assert.equal($('fiveBalances').innerHTML.match(/<tr /g).length,10);
+assert.equal($('fiveHistory').innerHTML.match(/<tr>/g).length,5);
+assert.equal($('fiveTraining').innerHTML.match(/<tr>/g).length,5);
+assert.match($('fiveRows').innerHTML,/GRU · 1m.+0\.150000.+\+25\.0%/);
+assert.match($('fiveRows').innerHTML,/TCN · 15m.+7<\/td><td>2<\/td><td>1<\/td>.+\+2\.0000/);
+assert.match($('fiveHistory').innerHTML,new RegExp(fiveBundle.heldout['300'].scores.gru.move_auc.toFixed(3)));
+assert.match($('fiveDates').textContent,/2026-10-01 · 2026-11-01 · 2026-12-01/);
+assert.match($('fiveCoverage').textContent,/10s 100% · 1m 50% · 5m 10%/);
+assert.match($('fiveTraining').innerHTML,/Neither · gap/);
+assert.doesNotMatch($('fiveRows').innerHTML,/NaN|Infinity|undefined/);
+$('fillsMode').value='hor-tcn_900';
+vm.runInContext('ledger()',ctx);
+assert.match($('ledgerInfo').textContent,/of 2 fills/);
+assert.match(script,/aggregate\(data\.bars,data\.horizons\.entry_signals/);
+five.wallets.gru_300.equity=null;
+assert.ok(!ctx.fiveValid(five));
+console.log('Five simultaneous horizons, gap reporting, frozen results, paper wallets and ledger passed');
