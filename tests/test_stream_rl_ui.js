@@ -94,8 +94,8 @@ assert.match(script,/aggregate\(data\.bars,data\.comparison\.sequence\.entry_sig
 assert.match(script,/Sequence trial unavailable/);
 console.log('GRU, TCN and linear matched checks, recent skill, balances, signal sources and ledger passed');
 
-assert.ok(vm.runInContext("stageMode && !fiveMode && !largeMode",ctx));
-vm.runInContext("stageMode=false;fiveMode=false;largeMode=true",ctx);
+assert.ok(vm.runInContext("tuneMode && splitHeads && !stageMode && !fiveMode && !largeMode",ctx));
+vm.runInContext("tuneMode=false;stageMode=false;fiveMode=false;largeMode=true",ctx);
 const bigWallets=Object.fromEntries(vm.runInContext('Object.keys(largeNames)',ctx).map(k=>[k,{...wallet}]));
 const classes=['gru','tcn','flow','blend','probe','frequency'];
 const binaryForecasts=[60,180].map(seconds=>({
@@ -242,3 +242,43 @@ staged.wallets.split_gru_600.equity=null;
 assert.ok(!ctx.stageValid(staged));
 assert.ok(!ctx.stageValid(undefined));
 console.log('Joint vs two-stage probabilities, direction-only checks, interruption counts, wallets and ledger passed');
+
+const encoderKeys=vm.runInContext('Object.keys(tuneNames)',ctx);
+assert.equal(encoderKeys.length,40);
+const matchEncoders=fn=>Object.fromEntries(encoderKeys.map(k=>[k,fn()]));
+const tuned=five.tuning={
+  ...staged,history:null,signals:matchEncoders(()=>0),entry_signals:matchEncoders(()=>[]),
+  wallets:matchEncoders(()=>({...wallet})),
+  encoders:Object.fromEntries(['gru','tcn','split_gru','split_tcn'].map(k=>[k,{steps:3,distance:.000125}])),
+  forecasts:staged.forecasts.map(f=>({...f,scores:Object.fromEntries(Object.entries(f.scores).flatMap(
+    ([name,s])=>[[name,{...s}],['adaptive_'+name,{...s}]]))}))
+};
+assert.ok(ctx.tuningValid(tuned));
+const finalScores=tuned.forecasts.at(-1).scores;
+Object.assign(finalScores.adaptive_split_tcn,{move_brier:.089,direction_brier:.363,direction_auc:.65});
+tuned.signals.adaptive_split_tcn_900=3;
+Object.assign(tuned.wallets.adaptive_split_tcn_900,{count:2,closed:1,realized:.25,cash:1000.25,equity:1000.25});
+$('fillsMode').value='enc-adaptive_split_tcn_900';
+vm.runInContext('stageMode=false;tuneMode=true;stageCard(data);ledger()',ctx);
+assert.equal($('stageRows').innerHTML.match(/<tr /g).length,4);
+assert.match($('stageRows').innerHTML,/adaptive_split_tcn_900.+TCN · Adaptive.+0\.650.+>3<.+>2<.+\+0\.2500/);
+assert.match($('stageRows').innerHTML,/split_gru_900.+GRU · Frozen/);
+assert.match($('ledgerInfo').textContent,/of 2 fills/);
+assert.match($('tuneStatus').innerHTML,/3 steps · distance 0\.000125/);
+assert.equal($('tuneDelta').innerHTML.match(/<tr>/g).length,10);
+assert.match($('tuneDelta').innerHTML,/TCN · 15m.+\+50\.0%.+-50\.0%.+\+0\.2500/);
+assert.doesNotMatch($('tuneDelta').innerHTML,/undefined|NaN|Infinity/);
+assert.equal($('stageHistorical').hidden,true);
+assert.equal($('stageHistory').innerHTML,'');
+vm.runInContext('splitHeads=false;stageSeconds=300;stageCard(data)',ctx);
+assert.match($('stageRows').innerHTML,/adaptive_gru_300.+adaptive_tcn_300/);
+assert.doesNotMatch($('stageRows').innerHTML,/split_/);
+assert.equal($('dirCountLabel').textContent,'Qualifying moves');
+assert.match(script,/aggregate\(data\.bars,data\.horizons\.tuning\.entry_signals/);
+tuned.encoders.gru.steps=0;
+assert.ok(!ctx.tuningValid(tuned));
+tuned.encoders.gru.steps=3;
+tuned.wallets.adaptive_gru_900.equity=null;
+assert.ok(!ctx.tuningValid(tuned));
+assert.ok(!ctx.tuningValid(undefined));
+console.log('Live encoder updates, matched adaptive forecasts, horizon errors, wallet and signal isolation passed');

@@ -68,11 +68,17 @@ tr:last-child td{border-bottom:0}
 #trial [data-key="split"] td{font-weight:600;color:var(--blue)}
 #trial [data-key="split"] td.down{color:var(--down)}
 #trial [data-key="split"] td.up{color:var(--up)}
-.trial select,#largeMarkers,#fiveMarkers,#stageMarkers,#fillsMode{font:inherit;font-size:13px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:6px;max-width:100%}
+.trial select,#largeMarkers,#fiveMarkers,#stageMarkers,#tuneMarkers,#fillsMode{font:inherit;font-size:13px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:6px;max-width:100%}
 .trial[hidden]{display:none}
 #runs{margin-bottom:12px}
 #stages,#five{grid-template-columns:minmax(0,1fr)}
-#stageHours{gap:5px}
+#stageHours,#tuneHeads{gap:5px}
+#tuneHeads[hidden]{display:none}
+#tuneHeads button{padding:4px 10px;font-size:13px}
+#tuneStatus{background:#101e2c;padding:8px 12px;border-radius:5px;gap:4px 18px}
+#tuneStatus b{font-weight:600;color:var(--text)}
+#tuneStatus[hidden]{display:none}
+#tuneDelta tr:nth-child(even) td{border-bottom:2px solid #35465b}
 #stageHours button{padding:4px 11px;font-size:13px}
 #stages .row.note{gap:4px 16px}
 #stages .scroll{scrollbar-width:thin}
@@ -141,7 +147,8 @@ footer{margin-top:17px}
 <div id="data">
 <div id="runs" class="row">
   <div class="tools" aria-label="Comparison window">
-    <button id="stageMode" aria-pressed="true">Move + direction</button>
+    <button id="tuneMode" aria-pressed="true">Encoder learning</button>
+    <button id="stageMode" aria-pressed="false">Move + direction</button>
     <button id="fiveMode" aria-pressed="false">Five horizons</button>
     <button id="largeMode" aria-pressed="false">Large moves</button>
     <button id="sequenceMode" aria-pressed="false">GRU · TCN · Linear</button>
@@ -152,8 +159,14 @@ footer{margin-top:17px}
 <div id="stages" class="trial">
   <section>
     <div class="row headline">
-      <h2>Move and direction · live comparison</h2>
-      <div class="tools" id="stageHours" aria-label="Two-stage forecast horizon">
+      <div class="tools">
+        <h2 id="stageTitle">Frozen vs adaptive encoders</h2>
+        <div class="tools" id="tuneHeads" aria-label="Prediction method">
+          <button data-head="split" aria-pressed="true">Two-stage</button>
+          <button data-head="joint" aria-pressed="false">Joint</button>
+        </div>
+      </div>
+      <div class="tools" id="stageHours" aria-label="Forecast horizon in minutes">
         <button data-stage="60" aria-pressed="false">1m</button>
         <button data-stage="180" aria-pressed="false">3m</button>
         <button data-stage="300" aria-pressed="true">5m</button>
@@ -166,7 +179,8 @@ footer{margin-top:17px}
       <thead><tr><th>Model</th><th>Move</th><th>Up if move</th><th>Up overall</th><th>Net · bp</th><th>Move AUC</th><th>Direction AUC</th><th>Right / moves</th><th>Signals</th><th>Fills</th><th>Closed</th><th>P&amp;L · USDT</th></tr></thead>
       <tbody id="stageRows"></tbody>
     </table></div>
-    <div class="note">Joint predicts up, down and neither together. Two-stage first estimates the chance of a move that covers costs. Only those moves teach it direction. Up overall combines both probabilities.</div>
+    <div id="tuneStatus" class="tools note"></div>
+    <div id="stageIntro" class="note">Joint predicts up, down and neither together. Two-stage first estimates the chance of a move that covers costs. Only those moves teach it direction. Up overall combines both probabilities.</div>
     <div class="note" id="stageChecks"></div>
     <details><summary>Paper balances and forecast errors</summary>
       <div class="scroll"><table>
@@ -179,11 +193,18 @@ footer{margin-top:17px}
   <section>
     <div class="row headline"><h2>Learning across all horizons</h2><small id="stageStats"></small></div>
     <div class="scroll"><table>
-      <thead><tr><th>Horizon</th><th>Move updates</th><th>Direction updates</th><th>Up / down</th><th>With gaps</th><th>Pending</th><th>Dropped</th><th>Checks</th><th>Uninterrupted</th><th>Latest check · KST</th></tr></thead>
+      <thead><tr><th>Horizon</th><th id="moveCountLabel">Move updates</th><th id="dirCountLabel">Direction updates</th><th>Up / down</th><th>With gaps</th><th>Pending</th><th>Dropped</th><th>Checks</th><th>Uninterrupted</th><th>Latest check · KST</th></tr></thead>
       <tbody id="stageTraining"></tbody>
     </table></div>
     <div class="note">Both models learn from every valid endpoint pair. Only non-overlapping forecasts count toward scores. Checks spanning a feed pause are included when both quotes are timely. Missing or late endpoints are dropped.</div>
-    <details><summary>Historical comparison on three unseen days</summary>
+    <details id="tuneDetails"><summary>Adaptive versus frozen · error and net P&amp;L by horizon</summary>
+      <div class="note">Each pair uses the same quotes and starting balance. Positive error reduction means the adaptive version made better probability forecasts. Direction error uses only moves that cleared costs. P&amp;L difference is adaptive minus frozen in USDT.</div>
+      <div class="scroll"><table>
+        <thead><tr><th>Model</th><th>Scored moves</th><th>Move error reduction</th><th>Direction error reduction</th><th>Frozen P&amp;L</th><th>Adaptive P&amp;L</th><th>Difference</th></tr></thead>
+        <tbody id="tuneDelta"></tbody>
+      </table></div>
+    </details>
+    <details id="stageHistorical" hidden><summary>Historical comparison on three unseen days</summary>
       <div class="note" id="stageDates"></div>
       <div class="scroll"><table>
         <thead><tr><th>Model</th><th>Checks</th><th>Moves</th><th>Joint move AUC</th><th>Two-stage move AUC</th><th>Joint direction AUC</th><th>Two-stage direction AUC</th><th>Buys · joint / two-stage</th></tr></thead>
@@ -409,7 +430,8 @@ footer{margin-top:17px}
     </div>
     <div class="legend"><span id="lastClose"></span><span class="blue" id="fast"></span><span class="gold" id="slow"></span>
       <span>▲ Entry signals</span>
-      <select id="stageMarkers" aria-label="Move and direction entry signals"></select>
+      <select id="tuneMarkers" aria-label="Encoder comparison entry signals"></select>
+      <select hidden id="stageMarkers" aria-label="Move and direction entry signals"></select>
       <select hidden id="fiveMarkers" aria-label="Five-horizon entry signals"></select>
       <select id="largeMarkers" aria-label="Large-move entry signals" hidden></select>
       <button hidden id="originalMarkers" aria-pressed="true">Original</button>
@@ -464,6 +486,7 @@ footer{margin-top:17px}
   <div class="row"><h2>Simulated fills</h2><div class="tools">
     <select id="fillsMode" aria-label="Comparison wallet">
       <option value="">Lifetime wallets</option>
+      <optgroup id="tuneFills" label="Encoder learning"></optgroup>
       <optgroup id="stageFills" label="Move and direction"></optgroup>
       <optgroup id="fiveFills" label="Five horizons"></optgroup>
       <optgroup id="largeFills" label="Large moves"></optgroup>
@@ -492,6 +515,7 @@ footer{margin-top:17px}
 </div>
 <details>
   <summary>How the paper experiment learns</summary>
+  <p>Encoder learning starts each adaptive copy at the current prediction weights and the same pretrained encoder as its control. Both keep updating the prediction layers. Only the adaptive copy changes its GRU gates or TCN filters. One encoder learns across all five horizons for each network and prediction method. The worker saves the original 32-event sequence and market summaries, then learns after a valid outcome. Distance measures the L2 change in encoder weights since launch. It does not measure accuracy. The two-stage direction layer learns only from cost-covering moves. Its shared encoder also learns from quiet windows.</p>
   <p>Move + direction uses the same frozen GRU and TCN features for both approaches. Joint copies each forecast from Five horizons at the moment of prediction. Two-stage learns move probability on every valid outcome and up versus down only on actual cost-covering moves. Both use the same estimates of long returns for up, down and neither. Equal direction probabilities receive half credit. Training can proceed without a fill. Selecting a horizon changes only the view.</p>
   <p>Large moves uses separate GRU and TCN networks trained on the last 32 raw order book and trade events. Each estimates three probabilities for 60 and 180 seconds. Up means a delayed purchase and later sale would cover both fees and the spread. Down means a sale and later repurchase would cover costs. All wallets are long or in cash. Neither covers the remaining outcomes.</p>
   <p>The worker saves a forecast about once a second. Both execution quotes walk the visible book for the paper size. Overlapping observations can train the models. The Brier score measures the mean sum of squared probability errors on non-overlapping outcomes. Event rate uses the historical class frequencies with a small initial prior. Skill is the percentage reduction in Brier score against this baseline. Rare moves may take many checks to assess.</p>
@@ -520,7 +544,7 @@ const tone = n => n>0 ? 'up' : n<0 ? 'down' : '';
 const kst = (ms,exact=false) => ms ? new Date(ms+32400000).toISOString().slice(11,exact?23:19) : '—';
 const dateTime = ms => new Date(ms+32400000).toISOString().slice(0,19).replace('T',' ');
 const cell = (n,p=3) => '<td class="'+tone(n)+'">'+signed(n,p)+'</td>';
-let seconds=1, selected='online', data, visible=[], hoverTime, fitted=false, stageMode=true, stageSeconds=300, fiveMode=false, largeMode=false, sequenceMode=false, duration=60, ahead=1, marker='original';
+let seconds=1, selected='online', data, visible=[], hoverTime, fitted=false, tuneMode=true, splitHeads=true, stageMode=false, stageSeconds=300, fiveMode=false, largeMode=false, sequenceMode=false, duration=60, ahead=1, marker='original';
 const chart = LightweightCharts.createChart($('chart'),{
   autoSize:true,layout:{background:{color:'#111923'},textColor:'#9aaec2',fontSize:11},
   grid:{vertLines:{color:'#1b2633'},horzLines:{color:'#202e3d'}},
@@ -572,8 +596,8 @@ function hover() {
   const b=visible.find(b=>b.time===hoverTime) || visible.at(-1);
   const trial=data?.comparison?.sequence?.large;
   const run=Object.hasOwn(pairNames,$('largeMarkers').value.split('_')[0])?trial?.pretraining:trial;
-  const start=stageMode?data?.horizons?.paired?.ready_ms:fiveMode?data?.horizons?.ready_ms:largeMode?run?.ready_ms:sequenceMode?data?.comparison?.sequence?.ready_ms:marker==='split'?data?.comparison?.ready_ms:data?.started;
-  const label=stageMode?stageNames[$('stageMarkers').value]:fiveMode?fiveNames[$('fiveMarkers').value]:largeMode?largeNames[$('largeMarkers').value]:sequenceMode?labels[marker]:policies[marker];
+  const start=tuneMode?data?.horizons?.tuning?.ready_ms:stageMode?data?.horizons?.paired?.ready_ms:fiveMode?data?.horizons?.ready_ms:largeMode?run?.ready_ms:sequenceMode?data?.comparison?.sequence?.ready_ms:marker==='split'?data?.comparison?.ready_ms:data?.started;
+  const label=tuneMode?tuneNames[$('tuneMarkers').value]:stageMode?stageNames[$('stageMarkers').value]:fiveMode?fiveNames[$('fiveMarkers').value]:largeMode?largeNames[$('largeMarkers').value]:sequenceMode?labels[marker]:policies[marker];
   const markers=!start || (b?.time+seconds)*1000<=start ? label+' unavailable for this bar'
     : fmt(b?.hits,0)+' '+label+' entry signals';
   put('hover',b ? kst(b.time*1000)+' · O '+fmt(b.open)+'   H '+fmt(b.high)+'   L '+fmt(b.low)+'   C '+fmt(b.close)+' · '+markers : 'Waiting for a complete interval');
@@ -581,7 +605,8 @@ function hover() {
 chart.subscribeCrosshairMove(e=>{hoverTime=e.time; hover()});
 function draw() {
   if(!data) return;
-  visible=stageMode ? aggregate(data.bars,data.horizons.paired.entry_signals[$('stageMarkers').value],seconds)
+  visible=tuneMode ? aggregate(data.bars,data.horizons.tuning.entry_signals[$('tuneMarkers').value],seconds)
+                    : stageMode ? aggregate(data.bars,data.horizons.paired.entry_signals[$('stageMarkers').value],seconds)
                     : fiveMode ? aggregate(data.bars,data.horizons.entry_signals[$('fiveMarkers').value],seconds)
                     : largeMode ? aggregate(data.bars,data.comparison.sequence.large.entry_signals[$('largeMarkers').value],seconds)
                     : sequenceMode ? aggregate(data.bars,data.comparison.sequence.entry_signals[marker],seconds)
@@ -592,7 +617,7 @@ function draw() {
   candles.setData(visible);
   fast.setData(ma7); slow.setData(ma24);
   candles.setMarkers(visible.filter(b=>b.hits).map(b=>({
-    time:b.time,position:'belowBar',shape:'arrowUp',color:stageMode||fiveMode||largeMode?'#42d6ac':marker==='tcn'?'#ffbd61':marker==='original'?'#42d6ac':'#76baff',size:.55
+    time:b.time,position:'belowBar',shape:'arrowUp',color:tuneMode||stageMode||fiveMode||largeMode?'#42d6ac':marker==='tcn'?'#ffbd61':marker==='original'?'#42d6ac':'#76baff',size:.55
   })));
   if(!fitted) latest();
   const b=visible.at(-1);
@@ -609,8 +634,9 @@ function ledger() {
   const large=mode.startsWith('big-');
   const multi=mode.startsWith('hor-');
   const stage=mode.startsWith('stg-');
-  const run=stage?data.horizons.paired:multi?data.horizons:large?data.comparison.sequence.large:matched?data.comparison.sequence:data.comparison;
-  const a=mode ? run.wallets[matched||large||multi||stage?mode.slice(4):mode] : data[selected];
+  const tuning=mode.startsWith('enc-');
+  const run=tuning?data.horizons.tuning:stage?data.horizons.paired:multi?data.horizons:large?data.comparison.sequence.large:matched?data.comparison.sequence:data.comparison;
+  const a=mode ? run.wallets[matched||large||multi||stage||tuning?mode.slice(4):mode] : data[selected];
   const pair=large && Object.hasOwn(pairNames,mode.slice(4).split('_')[0]);
   if(mode && !(pair?run.pretraining?.ready_ms:run.ready_ms)) {
     $('fills').innerHTML='';
@@ -736,10 +762,10 @@ const fraction=(n,total)=>total?fmt(n,0)+' / '+fmt(total,0):'—';
 const fiveSeconds=[60,180,300,600,900], fiveModels=['gru','tcn'];
 const fiveNames=Object.fromEntries(fiveSeconds.flatMap(h=>fiveModels.map(k=>
   [k+'_'+h,k.toUpperCase()+' · '+h/60+'m'])));
-function fiveValid(t,models=fiveModels){
+function fiveValid(t,models=fiveModels,history=true){
   return t?.forecasts?.length===fiveSeconds.length && fiveSeconds.every((h,i)=>{
     const f=t.forecasts[i];
-    return f.seconds===h && t.history?.heldout?.[h]?.tests>0 && models.every(k=>{
+    return f.seconds===h && (!history || t.history?.heldout?.[h]?.tests>0) && models.every(k=>{
       const key=k+'_'+h, w=t.wallets?.[key], p=f.scores?.[k]?.p;
       return [w?.cash,w?.equity,w?.qty,w?.realized,w?.open,w?.fees,w?.count,w?.closed,t.signals?.[key]].every(Number.isFinite)
         && Array.isArray(t.entry_signals?.[key]) && (!t.reading || (p?.length===3 && p.every(Number.isFinite)));
@@ -756,21 +782,65 @@ function stageValid(t){
       [s.move,s.up_given_move,s.value].every(Number.isFinite));
   }));
 }
+function encoderLabels(split){
+  return Object.fromEntries(fiveModels.flatMap(k=>{
+    const name=(split?'split_':'')+k;
+    return [[name,k.toUpperCase()+' · Frozen'],['adaptive_'+name,k.toUpperCase()+' · Adaptive']];
+  }));
+}
+const tuneNames=Object.fromEntries(fiveSeconds.flatMap(h=>[true,false].flatMap(split=>
+  Object.entries(encoderLabels(split)).map(([k,label])=>[k+'_'+h,label+(split?' · Two-stage':' · Joint')+' · '+h/60+'m']))));
+function tuningValid(t){
+  const keys=[...Object.keys(encoderLabels(true)),...Object.keys(encoderLabels(false))];
+  if(!fiveValid(t,keys,false)) return false;
+  const updates=t.forecasts.reduce((n,f)=>n+f.updates.reduce((a,b)=>a+b,0),0);
+  return Object.keys(stageLabels).every(k=>{
+    const e=t.encoders?.[k];
+    return e?.steps===updates && Number.isFinite(e.distance);
+  }) && t.forecasts.every(f=>keys.every(k=>{
+    const p=f.scores[k];
+    return p && (!t.reading || [p.move,p.up_given_move,p.value].every(Number.isFinite));
+  }));
+}
+function tuneCard(t,d){
+  const key=k=>(splitHeads?'split_':'')+k;
+  const status=k=>{
+    const e=t.encoders[key(k)];
+    return '<span><b>'+k.toUpperCase()+'</b> · '+fmt(e.steps,0)+' steps · distance '+fmt(e.distance,6)+'</span>';
+  };
+  $('tuneStatus').innerHTML='<span class="blue">Adaptive encoder updates · all horizons</span>'+fiveModels.map(status).join('');
+  const delta=(a,b)=>Number.isFinite(b) && a>0?100*(1-b/a):null;
+  $('tuneDelta').innerHTML=t.forecasts.flatMap(f=>fiveModels.map(k=>{
+    const name=key(k),a=f.scores[name],b=f.scores['adaptive_'+name],id=name+'_'+f.seconds;
+    const control=t.wallets[id].equity-d.start_cash, adaptive=t.wallets['adaptive_'+id].equity-d.start_cash;
+    return '<tr><td>'+fiveNames[k+'_'+f.seconds]+'</td><td>'+fmt(f.checks[0]+f.checks[1],0)+'</td>'+
+      percent(delta(a.move_brier,b.move_brier))+percent(delta(a.direction_brier,b.direction_brier))+
+      cell(control,4)+cell(adaptive,4)+cell(adaptive-control,4)+'</tr>';
+  })).join('');
+}
 function stageCard(d){
-  const t=d.horizons.paired,r=t.reading,h=stageSeconds;
+  const t=tuneMode?d.horizons.tuning:d.horizons.paired,r=t.reading,h=stageSeconds;
+  $('tuneHeads').hidden=$('tuneStatus').hidden=$('tuneDetails').hidden=!tuneMode;
+  $('stageHistorical').hidden=tuneMode;
+  put('stageTitle',tuneMode?'Frozen vs adaptive encoders':'Move and direction · live comparison');
+  put('stageIntro',tuneMode?'Both versions update their prediction layers. Only adaptive learns new order-book and trade features. Distance measures the change in encoder weights since launch. A larger change need not improve accuracy.':
+    'Joint predicts up, down and neither together. Two-stage first estimates the chance of a move that covers costs. Only those moves teach it direction. Up overall combines both probabilities.');
+  put('moveCountLabel',tuneMode&&!splitHeads?'Joint updates':'Move updates');
+  put('dirCountLabel',tuneMode&&!splitHeads?'Qualifying moves':'Direction updates');
+  if(tuneMode) tuneCard(t,d);
   const f=t.forecasts.find(x=>x.seconds===h), moves=f.checks[0]+f.checks[1];
   const number=x=>fmt(x,0),pair=(a,b)=>number(a)+' / '+number(b);
   const cells=values=>values.map(x=>'<td>'+x+'</td>').join('');
   const odds=p=>'<td style="--pct:'+fmt((p??0)*100,2)+'%">'+probability(p)+'</td>';
   const rows=[],balances=[],training=[],history=[];
-  if(stageMode) put('inputInfo',r?'Paper · 1s close · '+kst(r.ms,true)+' KST':'Waiting for fresh book and trade events');
+  if(tuneMode||stageMode) put('inputInfo',r?'Paper · 1s close · '+kst(r.ms,true)+' KST':'Waiting for fresh book and trade events');
   put('stageStart',t.ready_ms?'Matched since '+dateTime(t.ready_ms)+' KST':'Warming up');
   put('stageProgress',h/60+'m · '+number(f.tests)+' checks · '+number(f.checks[0])+' up · '+number(f.checks[1])+' down · '+number(f.checks[2])+' neither');
   put('stageStats',number(t.decisions)+' decisions · '+number(t.issued)+' issued per horizon');
   put('stageChecks','AUC uses up to 100 recent checks. 0.50 is chance. A dash means a score is unavailable. Direction needs both up and down moves for AUC. Right / moves counts correct directions on all qualifying checks.');
   put('stageTerms','Brier error uses all scored checks since the matched start. Lower is better. Each paper wallet starts with '+number(d.start_cash)+' USDT · '+fmt(d.size)+' ETH · '+d.fee_bp+' bp per side · ≥'+d.latency_ms+' ms delay. Net is the expected long return after costs.');
-  put('stageDates',t.history.test.join(' · ')+' UTC · Binance Spot via Tardis · Fixed weights, identical book quotes and costs.');
-  for(const [k,label] of Object.entries(stageLabels)){
+  if(!tuneMode) put('stageDates',t.history.test.join(' · ')+' UTC · Binance Spot via Tardis · Fixed weights, identical book quotes and costs.');
+  for(const [k,label] of Object.entries(tuneMode?encoderLabels(splitHeads):stageLabels)){
     const key=k+'_'+h,a=t.wallets[key],p=f.scores[k];
     const prefix='<tr data-key="'+key+'"><td>'+label+'</td>';
     const right=moves?fmt(p.direction_correct,Number.isInteger(p.direction_correct)?0:1)+' / '+number(moves):'—';
@@ -781,10 +851,12 @@ function stageCard(d){
       cell(a.open,4)+cell(a.realized,4)+cells([fmt(a.equity,4),kst(t.exits[key])])+'</tr>');
   }
   for(const q of t.forecasts){
-    const [up,down,quiet]=q.updates,hist=t.history.heldout[q.seconds],s=hist.scores;
+    const [up,down,quiet]=q.updates;
     const last=q.last?kst(q.last.settled)+' · '+['Up','Down','Neither'][q.last.outcome]+(q.last.interrupted?' · gap':''):'—';
     training.push('<tr'+(h===q.seconds?' class="focus"':'')+'>'+cells([q.seconds/60+'m',number(up+down+quiet),number(up+down),pair(up,down),
       number(q.interrupted),number(q.pending),number(q.dropped),number(q.tests),number(q.continuous),last])+'</tr>');
+    if(tuneMode) continue;
+    const hist=t.history.heldout[q.seconds],s=hist.scores;
     for(const k of fiveModels){
       const joint=s[k],split=s['split_'+k];
       history.push('<tr>'+cells([fiveNames[k+'_'+q.seconds],number(hist.tests),number(hist.checks[0]+hist.checks[1]),
@@ -996,6 +1068,7 @@ async function poll() {
         Object.keys(pairNames).some(k=>!f.match?.scores?.[k]?.p?.every(Number.isFinite))))
       throw Error('Waiting for the pretrained comparison');
     if(!fiveValid(d.horizons)) throw Error('Five-horizon data unavailable');
+    if(!tuningValid(d.horizons.tuning)) throw Error('Encoder comparison unavailable');
     if(!stageValid(d.horizons.paired)) throw Error('Move and direction data unavailable');
     if(!d.reading || !Number.isFinite(d.online?.equity) || !Number.isFinite(d.frozen?.equity)
        || !Number.isFinite(d.ms) || Math.abs(Date.now()-d.ms)>5000 || d.ms-d.book_ms>1000
@@ -1049,18 +1122,44 @@ for(const [key,label] of Object.entries(stageNames)){
 }
 $('stageMarkers').value='split_gru_'+stageSeconds;
 $('stageMarkers').onchange=draw;
-for(const btn of document.querySelectorAll('[data-stage]')) btn.onclick=()=>{
-  stageSeconds=Number(btn.dataset.stage);
-  document.querySelectorAll('[data-stage]').forEach(b=>b.setAttribute('aria-pressed',b===btn));
+for(const [key,label] of Object.entries(tuneNames)){
+  $('tuneMarkers').append(new Option(label,key));
+  $('tuneFills').append(new Option(label,'enc-'+key));
+}
+$('tuneMarkers').value='adaptive_split_gru_'+stageSeconds;
+function chooseHead(split){
+  splitHeads=split;
+  document.querySelectorAll('[data-head]').forEach(b=>b.setAttribute('aria-pressed',(b.dataset.head==='split')===split));
+  const rename=value=>value.replace(/(split_)?(gru|tcn)_\d+$/,(m,s,k)=>(split?'split_':'')+k+'_'+stageSeconds);
+  $('tuneMarkers').value=rename($('tuneMarkers').value);
+  if($('fillsMode').value.startsWith('enc-')) $('fillsMode').value=rename($('fillsMode').value);
+}
+function chooseHorizon(h){
+  stageSeconds=h;
+  document.querySelectorAll('[data-stage]').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.stage)===h));
+  chooseHead(splitHeads);
   const resize=key=>key.replace(/_\d+$/,'_'+stageSeconds);
   $('stageMarkers').value=resize($('stageMarkers').value);
   if($('fillsMode').value.startsWith('stg-')) $('fillsMode').value=resize($('fillsMode').value);
   if(data){stageCard(data);draw();ledger()}
+}
+for(const btn of document.querySelectorAll('[data-stage]')) btn.onclick=()=>chooseHorizon(Number(btn.dataset.stage));
+for(const btn of document.querySelectorAll('[data-head]')) btn.onclick=()=>{
+  chooseHead(btn.dataset.head==='split');
+  if(data){stageCard(data);draw();ledger()}
 };
-const modes=['stageMode','fiveMode','largeMode','sequenceMode','classicMode'];
+$('tuneMarkers').onchange=()=>{
+  const key=$('tuneMarkers').value;
+  splitHeads=key.includes('split_');
+  chooseHorizon(Number(key.split('_').at(-1)));
+};
+const modes=['tuneMode','stageMode','fiveMode','largeMode','sequenceMode','classicMode'];
 for(const mode of modes) $(mode).onclick=()=>{
+  tuneMode=mode==='tuneMode';
   stageMode=mode==='stageMode';
-  $('stages').hidden=$('stageMarkers').hidden=!stageMode;
+  $('tuneMarkers').hidden=!tuneMode;
+  $('stageMarkers').hidden=!stageMode;
+  $('stages').hidden=!(tuneMode||stageMode);
   fiveMode=mode==='fiveMode';
   largeMode=mode==='largeMode';
   sequenceMode=mode==='sequenceMode';
@@ -1071,7 +1170,7 @@ for(const mode of modes) $(mode).onclick=()=>{
   for(const key of modes) $(key).setAttribute('aria-pressed',mode===key);
   $('largeMarkers').hidden=!largeMode;
   $('fiveMarkers').hidden=!fiveMode;
-  $('originalMarkers').hidden=$('splitMarkers').hidden=stageMode||largeMode||fiveMode;
+  $('originalMarkers').hidden=$('splitMarkers').hidden=tuneMode||stageMode||largeMode||fiveMode;
   $('gruMarkers').hidden=$('tcnMarkers').hidden=!sequenceMode;
   put('splitMarkers',sequenceMode?'Linear':'Split');
   if(data){scorecard(data); largeCard(data); fiveCard(data); stageCard(data)}
