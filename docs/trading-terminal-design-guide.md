@@ -1014,7 +1014,7 @@ midpoint, and totals separately. Open P&L excludes future fees. Account safety
 and actual order routing are outside this simulation.
 
 Run `research/stream_rl/feed.py` with Python 3.12 and aiohttp 3.13.4. Install
-`feed.py`, `paper.py`, `comparison.py`, `sequence.py`, the shared library below
+`feed.py`, `paper.py`, `comparison.py`, `sequence.py`, `large_moves.py`, the shared library below
 and a dedicated `venv` under `/opt/skhynix-rl`. Install
 `scripts/skhynix-rl.service` and enable the service. Link only
 `/var/www/skhynix/stream-rl.json` to `/run/skhynix-rl/snapshot.json`. Keep the
@@ -1089,13 +1089,13 @@ configuration controls.
 ### GRU and TCN matched trial
 
 Compile the CPU library on the target architecture in a staging directory
-containing the four worker modules. Smoke-test the standalone imports before
+containing the five worker modules. Smoke-test the standalone imports before
 installing the worker and `native_sequence.so` together. Keep the library
 name distinct from the Python module.
 
 ```sh
 c++ -O3 -std=c++17 -fPIC -shared sequence.cpp -o native_sequence.so
-/opt/skhynix-rl/venv/bin/python -B -c 'from feed import SequenceTrial, library; SequenceTrial(library())'
+/opt/skhynix-rl/venv/bin/python -B -c 'from feed import SequenceTrial, LargeMoves, library; lib=library(); SequenceTrial(lib, large=LargeMoves(lib))'
 ```
 
 Both networks see 32 public market events in receipt order. Every eligible
@@ -1138,3 +1138,71 @@ window has its own per-policy `entry_signals` streams, including evaluations
 on every eligible completed candle. Markers use the selected window and
 policy. Changing a chart interval, forecast horizon or fill ledger only
 changes the view.
+
+### Large moves and automatic trials
+
+The Large moves view displays a parallel ETH/USDT paper experiment. The 60s
+and 180s buttons select an evaluation horizon and that horizon's wallets.
+They never reconfigure a trading bot. The frame reads the same public
+snapshot as the existing experiments. No exchange account is used.
+
+Each new GRU and TCN starts with its own weights and reads the continuing
+32-event raw input window. Each duration uses two logits of a three-class
+softmax with the neutral logit fixed at zero. Initial probabilities for up,
+down and neither are approximately 1%, 1%, 98% at 60s and 5%, 5%, 90% at
+180s. These are starting assumptions. Stochastic gradient descent applies
+cross-entropy loss with a 0.02 step and unit gradient norm cap through each
+network. The original networks keep their weights and midpoint targets.
+
+Save calls and event inputs on a shared sampled decision at least one second
+after the previous origin. Use the delayed executable 0.05 ETH depth prices
+at that decision and the first executable decision at or after the horizon.
+Both legs use the worker's existing 100–1,000 ms fill delay and walk the
+visible book. Drop labels whose exit decision is over one second late.
+Stale streams, reconnects and restarts discard unfinished labels. Partial
+depth never produces a synthetic price.
+
+- Up requires exit bid proceeds after fees to exceed entry ask cost with fees.
+- Down requires entry bid proceeds after fees to exceed the cost of buying
+  back at the exit ask with fees. No paper account shorts ETH.
+- Neither includes break-even outcomes. The assumed fee is 10 bp per side.
+  The exact cost depends on depth, spread and both delayed prices.
+
+Score the frozen call before training. Overlapping outcomes can train. A
+scored check must start at or after the previous scored exit fill. Report
+separate class counts for checks and training, pending calls and dropped
+labels. The multiclass Brier score is the mean sum of squared differences
+from the one-hot outcome. Skill compares Brier error to the historical
+event rate known at issue, smoothed by ten observations at the initial
+probabilities. A positive score reduction can come from predicting neutral
+outcomes. Also inspect correct directional calls, captured moves and the
+fraction of profitable buy calls. Missing denominators display a dash.
+
+Each paper policy compares cash against its predicted net long return using
+the class probabilities and conditional average realized round-trip returns
+from all timely labels. One initial observation per class anchors up at
+break-even, down at minus four one-way fees and neither at minus two fees.
+The higher value determines the cash action. The wallets sell on the first
+valid shared decision at or after the corresponding duration from the entry
+decision, even if the current cash action still prefers ETH. After a gap an
+overdue paper exit waits for a valid execution quote. Every eligible raw
+event and completed candle supplies a fresh evaluation to each policy's
+`entry_signals` stream independently of the wallet and scheduled exits.
+Existing GRU, TCN, linear and original policies retain their execution
+learners and apply their actions to fresh comparison wallets. Buy and hold
+enters once. The ledger labels the horizon for each new wallet explicitly.
+
+Flow is a three-class logistic classifier using depth, signed three-second
+trade volume, recent price change, magnitudes and depth-flow interaction.
+Auto blend mixes Flow, GRU and TCN. Each horizon starts at equal weights,
+then uses normalized exponential weights on cumulative negative log loss
+with 0.97 decay, updated only after non-overlapping checks. Its own calls
+are graded prospectively. Every 20 disjoint checks the rotating paper
+classifier restarts with the next of six alternatives. It cycles through
+depth, trade flow, momentum, depth with flow, fast and slow learning. The
+last two use the full Flow features with steps 0.08 and 0.005. All other
+logistic classifiers use 0.02. The display compares each block with Flow on
+the same checks and retains the last six completed blocks per horizon. Old
+pending labels cannot train a new block. The rotating wallet continues across
+blocks, including outstanding scheduled exits. Neither automation changes the
+incumbents, promotes a candidate to live trading, or submits orders.

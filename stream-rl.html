@@ -68,9 +68,17 @@ tr:last-child td{border-bottom:0}
 #trial [data-key="split"] td{font-weight:600;color:var(--blue)}
 #trial [data-key="split"] td.down{color:var(--down)}
 #trial [data-key="split"] td.up{color:var(--up)}
-.trial select,#fillsMode{font:inherit;font-size:13px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:6px}
+.trial select,#largeMarkers,#fillsMode{font:inherit;font-size:13px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:6px}
 .trial[hidden]{display:none}
 #runs{margin-bottom:12px}
+#large .rule{border-top:1px solid var(--line);margin:12px 0 10px}
+#existingWallets{border-top:2px solid #38495d}
+#existingWallets td:first-child,#largeForecasts tr:last-child{color:var(--muted)}
+#largeForecasts tr:first-child td:first-child,#largeWallets tr:first-child td:first-child{color:var(--blue);font-weight:600}
+#largeForecasts tr:nth-child(2) td:first-child,#largeWallets tr:nth-child(2) td:first-child{color:var(--gold);font-weight:600}
+#largeForecasts td,#largeWallets td,#existingWallets td{padding-top:5px;padding-bottom:5px}
+#largeMarkers{max-width:100%}
+#large .tools button{padding:4px 10px;font-size:12px}
 #horizons{gap:4px}
 #horizons button{font-size:12px;padding:4px 9px}
 #models td:first-child,#contest [data-key="gru"] td:first-child,#contest [data-key="tcn"] td:first-child{font-weight:600;color:var(--blue)}
@@ -103,12 +111,65 @@ footer{margin-top:17px}
 <div id="data">
 <div id="runs" class="row">
   <div class="tools" aria-label="Comparison window">
-    <button id="sequenceMode" aria-pressed="true">GRU · TCN · Linear</button>
+    <button id="largeMode" aria-pressed="true">Large moves</button>
+    <button id="sequenceMode" aria-pressed="false">GRU · TCN · Linear</button>
     <button id="classicMode" aria-pressed="false">Original vs split</button>
   </div>
   <small id="inputInfo">Waiting for order book and trade sequence</small>
 </div>
-<div id="sequence" class="trial">
+<div id="large" class="trial">
+  <section>
+    <div class="row headline">
+      <h2>Moves that cover costs</h2>
+      <div class="tools" aria-label="Time to exit">
+        <button data-duration="60" aria-pressed="true">60s</button>
+        <button data-duration="180" aria-pressed="false">180s</button>
+      </div>
+    </div>
+    <div id="largeChecks" class="note"></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Forecast</th><th>Up</th><th>Down</th><th>Neither</th><th>Net · bp</th><th>Brier</th><th>Skill</th></tr></thead>
+      <tbody id="largeForecasts"></tbody>
+    </table></div>
+    <div class="note">Up and down include book costs and both fees. Net estimates the return from buying ETH. Lower Brier scores mean better probabilities. Positive skill beats the historical event rate.</div>
+    <div class="note" id="largeTraining"></div>
+    <div class="rule"></div>
+    <div class="row"><h2>Automatic trials</h2><small id="probeProgress"></small></div>
+    <div class="note" id="probeName"></div>
+    <div class="note" id="blendWeights"></div>
+    <details><summary>Scored calls and completed trials</summary>
+      <div class="note" id="largeLatest"></div>
+      <div class="scroll"><table>
+        <thead><tr><th>Forecast</th><th>Correct / calls</th><th>Captured / moves</th><th>Profitable / buy calls</th></tr></thead>
+        <tbody id="largeCalls"></tbody>
+      </table></div>
+      <div class="note">A directional call counts when up or down is most likely. Buy calls compare estimated net return with cash. Both use non-overlapping checks, independent of the wallets.</div>
+      <div class="scroll"><table>
+        <thead><tr><th>Completed trial</th><th>Ended · KST</th><th>Brier</th><th>Flow Brier</th></tr></thead>
+        <tbody id="probeLog"></tbody>
+      </table></div>
+      <div class="note">Each block uses the same checks as Flow. The rotating wallet and the forecast row include all blocks. Changing the horizon only changes this view.</div>
+    </details>
+  </section>
+  <section>
+    <div class="row headline"><h2>Matched paper results · USDT</h2><small id="largeStart"></small></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Policy</th><th>Net P&amp;L</th><th>Gross</th><th>Fees</th><th>ETH</th><th>Signals</th><th>Fills</th><th>Closed</th></tr></thead>
+      <tbody id="largeWallets"></tbody>
+      <tbody id="existingWallets"></tbody>
+    </table></div>
+    <div id="largeTerms" class="note"></div>
+    <div id="largeCount" class="note"></div>
+    <details><summary>Cash, equity and scheduled exits</summary>
+      <div class="scroll"><table>
+        <thead><tr><th>Policy</th><th>Cash</th><th>Open P&amp;L</th><th>Realized</th><th>Equity</th><th>Due · KST</th></tr></thead>
+        <tbody id="largeBalances"></tbody>
+      </table></div>
+      <div class="note">New policies sell on the first executable decision after the selected duration. Existing policies use their own exits. No short positions.</div>
+    </details>
+  </section>
+</div>
+<div id="sequence" class="trial" hidden>
   <section>
     <div class="row headline">
       <h2>Price prediction</h2>
@@ -212,10 +273,11 @@ footer{margin-top:17px}
     </div>
     <div class="legend"><span id="lastClose"></span><span class="blue" id="fast"></span><span class="gold" id="slow"></span>
       <span>▲ Entry signals</span>
-      <button id="originalMarkers" aria-pressed="true">Original</button>
-      <button id="splitMarkers" aria-pressed="false">Linear</button>
-      <button id="gruMarkers" aria-pressed="false">GRU</button>
-      <button id="tcnMarkers" aria-pressed="false">TCN</button>
+      <select id="largeMarkers" aria-label="Large-move entry signals"></select>
+      <button hidden id="originalMarkers" aria-pressed="true">Original</button>
+      <button hidden id="splitMarkers" aria-pressed="false">Linear</button>
+      <button hidden id="gruMarkers" aria-pressed="false">GRU</button>
+      <button hidden id="tcnMarkers" aria-pressed="false">TCN</button>
     </div>
     <div id="chart" class="chart" aria-label="Completed ETH price candles and moving averages"></div>
     <div class="note" id="hover"></div>
@@ -264,6 +326,7 @@ footer{margin-top:17px}
   <div class="row"><h2>Simulated fills</h2><div class="tools">
     <select id="fillsMode" aria-label="Comparison wallet">
       <option value="">Lifetime wallets</option>
+      <optgroup id="largeFills" label="Large moves"></optgroup>
       <optgroup label="GRU · TCN · Linear">
         <option value="seq-gru">Matched · GRU</option>
         <option value="seq-tcn">Matched · TCN</option>
@@ -289,7 +352,11 @@ footer{margin-top:17px}
 </div>
 <details>
   <summary>How the paper experiment learns</summary>
-  <p>GRU and TCN predict midpoint changes 1, 5, 15, 30 and 60 seconds ahead. Each network reads the last 32 depth updates and individual trades in receipt order. Each event includes the latest ten bid and ask prices and sizes. A trade adds its own price, size, side and delay. Prices are relative to the current midpoint. Candle closes trigger policy checks without adding synthetic events.</p>
+  <p>Large moves uses separate GRU and TCN networks trained on the last 32 raw order book and trade events. Each estimates three probabilities for 60 and 180 seconds. Up means a delayed purchase and later sale would cover both fees and the spread. Down means a sale and later repurchase would cover costs. All wallets are long or in cash. Neither covers the remaining outcomes.</p>
+  <p>The worker saves a forecast about once a second. Both execution quotes walk the visible book for the paper size. Overlapping observations can train the models. The Brier score measures the mean sum of squared probability errors on non-overlapping outcomes. Event rate uses the historical class frequencies with a small initial prior. Skill is the percentage reduction in Brier score against this baseline. Rare moves may take many checks to assess.</p>
+  <p>The new policies compare cash with a round trip using past average net returns for each outcome, weighted by the model probabilities. Early estimates use the trading costs as a starting point. Every holding period has a separate paper wallet. Gaps discard unfinished forecasts. A scheduled sale waits for a valid execution quote.</p>
+  <p>Flow uses a logistic classifier with book pressure, aggressive volume and recent price movement. Auto blend reweights GRU, TCN and Flow after each non-overlapping check using their past probability scores. Rotating tests depth only, flow only, price momentum, depth with flow and two learning rates in sequence. Every block starts a new classifier. These trials never change the existing policies.</p>
+  <p>In the original prediction experiment, GRU and TCN predict midpoint changes 1, 5, 15, 30 and 60 seconds ahead. Each network reads the last 32 depth updates and individual trades in receipt order. Each event includes the latest ten bid and ask prices and sizes. A trade adds its own price, size, side and delay. Prices are relative to the current midpoint. Candle closes trigger policy checks without adding synthetic events.</p>
   <p>The gated recurrent unit (GRU) has eight hidden units. The temporal convolutional network (TCN) has five causal layers with eight channels and successively doubled spacing. Each forecast is locked in before its outcome. Both networks adjust their weights on each valid outcome, even in cash. Training updates count outcomes and do not measure improvement.</p>
   <p>Linear is the continuing split model. Each predictor has a separate execution learner using the same fees and delay. Original learns actions directly. All five matched wallets start together after warmup. The original and linear policies retain earlier learning. Their longer histories are available under Original vs split. Use the horizon buttons for prediction scores and the chart buttons for entry signals.</p>
   <p>The original policy evaluates the direction of ten-level depth imbalance, net aggressive ETH volume over three seconds, and the change between completed one-second closes five seconds apart. Trades and book updates can change its preference between candle closes. The chart interval only changes the display.</p>
@@ -312,7 +379,7 @@ const tone = n => n>0 ? 'up' : n<0 ? 'down' : '';
 const kst = (ms,exact=false) => ms ? new Date(ms+32400000).toISOString().slice(11,exact?23:19) : '—';
 const dateTime = ms => new Date(ms+32400000).toISOString().slice(0,19).replace('T',' ');
 const cell = (n,p=3) => '<td class="'+tone(n)+'">'+signed(n,p)+'</td>';
-let seconds=1, selected='online', data, visible=[], hoverTime, fitted=false, sequenceMode=true, ahead=1, marker='original';
+let seconds=1, selected='online', data, visible=[], hoverTime, fitted=false, largeMode=true, sequenceMode=false, duration=60, ahead=1, marker='original';
 const chart = LightweightCharts.createChart($('chart'),{
   autoSize:true,layout:{background:{color:'#111923'},textColor:'#9aaec2',fontSize:11},
   grid:{vertLines:{color:'#1b2633'},horzLines:{color:'#202e3d'}},
@@ -362,8 +429,8 @@ function latest() {
 }
 function hover() {
   const b=visible.find(b=>b.time===hoverTime) || visible.at(-1);
-  const start=sequenceMode?data?.comparison?.sequence?.ready_ms:marker==='split'?data?.comparison?.ready_ms:data?.started;
-  const label=sequenceMode?labels[marker]:policies[marker];
+  const start=largeMode?data?.comparison?.sequence?.large?.ready_ms:sequenceMode?data?.comparison?.sequence?.ready_ms:marker==='split'?data?.comparison?.ready_ms:data?.started;
+  const label=largeMode?largeNames[$('largeMarkers').value]:sequenceMode?labels[marker]:policies[marker];
   const markers=!start || (b?.time+seconds)*1000<=start ? label+' unavailable for this bar'
     : fmt(b?.hits,0)+' '+label+' entry signals';
   put('hover',b ? kst(b.time*1000)+' · O '+fmt(b.open)+'   H '+fmt(b.high)+'   L '+fmt(b.low)+'   C '+fmt(b.close)+' · '+markers : 'Waiting for a complete interval');
@@ -371,7 +438,8 @@ function hover() {
 chart.subscribeCrosshairMove(e=>{hoverTime=e.time; hover()});
 function draw() {
   if(!data) return;
-  visible=sequenceMode ? aggregate(data.bars,data.comparison.sequence.entry_signals[marker],seconds)
+  visible=largeMode ? aggregate(data.bars,data.comparison.sequence.large.entry_signals[$('largeMarkers').value],seconds)
+                    : sequenceMode ? aggregate(data.bars,data.comparison.sequence.entry_signals[marker],seconds)
                     : marker==='split' ? aggregate(data.bars,data.comparison.entry_signals,seconds)
                     : aggregate(data.bars,data.entry_signals,seconds);
   const ma7=moving(visible,7,seconds),ma24=moving(visible,24,seconds);
@@ -379,7 +447,7 @@ function draw() {
   candles.setData(visible);
   fast.setData(ma7); slow.setData(ma24);
   candles.setMarkers(visible.filter(b=>b.hits).map(b=>({
-    time:b.time,position:'belowBar',shape:'arrowUp',color:marker==='tcn'?'#ffbd61':marker==='original'?'#42d6ac':'#76baff',size:.55
+    time:b.time,position:'belowBar',shape:'arrowUp',color:largeMode?'#42d6ac':marker==='tcn'?'#ffbd61':marker==='original'?'#42d6ac':'#76baff',size:.55
   })));
   if(!fitted) latest();
   const b=visible.at(-1);
@@ -393,8 +461,9 @@ function ledger() {
   if(!data) return;
   const mode=$('fillsMode').value;
   const matched=mode.startsWith('seq-');
-  const run=matched?data.comparison.sequence:data.comparison;
-  const a=mode ? run.wallets[matched?mode.slice(4):mode] : data[selected];
+  const large=mode.startsWith('big-');
+  const run=large?data.comparison.sequence.large:matched?data.comparison.sequence:data.comparison;
+  const a=mode ? run.wallets[matched||large?mode.slice(4):mode] : data[selected];
   if(mode && !run.ready_ms) {
     $('fills').innerHTML='';
     put('ledgerInfo','Comparison wallets are warming up');
@@ -509,6 +578,62 @@ function scorecard(d) {
   put('neuralSource',active?'Paper · '+s.readings.gru.source+' at '+kst(s.readings.gru.ms,true)+
     ' KST · Entry signals use the cash action regardless of holdings.':'Waiting for a fresh sequence');
 }
+const eventNames={gru:'GRU',tcn:'TCN',flow:'Flow',blend:'Auto blend',probe:'Rotating'};
+const priorNames={gru:'GRU · existing',tcn:'TCN · existing',split:'Linear',original:'Original',hold:'Buy & hold'};
+const eventKeys=duration=>Object.fromEntries(Object.entries(eventNames).map(([k,v])=>[k+'_'+duration,v+' · '+duration+'s']));
+const largeNames={...eventKeys(60),...eventKeys(180),...priorNames};
+const probability=p=>Number.isFinite(p)?fmt(100*p,2)+'%':'—';
+const fraction=(n,total)=>total?fmt(n,0)+' / '+fmt(total,0):'—';
+function largeCard(d) {
+  const trial=d.comparison.sequence.large;
+  const f=trial.forecasts.find(r=>r.seconds===duration);
+  const [up,down,neither]=f.checks;
+  const events=up+down;
+  const r=trial.reading;
+  if(largeMode) put('inputInfo',r?'Paper · '+r.source+' · '+kst(r.ms,true)+' KST · Last '+d.comparison.sequence.steps+' events':'Waiting for a fresh sequence');
+  put('largeChecks',fmt(f.tests,0)+' checks · '+fmt(up,0)+' up · '+fmt(down,0)+' down · '+fmt(neither,0)+' neither');
+  const names={...eventNames,frequency:'Event rate'};
+  $('largeForecasts').innerHTML=Object.entries(names).map(([key,label])=>{
+    const s=f.scores[key];
+    return '<tr><td>'+label+'</td>'+[0,1,2].map(i=>'<td>'+probability(s.p?.[i])+'</td>').join('')+
+      cell(s.value,2)+'<td>'+fmt(s.brier,5)+'</td>'+percent(key==='frequency'?null:s.skill)+'</tr>';
+  }).join('');
+  $('largeCalls').innerHTML=Object.entries(names).map(([key,label])=>{
+    const s=f.scores[key];
+    return '<tr><td>'+label+'</td><td>'+fraction(s.hits,s.calls)+'</td><td>'+fraction(s.hits,events)+
+      '</td><td>'+fraction(s.wins,s.buys)+'</td></tr>';
+  }).join('');
+  const updates=f.trained.reduce((a,b)=>a+b,0);
+  put('largeTraining',(updates?fmt(updates,0)+' training outcomes · '+fmt(f.trained[0],0)+' up · '+fmt(f.trained[1],0)+' down':'Initial estimates · awaiting the first outcome')+
+    ' · '+fmt(f.pending,0)+' pending · '+fmt(f.dropped,0)+' dropped');
+  put('probeProgress',fmt(f.probe.tests,0)+' / '+fmt(f.block,0)+' checks');
+  put('probeName','Rotating trial '+fmt(f.probe.generation+1,0)+' · '+f.probe.name+' · Changes every '+f.block+' checks');
+  put('blendWeights','Auto blend · '+['gru','tcn','flow'].map(k=>eventNames[k]+' '+fmt(100*f.weights[k],1)+'%').join(' · '));
+  put('largeLatest',f.last?'Last check · '+kst(f.last.issued,true)+' → '+kst(f.last.settled,true)+' KST · '+
+    ['Up','Down','Neither'][f.last.outcome]+' · Long return '+signed(f.last.net_bp,2)+' bp':'No completed checks yet');
+  const log=$('probeLog');
+  log.textContent='';
+  for(const run of f.completed){
+    const row=log.insertRow();
+    for(const v of [run.name,kst(run.ended),fmt(run.brier,5),fmt(run.flow,5)]) row.insertCell().textContent=v;
+  }
+  if(!f.completed.length) log.innerHTML='<tr><td colspan="4">Waiting for the first block of '+f.block+' checks</td></tr>';
+  put('largeStart',trial.ready_ms?'Started '+dateTime(trial.ready_ms)+' KST':'Warming up');
+  put('largeTerms',fmt(d.start_cash,0)+' USDT each · '+fmt(d.size)+' ETH · '+d.fee_bp+' bp per side · ≥'+d.latency_ms+' ms delay');
+  put('largeCount',fmt(trial.samples,0)+' shared decisions · Existing policies keep their training and start these wallets in cash.');
+  if(!trial.ready_ms) {
+    for(const id of ['largeWallets','existingWallets','largeBalances']) put(id,'');
+    return;
+  }
+  const current=eventKeys(duration);
+  $('largeWallets').innerHTML=paperRows(current,trial.wallets,d.start_cash,trial.signals);
+  $('existingWallets').innerHTML=paperRows(priorNames,trial.wallets,d.start_cash,trial.signals);
+  $('largeBalances').innerHTML=Object.entries({...current,...priorNames}).map(([key,label])=>{
+    const a=trial.wallets[key];
+    return '<tr><td>'+label+'</td><td>'+fmt(a.cash,4)+'</td>'+cell(a.open,4)+cell(a.realized,4)+
+      '<td>'+fmt(a.equity,4)+'</td><td>'+kst(trial.exits[key])+'</td></tr>';
+  }).join('');
+}
 function render(d) {
   const a=d.online, b=d.frozen, r=d.reading;
   const net=a.equity-d.start_cash;
@@ -549,7 +674,7 @@ function render(d) {
   const u=d.last_update;
   put('reward',u?'Last '+(u.ms-u.from_ms)+' ms reward in bp · Buy '+signed(u.rewards[1])+
     ' · Hold '+signed(u.rewards[3])+' · Sell '+signed(u.rewards[2])+' · Stay in cash 0':'Awaiting the next execution quote');
-  comparison(d); scorecard(d); draw(); ledger();
+  comparison(d); scorecard(d); largeCard(d); draw(); ledger();
 }
 function unavailable(reason) {
   document.body.classList.add('paused');
@@ -574,6 +699,8 @@ async function poll() {
     const s=d.comparison.sequence;
     if(s?.forecasts?.length!==5 || Object.keys(labels).some(k=>!Number.isFinite(s.wallets?.[k]?.equity)))
       throw Error('Sequence trial unavailable');
+    if(s.large?.forecasts?.length!==2 || Object.keys(largeNames).some(k=>!Number.isFinite(s.large.wallets?.[k]?.equity)))
+      throw Error('Large-move trial unavailable');
     if(!d.reading || !Number.isFinite(d.online?.equity) || !Number.isFinite(d.frozen?.equity)
        || !Number.isFinite(d.ms) || Math.abs(Date.now()-d.ms)>5000 || d.ms-d.book_ms>1000
        || d.ms-d.close_ms>2500 || d.ms-d.trade_ms>15000) throw Error('Stale or missing market data');
@@ -610,16 +737,32 @@ function chooseMarker(key){
   draw();
 }
 for(const key of markerKeys) $(key+'Markers').onclick=()=>chooseMarker(key);
-for(const mode of ['sequenceMode','classicMode']) $(mode).onclick=()=>{
+for(const [key,label] of Object.entries(largeNames)){
+  if(key!=='hold') $('largeMarkers').append(new Option(label,key));
+  $('largeFills').append(new Option('Large · '+label,'big-'+key));
+}
+$('largeMarkers').onchange=draw;
+const modes=['largeMode','sequenceMode','classicMode'];
+for(const mode of modes) $(mode).onclick=()=>{
+  largeMode=mode==='largeMode';
   sequenceMode=mode==='sequenceMode';
-  $('trial').hidden=sequenceMode;
+  $('large').hidden=!largeMode;
+  $('trial').hidden=mode!=='classicMode';
   $('sequence').hidden=!sequenceMode;
-  $('sequenceMode').setAttribute('aria-pressed',sequenceMode);
-  $('classicMode').setAttribute('aria-pressed',!sequenceMode);
+  for(const key of modes) $(key).setAttribute('aria-pressed',mode===key);
+  $('largeMarkers').hidden=!largeMode;
+  $('originalMarkers').hidden=$('splitMarkers').hidden=largeMode;
   $('gruMarkers').hidden=$('tcnMarkers').hidden=!sequenceMode;
   put('splitMarkers',sequenceMode?'Linear':'Split');
-  if(data) scorecard(data);
-  chooseMarker(!sequenceMode && ['gru','tcn'].includes(marker)?'split':marker);
+  if(data){scorecard(data); largeCard(data)}
+  chooseMarker(mode==='classicMode' && ['gru','tcn'].includes(marker)?'split':marker);
+};
+for(const btn of document.querySelectorAll('[data-duration]')) btn.onclick=()=>{
+  duration=Number(btn.dataset.duration);
+  document.querySelectorAll('[data-duration]').forEach(b=>b.setAttribute('aria-pressed',b===btn));
+  const key=$('largeMarkers').value.split('_')[0];
+  if(Object.hasOwn(eventNames,key) && $('largeMarkers').value.includes('_')) $('largeMarkers').value=key+'_'+duration;
+  if(data){largeCard(data);draw()}
 };
 for(const btn of document.querySelectorAll('[data-ahead]')) btn.onclick=()=>{
   ahead=Number(btn.dataset.ahead);

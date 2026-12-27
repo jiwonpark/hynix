@@ -93,3 +93,41 @@ assert.match($('ledgerInfo').textContent,/of 1 fills/);
 assert.match(script,/aggregate\(data\.bars,data\.comparison\.sequence\.entry_signals\[marker\],seconds\)/);
 assert.match(script,/Sequence trial unavailable/);
 console.log('GRU, TCN and linear matched checks, recent skill, balances, signal sources and ledger passed');
+
+const bigWallets=Object.fromEntries(vm.runInContext('Object.keys(largeNames)',ctx).map(k=>[k,{...wallet}]));
+const classes=['gru','tcn','flow','blend','probe','frequency'];
+const binaryForecasts=[60,180].map(seconds=>({
+  seconds,tests:0,checks:[0,0,0],trained:[0,0,0],dropped:0,pending:3,last:null,
+  scores:Object.fromEntries(classes.map(k=>[k,{p:null,brier:null,skill:null,value:null,calls:0,hits:0,buys:0,wins:0}])),
+  weights:{gru:.4,tcn:.4,flow:.2},probe:{name:'Depth only',generation:0,tests:0},completed:[],block:20
+}));
+const large=sequence.large={wallets:bigWallets,exits:{},signals:{},samples:0,forecasts:binaryForecasts};
+ctx.largeCard(payload);
+assert.match($('largeTraining').textContent,/awaiting/);
+assert.equal($('largeWallets').innerHTML,'');
+assert.doesNotMatch($('largeForecasts').innerHTML,/NaN|Infinity|undefined/);
+large.ready_ms=78000;
+large.reading={source:'trade',ms:81000};
+large.wallets.gru_60={...wallet,count:1,qty:.05,equity:1001,fees:.1};
+large.signals.gru_60=12;
+Object.assign(binaryForecasts[0],{tests:2,checks:[1,0,1],trained:[2,1,4]});
+Object.assign(binaryForecasts[0].scores.gru,{p:[.03,.02,.95],value:-10,skill:15,brier:.05,calls:1,hits:1,buys:1,wins:1});
+ctx.largeCard(payload);
+assert.equal($('largeWallets').innerHTML.match(/<tr /g).length,5);
+assert.equal($('existingWallets').innerHTML.match(/<tr /g).length,5);
+assert.match($('largeWallets').innerHTML,/GRU · 60s.+\+1\.0000.+\+1\.1000.+12/);
+assert.match($('largeForecasts').innerHTML,/GRU.+3\.00%.+2\.00%.+95\.00%.+-10\.00.+0\.05000.+\+15\.0%/);
+assert.match($('largeCalls').innerHTML,/GRU.+1 \/ 1/);
+assert.match($('largeChecks').textContent,/2 checks · 1 up · 0 down · 1 neither/);
+assert.match($('largeTraining').textContent,/7 training outcomes/);
+assert.match($('blendWeights').textContent,/GRU 40.0%/);
+assert.match($('inputInfo').textContent,/trade/);
+vm.runInContext('duration=180;largeCard(data)',ctx);
+assert.match($('largeWallets').innerHTML,/TCN · 180s/);
+assert.doesNotMatch($('largeWallets').innerHTML,/GRU · 60s/);
+assert.match($('largeTraining').textContent,/awaiting/);
+$('fillsMode').value='big-gru_60';
+vm.runInContext('ledger()',ctx);
+assert.match($('ledgerInfo').textContent,/of 1 fills/);
+assert.match(script,/aggregate\(data\.bars,data\.comparison\.sequence\.large\.entry_signals/);
+console.log('Large-move probabilities, matched wallet switches, both horizons and automatic trial scores passed');
