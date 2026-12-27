@@ -43,7 +43,8 @@ void heads(const double* w, const double* hidden, double* out, int index,
     }
 }
 
-void gru(const double* w, const double* input, double* out, int index, double* grad) {
+void gru(const double* w, const double* input, double* out, int index, double* grad,
+         double* encoding) {
     constexpr int N = F + H;
     struct Cell {
         double x[N], reset_x[N], z[H], r[H], n[H];
@@ -68,7 +69,11 @@ void gru(const double* w, const double* input, double* out, int index, double* g
         }
     }
     double dh[H]{};
-    heads(w + Gru, state, out, index, grad + Gru, dh);
+    if (encoding) {
+        std::copy_n(state, H, encoding);
+        return;
+    }
+    heads(w + Gru, state, out, index, grad ? grad + Gru : nullptr, dh);
     if (index < 0) return;
 
     for (int t = T - 1; t >= 0; --t) {
@@ -92,7 +97,8 @@ void gru(const double* w, const double* input, double* out, int index, double* g
 // Kernel size 2, causal dilations 1,2,4,8,16. Compute only ancestors
 // of the final time point. At layer l, adjacent inputs represent positions
 // 2^l apart in the original sequence. Each layer shares a single filter bank.
-void tcn(const double* w, const double* input, double* out, int index, double* grad) {
+void tcn(const double* w, const double* input, double* out, int index, double* grad,
+         double* encoding) {
     double y[Layers][T/2*H], dy[Layers][T/2*H]{};
     for (int l = 0; l < Layers; ++l) {
         const int width = 2 * (l ? H : F);
@@ -104,7 +110,11 @@ void tcn(const double* w, const double* input, double* out, int index, double* g
             for (int j = 0; j < H; ++j) v[j] = std::tanh(v[j]);
         }
     }
-    heads(w + Tcn, y[Layers-1], out, index, grad + Tcn, dy[Layers-1]);
+    if (encoding) {
+        std::copy_n(y[Layers-1], H, encoding);
+        return;
+    }
+    heads(w + Tcn, y[Layers-1], out, index, grad ? grad + Tcn : nullptr, dy[Layers-1]);
     if (index < 0) return;
     for (int l = Layers - 1; l >= 0; --l) {
         const int width = 2 * (l ? H : F);
@@ -150,7 +160,14 @@ extern "C" void forward(int kind, const double* w, const double* x, double* out,
                         int index, double* grad) {
     if (index < -1 || index >= K) return;
     if (index >= 0) std::fill_n(grad, (kind ? Tcn : Gru) + Head, 0.);
-    (kind ? tcn : gru)(w, x, out, index, grad);
+    (kind ? tcn : gru)(w, x, out, index, grad, nullptr);
+}
+
+// Reuse the frozen pretrained representation for the five new readouts.
+extern "C" int representation(int kind, const double* w, const double* x, double* out, int width) {
+    if (width != H) return 0;
+    (kind ? tcn : gru)(w, x, nullptr, -1, nullptr, out);
+    return H;
 }
 
 extern "C" void train_one(int kind, double* w, const double* x, int index, double target) {

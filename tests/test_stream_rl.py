@@ -731,3 +731,131 @@ def test_historical_pair_preserves_live_models_and_resumes(native):
     assert restored.wallets["pregru_60"].closed == 1
     with pytest.raises(ValueError):
         LargeMoves(native, json.loads(saved), bundle=dict(bundle, id="different"))
+
+
+def test_five_horizon_input_is_causal_and_matches_pretrained_hidden_units(native):
+    from research.stream_rl.large_moves import Classifier, pretrained_bundle
+    from research.stream_rl.multiscale import Context, Encoders
+    from research.stream_rl.sequence import Window, NETWORKS, Network
+    ctx = Context()
+    ctx.add_book(1, [(100, 3)], [(101, 1)])
+    ctx.add_trade(1, 2.)
+    ctx.add_trade(1, -1.)
+    assert not any(ctx.features(1))
+    assert ctx.features(2)[:3] == pytest.approx((.1, .5, 1/3.01))
+    assert not any(ctx.features(302))
+    ctx.add_book(20, [(102, 1)], [(103, 3)])
+    assert ctx.features(21)[5] == 0  # Never infer a return across missing seconds.
+    assert ctx.features(21)[7] == pytest.approx(2/60)
+    bundle = pretrained_bundle()
+    raw = Window(*(i%12/11 for i in range(len(Window()))))
+    activations = Encoders(native, bundle).features(raw, ctx.features(21))
+    for k in NETWORKS:
+        old = Classifier(native, k, bundle["weights"][k])
+        hidden = activations[k][:8]
+        for i, prediction in enumerate(Network.predict(old, raw)):
+            from research.stream_rl.sequence import SCALES
+            weights = old.weights[-45+i*9:-45+i*9+8]
+            assert prediction/SCALES[i] == pytest.approx(
+                sum(w*v for w,v in zip(weights,hidden))+old.weights[-45+i*9+8])
+
+
+def make_horizons(native, saved=None):
+    from research.stream_rl.horizon_trial import load_bundle, HorizonTrial
+    from research.stream_rl.large_moves import pretrained_bundle
+    base = pretrained_bundle()
+    return HorizonTrial(native, base, load_bundle(base), saved)
+
+
+def test_five_forecasts_per_network_preserve_legacy_and_checkpoint(native):
+    from research.stream_rl.horizon_trial import ARMS
+    trial = make_horizons(native)
+    plain, paired = Experiment(0), Experiment(0, horizons=trial)
+    feed_seconds([plain, paired], 941)
+    before = paired.snapshot(941900)
+    report = before.pop("horizons")
+    assert before == plain.snapshot(941900)
+    assert report["reading"]["source"] == "candle"
+    assert set(report["wallets"]) == set(report["entry_signals"]) == set(ARMS)
+    assert len(ARMS) == 10
+    assert [r["seconds"] for r in report["forecasts"]] == [60,180,300,600,900]
+    assert "weights" not in json.dumps(report)
+    for f in report["forecasts"]:
+        assert f["tests"] == f["continuous"] > 0
+        assert sum(f["updates"]) >= f["tests"]
+        assert sum(f["updates"]) + f["pending"] + f["dropped"] == report["issued"]
+        assert f["last"]["settled"]-f["last"]["issued"] >= 1000*f["seconds"]+100
+        assert not f["interrupted"]
+        for k in ("gru","tcn"):
+            assert sum(f["scores"][k]["p"]) == pytest.approx(1.)
+            assert f["scores"][k]["brier"] is not None
+            key = k+'_'+str(f["seconds"])
+            assert trial.heads[str(f["seconds"])].data["weights"][k] != trial.bundle[
+                "stats"][str(f["seconds"])]["models"][k]["weights"]
+            w = report["wallets"][key]
+            assert w["cash"]+w["qty"]*before["mid"] == pytest.approx(w["equity"])
+    saved = json.loads(json.dumps(paired.checkpoint(),allow_nan=False))["horizons"]
+    new = make_horizons(native, saved)
+    assert new.stats == trial.stats and new.signals == trial.signals
+    for k,head in new.heads.items():
+        original = trial.heads[k]
+        assert head.data["dropped"] == original.data["dropped"]+len(original.queue)
+        assert not head.queue and head.data["weights"] == original.data["weights"]
+    with pytest.raises(ValueError):
+        make_horizons(native, dict(saved, id="new run"))
+
+
+def test_five_endpoint_labels_gaps_stale_quotes_and_inventory(native):
+    from research.stream_rl.horizon_trial import ARMS
+    from research.stream_rl.sequence import Window
+    a, b = make_horizons(native), make_horizons(native)
+    for w in b.wallets.values():
+        w.cash = 0
+    for trial in (a,b):
+        for head in trial.heads.values():
+            for rows in head.data["weights"].values():
+                rows[0][0] = 100.
+        trial.decide(1000, Window())
+        trial.settle(1099, [(100.,1)], [(100.01,1)])
+        assert not trial.fill_count
+        trial.settle(1100, [(100.,1)], [(100.01,1)])
+        trial.decide(2000, Window())
+        trial.settle(2100, [(100.,1)], [(100.01,1)])
+        trial.decide(3000, Window())
+        trial.suspend()
+        assert not trial.order and not trial.reading
+        assert len(trial.heads["60"].queue) == 1
+        trial.settle(61099, [(101.,1)], [(101.01,1)])
+        assert not sum(trial.heads["60"].data["updates"])
+        trial.settle(61100, [(101.,1)], [(101.01,1)])
+        f = trial.heads["60"].report(None)
+        assert f["updates"] == [1,0,0] and f["interrupted"] == 1
+        assert f["tests"] == 1 and f["continuous"] == 0 and f["last"]["interrupted"]
+        assert f["scores"]["gru"]["brier"] < .00001
+        trial.settle(182001, [(102.,1)], [(102.01,1)])
+        assert trial.heads["180"].data["dropped"] == 1
+        assert not sum(trial.heads["180"].data["updates"])
+        trial.settle(301200, [(102.,.001)], [(102.01,1)])
+        assert trial.heads["300"].data["dropped"] == 1
+        assert not sum(trial.heads["300"].data["updates"])
+    assert a.signals == b.signals and all(a.stats["signals"][k] == 3 for k in ARMS)
+    assert a.wallets["gru_60"].closed == 1 and not b.fill_count
+    assert a.wallets["tcn_900"].cost and a.wallets["tcn_900"].count == 1
+    assert a.heads["60"].data == b.heads["60"].data
+
+
+def test_longer_offline_labels_use_executable_endpoints_and_exact_times():
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("scipy")
+    from research.stream_rl.fit_horizons import samples
+    seconds = 1_000_000
+    def quote(t, price, segment):
+        return [t*seconds, segment, t*seconds+120000, price+.01,price]
+    quotes = np.array([quote(10,100,0),quote(20,100,0),quote(310,101,1),
+                       quote(320,99,1),quote(911,99,1)])
+    day = [("training",quotes,{"gru":np.arange(5)})]
+    points = samples(day,300,False)
+    assert len(points) == 2 and points[0][1]["gru"] == 0
+    assert points[0][2] == 0 and points[1][2] == 1 and points[0][4]
+    assert len(samples(day,300,True)) == 1
+    assert not samples(day,900,False)

@@ -1274,3 +1274,68 @@ second half of each pass. Reproduction can vary across C++ standard libraries
 and floating point implementations. The saved weights encode the selected
 models directly. Offline buy counts refer to scored decisions. Live wallet
 fills include all executable paper decisions and are reported separately.
+
+### Five-horizon ETH spot paper comparison
+
+The five-horizon run has its own ten paper wallets and scores. Both encoders
+make simultaneous forecasts for 1, 3, 5, 10 and 15 minutes on each eligible
+closed second after raw input warmup. Selecting a row or chart overlay only
+changes the view. The earlier large-move experiments retain their original
+weights, clocks, entry streams, wallets and stricter continuity requirement.
+
+Use the original frozen pretrained GRU and TCN's eight hidden units on the
+latest 32 individual trades or book updates, with one preceding event for
+time and price deltas. The frozen encoders are shared across durations within
+each architecture. Append summaries of the last 10, 60 and 300 completed
+receipt seconds. Each summary includes observed depth coverage, mean final
+depth imbalance, signed share of individual print volume, log volume and
+print count per observed book second, scaled price change and volatility.
+Return calculations skip gaps between adjacent seconds. Show coverage while
+history builds. The ten softmax readouts use training-only standardization
+and separate regularization selected by September Brier score. Only the
+readouts and conditional payoff estimates update during this live trial.
+
+For reproduction, use the same ETHUSDT archive commands above with three
+more firsts (October, November and December 2026), the updated native library,
+NumPy and SciPy. The nine monthly dates from December 2025 through August
+2026 fit the readouts, September selects them, and the later three dates
+remain out of both stages. The original encoder training and selection dates
+are entirely before these new test dates. Keep caches outside the checkout.
+
+```sh
+c++ -O3 -std=c++17 -shared -fPIC research/stream_rl/sequence.cpp -o "$work/native_sequence.so"
+python3 -m research.stream_rl.prepare_horizons "$work" "$work/native_sequence.so" "$work/cache"
+python3 -m research.stream_rl.fit_horizons "$work/cache" "$work"
+```
+
+Use the locked `five_models.json` with its matching `pretrained.json`.
+The full evaluation includes daily results, continuous-only results, source
+hashes and validation candidates in `five_evaluation.json`. Offline entries
+use the first executable book after the same delay at a ten-second grid.
+Evaluation skips overlapping checks per horizon and keeps parameters fixed.
+The event rate is a constant training-only baseline for each horizon.
+Direction AUC ranks up against down only among realized qualifying moves.
+Movement AUC ranks either direction against neither. Inspect both alongside
+directional hits, buy decisions and wallet P&L.
+
+Each live forecast estimates long return after costs using the three class
+probabilities and conditional mean net returns. Positive expected return
+produces an entry signal independently of inventory or balance. Each horizon
+and architecture has its own 1,000 USDT wallet and signal stream. A buy
+requires cash, one free position slot and a fresh executable quote. Both
+legs walk ten levels for 0.05 ETH with a 10 bp fee per side. Close on the
+first valid quote at least 100 ms after the scheduled horizon, even after
+an interruption. Record actual delayed wallet exits independently of scores.
+
+Issue labels on a successful delayed entry quote at least ten seconds after
+the previous issued origin, including when no strategy trades. Each endpoint
+requires a valid book 100 to 1,000 ms after its target time. The new trial
+grades point-to-point returns using both endpoints. An intervening feed pause
+invalidates unfilled entries and the raw event sequence, marks the label as
+interrupted and excludes it from the continuous subset. Never interpolate a
+missing price. Drop stale or missing endpoints and pending labels at process
+restart. Score disjoint checks using probabilities frozen at issue before
+learning on every valid label. Display interruptions, ungraded calls and
+late drops separately. Unavailable scores and stale account marks stay
+unavailable. No authenticated account, futures, margin or exchange orders
+are involved.

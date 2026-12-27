@@ -155,11 +155,12 @@ def sign(x):
 
 
 class Experiment:
-    def __init__(self, now, saved=None, *, comparison=None):
+    def __init__(self, now, saved=None, *, comparison=None, horizons=None):
         if saved is not None and saved.get("version") != VERSION:
             raise ValueError("incompatible paper checkpoint")
         self.comparison = comparison
-        self.data = {k: v for k, v in saved.items() if k != "comparison"} if saved is not None else dict(
+        self.horizons = horizons
+        self.data = {k: v for k, v in saved.items() if k not in ("comparison", "horizons")} if saved is not None else dict(
             version=VERSION, started=now, q={}, updates=0, books=0, prints=0,
             candles=0, events=0, signals=0, samples=0, gaps=0,
             book_id=0, trade_id=0, trade_ms=0, close_ms=0,
@@ -171,6 +172,8 @@ class Experiment:
         self.reset()
 
     def reset(self):
+        if self.horizons:
+            self.horizons.suspend()
         if self.comparison:
             self.comparison.suspend()
         self.bids = self.asks = []
@@ -182,16 +185,20 @@ class Experiment:
 
     def checkpoint(self):
         return {**self.data, "online": vars(self.online), "frozen": vars(self.frozen),
+                **({"horizons": self.horizons.checkpoint()} if self.horizons else {}),
                 **({"comparison": self.comparison.checkpoint()} if self.comparison else {}),
                 "bars": list(self.bars), "entry_signals": list(self.signals)}
 
     @property
     def fill_count(self):
         return (self.online.count + self.frozen.count
+                + (self.horizons.fill_count if self.horizons else 0)
                 + (self.comparison.fill_count if self.comparison else 0))
 
     def _pause(self):
         self.pending = self.previous = self.reading = None
+        if self.horizons:
+            self.horizons.suspend()
         if self.comparison:
             self.comparison.suspend()
 
@@ -264,6 +271,9 @@ class Experiment:
         if source == "depth":
             self._settle(now)
         self._evaluate(now, source)
+        if self.horizons:
+            self.horizons.observe(now, source, self.bids, self.asks,
+                                  self.tape[0] if source == "trade" else None)
 
     def _settle(self, now):
         step = self.pending
@@ -322,7 +332,8 @@ class Experiment:
         status = error or self.waiting(now)
         d = self.data
         mid = None if status else (self.bids[0][0] + self.asks[0][0]) / 2
-        return {**{k: v for k, v in d.items() if k not in
+        return {**({"horizons": self.horizons.report(now, mid)} if self.horizons else {}),
+                **{k: v for k, v in d.items() if k not in
                    ("q", "online", "frozen", "bars", "entry_signals")},
                 "ms": now, "waiting": status, "mid": mid, "book_ms": self.book_ms,
                 "size": SIZE, "fee_bp": FEE_BP, "start_cash": START,
