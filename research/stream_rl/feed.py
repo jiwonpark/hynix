@@ -12,9 +12,11 @@ import aiohttp
 if __package__:
     from .comparison import Comparison
     from .paper import Experiment, STREAMS
+    from .sequence import SequenceTrial, library
 else:
     from comparison import Comparison
     from paper import Experiment, STREAMS
+    from sequence import SequenceTrial, library
 
 URL = "wss://data-stream.binance.vision/stream?streams=" + "/".join(STREAMS)
 
@@ -35,7 +37,9 @@ def publish(path, obj, durable=False):
 
 async def run(state, public):
     saved = json.loads(state.read_text()) if state.exists() else None
-    exp = Experiment(now_ms(), saved, comparison=Comparison(saved and saved.get("comparison")))
+    previous = (saved or {}).get("comparison", {})
+    trial = SequenceTrial(library(), previous.get("sequence"))
+    exp = Experiment(now_ms(), saved, comparison=Comparison(previous, trial=trial))
     delay = 1
     checkpoint = last_publish = last_fills = 0
     try:

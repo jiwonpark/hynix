@@ -315,7 +315,8 @@ class Experiment:
             d["samples"] += 1
             d["by_source"][source] += 1
         if self.comparison:
-            self.comparison.observe(self.reading, self.bids, self.asks, self.flow, sample)
+            self.comparison.observe(self.reading, self.bids, self.asks, self.flow, sample,
+                                    self.tape[0] if source == "trade" else None)
 
     def snapshot(self, now, error=""):
         status = error or self.waiting(now)

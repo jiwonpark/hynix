@@ -268,3 +268,151 @@ def test_old_checkpoint_migrates_without_reset_and_fills_use_later_prices():
     assert all(w.fills[0]['price'] == 110.02 for w in comparison.wallets.values())
     assert all(w.fills[0]['ms'] == 11200 for w in comparison.wallets.values())
     assert exp.online.count == 1
+
+
+@pytest.fixture(scope="module")
+def native(tmp_path_factory):
+    import subprocess
+    from pathlib import Path
+    from research.stream_rl.sequence import library
+
+    source = Path(__file__).resolve().parents[1] / "research/stream_rl/sequence.cpp"
+    binary = tmp_path_factory.mktemp("neural") / "sequence.so"
+    subprocess.run(["c++", "-O3", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                    "-shared", "-fPIC", str(source), "-o", str(binary)], check=True)
+    return library(binary)
+
+
+@pytest.mark.parametrize("name", ["gru", "tcn"])
+def test_backprop_all_layers_and_real_training(native, name):
+    import ctypes
+    import random
+    from research.stream_rl.sequence import Network, Output, Window
+
+    net = Network(native, name)
+    rand = random.Random(17)
+    x = Window(*(rand.uniform(-1, 1) for _ in range(len(Window()))))
+    grad = (ctypes.c_double * net.size)()
+    native.forward(net.kind, net.weights, x, Output(), 0, grad)
+    # Numerical derivative of the largest gradient in every gate/conv and head.
+    layers = [448]*3 if name == "gru" else [760]+[136]*4
+    before = list(net.weights)
+    offset = 0
+    for size in layers + [45]:
+        i = max(range(offset, offset+size), key=lambda j: abs(grad[j]))
+        assert abs(grad[i]) > 1e-8
+        net.weights[i] += 1e-5
+        pos = net.predict(x)[0]
+        net.weights[i] -= 2e-5
+        neg = net.predict(x)[0]
+        net.weights[i] = before[i]
+        assert grad[i] == pytest.approx((pos - neg) / 2e-5, rel=1e-5, abs=1e-9)
+        offset += size
+    assert offset == net.size
+    error = abs(net.predict(x)[0] - .5)
+    for _ in range(100):
+        net.train(x, 0, .5)
+    assert abs(net.predict(x)[0] - .5) < error * .6
+    assert list(net.weights[:-45]) != before[:-45]
+    assert list(net.weights[-36:]) == before[-36:]
+    assert Network(native, name, net.checkpoint()).predict(x) == net.predict(x)
+
+
+def test_neural_input_keeps_level_ten_and_each_print_in_order(native):
+    from research.stream_rl.sequence import Events, Network, NETWORKS, FEATURES, STEPS
+    book = depth(1)["data"]
+    def window(reverse=False, qty=1, price=100):
+        events = Events()
+        for i in range(STEPS-2):
+            book["asks"][-1][1] = qty
+            assert events.append(i, 100.01, book["bids"], book["asks"], None) is None
+        for signed in ((-1, 1) if reverse else (1, -1)):
+            x = events.append(40, 100.01, book["bids"], book["asks"], [39, price, signed])
+        return x
+
+    x = window()
+    assert x[-2] == -1 and x[-FEATURES-2] == 1
+    assert x[39] != window(qty=2)[39]
+    for k in NETWORKS:
+        model = Network(native, k)
+        for other in (window(True), window(qty=2), window(price=100.02)):
+            assert model.predict(x) != model.predict(other)
+
+
+def test_matched_forecasts_use_locked_calls_and_exclude_overlap_gaps_and_late_labels():
+    from research.stream_rl.sequence import MatchedHorizon, PREDICTORS
+    h = MatchedHorizon(5)
+    calls = dict(zip(PREDICTORS, (1., -2., 0.)))
+    h.pending.extend((t, 100., None, calls) for t in (0, 1000, 5100, 7000, 15000))
+    h.mature(5000, 100.01, 1, {})
+    h.mature(6000, 90., 1, {})  # overlapping, train only
+    h.mature(10100, 100., 1, {})  # flat
+    h.mature(12501, 101., 1, {})  # late
+    h.drop()
+    r = h.report(1, None)
+    assert r['tests'] == 2 and r['trained'] == 3 and r['dropped'] == 2
+    assert r['zero_mae'] == pytest.approx(.5)
+    assert r['scores']['split']['mae'] == pytest.approx(.5)
+    assert r['scores']['gru']['mae'] == pytest.approx(2.5)
+    assert r['scores']['tcn']['directions'] == r['scores']['gru']['hits'] == 0
+    assert r['scores']['split']['hits'] == r['scores']['gru']['directions'] == 1
+    assert r['scores']['tcn']['previous_skill'] is None
+
+
+def test_sequence_parallel_windows_checkpoint_and_legacy_parity(native):
+    from research.stream_rl.comparison import Comparison
+    from research.stream_rl.sequence import SequenceTrial, NETWORKS
+    control = Experiment(0, comparison=Comparison())
+    trial = SequenceTrial(native)
+    new = Experiment(0, comparison=Comparison(trial=trial))
+    feed_seconds([control, new], 178)
+    snap = new.snapshot(178900)
+    s = snap['comparison'].pop('sequence')
+    assert snap == control.snapshot(178900)
+    assert s['ready_ms'] - s['started'] >= 60000
+    assert s['books'] == 5 * s['prints'] == 5 * (178 - 5)
+    assert s['books'] + s['prints'] == snap['comparison']['events'] - (178 - 5)
+    assert s['wallets']['hold']['count'] == 1
+    assert all(s['execution_updates'][k] == s['samples'] - 1 > 0 for k in NETWORKS)
+    assert 'weights' not in s and 'execution' not in s
+    for row in s['forecasts']:
+        assert 0 < row['tests'] < row['trained']
+        assert row['last']['issued'] >= s['ready_ms']
+        assert row['last']['settled'] - row['last']['issued'] == row['seconds'] * 1000
+        assert all(r['mae'] is not None for r in row['scores'].values())
+    assert s['forecasts'][0]['scores']['gru']['previous_skill'] is not None
+    for w in s['wallets'].values():
+        assert all(f['ms']-f['decision_ms'] >= 100 and f['decision_ms'] >= s['ready_ms'] for f in w['fills'])
+        assert w['equity'] == pytest.approx(START + w['realized'] + w['open'])
+    old = json.loads(json.dumps(control.checkpoint()))
+    cold = Comparison(old["comparison"], trial=SequenceTrial(native, old["comparison"].get("sequence")))
+    assert not cold.trial.fill_count and cold.execution.data == control.comparison.execution.data
+    saved = json.loads(json.dumps(new.checkpoint(), allow_nan=False))
+    restore = SequenceTrial(native, saved['comparison']['sequence'])
+    assert restore.stats == trial.stats and restore.fill_count == trial.fill_count
+    assert all(restore.nets[k].checkpoint() == trial.nets[k].checkpoint() for k in NETWORKS)
+    assert all(restore.execution[k].data == trial.execution[k].data for k in NETWORKS)
+    assert not restore.predictions and not restore.events.rows
+    assert all(not h.pending and h.data['dropped'] for h in restore.horizons)
+    new.reset()
+    assert not trial.readings and not trial.pending
+    assert all(not e.previous for e in trial.execution.values())
+    assert not trial.report(179000, None)['wallets']['hold']['equity']
+
+
+def test_neural_candle_signals_and_learning_ignore_paper_inventory(native):
+    from research.stream_rl.comparison import Comparison
+    from research.stream_rl.sequence import SequenceTrial, NETWORKS
+    a, b = SequenceTrial(native), SequenceTrial(native)
+    for trial in (a, b):
+        for k in NETWORKS:
+            trial.nets[k].weights[-1] = 5.
+            if trial is b:
+                trial.wallets[k].cash = 0
+    feed_seconds([Experiment(0, comparison=Comparison(trial=t)) for t in (a, b)], 85)
+    for k in NETWORKS:
+        assert a.wallets[k].count and b.wallets[k].blocked and not b.wallets[k].count
+        assert a.signals[k] == b.signals[k]
+        assert sum(row[3] for row in a.signals[k]) > 0
+        assert a.execution[k].data == b.execution[k].data
+        assert a.nets[k].checkpoint() == b.nets[k].checkpoint()

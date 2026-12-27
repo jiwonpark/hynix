@@ -122,8 +122,9 @@ class Execution:
 class Comparison:
     """Use the incumbent's exact decision and fill clocks for all fresh wallets."""
 
-    def __init__(self, saved=None):
+    def __init__(self, saved=None, *, trial=None):
         s = saved or {}
+        self.trial = trial
         self.models = [Horizon(h, s.get("models", {}).get(str(h))) for h in HORIZONS]
         self.execution = Execution(s.get("execution"))
         self.wallets = {k: Wallet(s.get("wallets", {}).get(k))
@@ -135,16 +136,19 @@ class Comparison:
 
     @property
     def fill_count(self):
-        return sum(w.count for w in self.wallets.values())
+        return sum(w.count for w in self.wallets.values()) + (self.trial.fill_count if self.trial else 0)
 
     def checkpoint(self):
         return dict(stats=self.stats, wallets={k: vars(v) for k, v in self.wallets.items()},
                     models={str(m.seconds): dict(m.data, outstanding=len(m.pending))
                             for m in self.models}, execution=self.execution.data,
-                    entry_signals=list(self.signals))
+                    entry_signals=list(self.signals),
+                    **({"sequence": self.trial.checkpoint()} if self.trial else {}))
 
     def cancel(self):
         self.pending = self.execution.previous = None
+        if self.trial:
+            self.trial.cancel()
 
     def suspend(self):
         self.cancel()
@@ -152,8 +156,10 @@ class Comparison:
         self.predictions = [None] * len(self.models)
         for m in self.models:
             m.drop()
+        if self.trial:
+            self.trial.suspend()
 
-    def observe(self, reading, bids, asks, flow, sample):
+    def observe(self, reading, bids, asks, flow, sample, trade=None):
         now, source = reading["ms"], reading["source"]
         if self.stats["started"] is None:
             self.stats["started"] = now
@@ -164,13 +170,20 @@ class Comparison:
             for m in self.models:
                 m.mature(now, mid)
         self.predictions = [m.predict(x) if m.data["trained"] else None for m in self.models]
-        if source == "depth" and (self.issued is None or now - self.issued >= 1000):
+        issue = source == "depth" and (self.issued is None or now - self.issued >= 1000)
+        if issue:
             self.issued = now
             for m, estimate in zip(self.models, self.predictions):
                 m.pending.append((now, mid, x, estimate))
 
-        if None in self.predictions:
-            return
+        if None not in self.predictions:
+            self._evaluate(reading, sample)
+        if self.trial:
+            self.trial.observe(reading, mid, bids, asks, trade, issue,
+                               self.predictions, self.reading, sample)
+
+    def _evaluate(self, reading, sample):
+        now, source = reading["ms"], reading["source"]
         # No wallet, pending order, or fill check before evaluating either row.
         if self.stats["ready_ms"] is None:
             self.stats["ready_ms"] = now
@@ -202,6 +215,8 @@ class Comparison:
             split = replace(step, key=key)
             self.execution.settle(split, forecast)
             self.wallets["split"].execute(split, choices)
+            if self.trial:
+                self.trial.settle(step, split, choices)
 
     def report(self, now, mid):
         execution = self.execution.data
@@ -211,4 +226,5 @@ class Comparison:
                     forecasts=[m.report(p if mid else None)
                                for m, p in zip(self.models, self.predictions)],
                     wallets={k: w.report(mid) for k, w in self.wallets.items()},
-                    entry_signals=[r for r in self.signals if r[0] > now - HISTORY * 1000])
+                    entry_signals=[r for r in self.signals if r[0] > now - HISTORY * 1000],
+                    **({"sequence": self.trial.report(now, mid)} if self.trial else {}))
