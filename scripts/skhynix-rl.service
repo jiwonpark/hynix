@@ -1,0 +1,32 @@
+[Unit]
+Description=ETH public depth and raw trades, paper RL experiment
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+Nice=10
+MemoryMax=96M
+CPUQuota=15%
+StateDirectory=skhynix-rl
+StateDirectoryMode=0700
+RuntimeDirectory=skhynix-rl
+RuntimeDirectoryMode=0755
+UMask=0022
+WorkingDirectory=/opt/skhynix-rl
+ExecStart=/opt/skhynix-rl/venv/bin/python -Bu feed.py --state /var/lib/skhynix-rl/state.json --public /run/skhynix-rl/snapshot.json
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
