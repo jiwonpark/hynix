@@ -9,6 +9,7 @@ from collections import deque
 from pathlib import Path
 
 if __package__:
+    from .encoder_training import PAIRS, RATE, TrainableEncoders, architecture, predict_head
     from .large_moves import conditional_means, grade, learn, logistic, result
     from .multiscale import HORIZONS, LOOKBACKS, Context, Encoders, inputs
     from .paper import (
@@ -24,6 +25,7 @@ if __package__:
     from .sequence import NETWORKS, STEPS, Events
     from .stages import MODELS, NEITHER, UP, auc, predict, separate, update
 else:
+    from encoder_training import PAIRS, RATE, TrainableEncoders, architecture, predict_head
     from large_moves import conditional_means, grade, learn, logistic, result
     from multiscale import HORIZONS, LOOKBACKS, Context, Encoders, inputs
     from paper import (
@@ -41,6 +43,7 @@ else:
 
 ARMS = {f"{k}_{h}": (k, h) for h in HORIZONS for k in NETWORKS}
 MATCHED = {f"{k}_{h}": (k, h) for h in HORIZONS for k in MODELS}
+TUNING = {f"{k}_{h}": (k, h) for h in HORIZONS for k in PAIRS}
 MAX_DELAY = 1000
 
 
@@ -161,15 +164,19 @@ class Readout:
             d["updates"][y] += 1
             d["totals"][y] += net
             d["interrupted"] += int(interrupted)
-            for k in NETWORKS:
-                if self.staged:
-                    update(d["weights"][k], x[k], y)
-                    continue
-                # Bounded normalized step on the original, pre-outcome features.
-                rate = 0.025 / max(1.0, sum(v * v for v in x[k]))
-                learn(d["weights"][k], x[k], y, rate)
-            if not self.staged:
-                self.refresh()
+            self.train(x, y)
+
+    def train(self, x, y):
+        d = self.data
+        for k in NETWORKS:
+            if self.staged:
+                update(d["weights"][k], x[k], y)
+                continue
+            # Bounded normalized step on the original, pre-outcome features.
+            rate = 0.025 / max(1.0, sum(v * v for v in x[k]))
+            learn(d["weights"][k], x[k], y, rate)
+        if not self.staged:
+            self.refresh()
 
     def report(self, current):
         d = self.data
@@ -209,6 +216,34 @@ class Readout:
             last=d["last"],
             scores=scores,
         )
+
+
+class EncoderReadout(Readout):
+    """Score incumbent two-stage and joint forecasts against their trainable twins."""
+
+    def __init__(self, seconds, params, saved, encoders, joint, paired):
+        self.adaptive = encoders
+        initial = {
+            **joint.data["weights"],
+            **{"split_" + k: v for k, v in paired.data["weights"].items()},
+        }
+        super().__init__(seconds, params, saved, initial)
+        if not saved:
+            for k in MODELS:
+                self.data["scores"]["adaptive_" + k] = dict(self.data["scores"][k])
+
+    def forecast(self, original, features, example, means):
+        calls = dict(original[1])
+        for key in MODELS:
+            x = inputs(features[key], self.params["models"][architecture(key)])
+            calls["adaptive_" + key] = predict_head(key, self.data["weights"][key], x)
+        return example, calls, {k: expected(means, p) for k, p in calls.items()}
+
+    def train(self, example, y):
+        for key in MODELS:
+            self.adaptive.train(
+                key, self.data["weights"][key], self.params["models"][architecture(key)], *example, y
+            )
 
 
 class PaperRun:
@@ -307,7 +342,9 @@ class PaperRun:
             reading=self.reading if current else None,
             id=self.bundle["id"],
             stride_s=self.bundle["stride_s"],
-            history={k: self.bundle[k] for k in ("train", "validation", "test", "heldout")},
+            history={k: self.bundle[k] for k in ("train", "validation", "test", "heldout")}
+            if "heldout" in self.bundle
+            else None,
             forecasts=[head.report(current[h] if current else None) for h, head in self.heads.items()],
             exits=self.exits,
             wallets={k: w.report(mid) for k, w in self.wallets.items()},
@@ -320,12 +357,15 @@ class PaperRun:
 class HorizonTrial(PaperRun):
     """One shared decision per eligible closed second, with optional matched wallets."""
 
-    def __init__(self, lib, base, bundle, saved=None, stages=None):
+    def __init__(self, lib, base, bundle, saved=None, stages=None, tune=False):
         state = saved or {}
         self.encoders = Encoders(lib, base)
         self.context = Context()
         self.raw = deque(maxlen=STEPS + 1)
         self.paired = None
+        self.tuning = None
+        if (tune and stages is None) or ("tuning" in state and not tune):
+            raise ValueError("encoder comparison requires the paired experiment")
         if stages is None and "paired" in state:
             raise ValueError("missing two-stage package for saved experiment")
 
@@ -345,21 +385,45 @@ class HorizonTrial(PaperRun):
             pair = state.get("paired", {})
             metadata = dict(bundle, id=stages["id"], heldout=stages["heldout"])
             self.paired = PaperRun(metadata, pair, MATCHED, heads(pair, stages["stats"]))
+        if tune:
+            saved_run = state.get("tuning", {})
+            version = dict(id="encoder-v1-" + stages["id"], stride_s=bundle["stride_s"])
+            self.adaptive = TrainableEncoders(
+                lib, self.encoders, saved_run["encoders"] if saved_run else None
+            )
+            readouts = {
+                h: EncoderReadout(
+                    int(h),
+                    bundle["stats"][h],
+                    saved_run["heads"][h] if saved_run else None,
+                    self.adaptive,
+                    head,
+                    self.paired.heads[h],
+                )
+                for h, head in self.heads.items()
+            }
+            self.tuning = PaperRun(version, saved_run, TUNING, readouts)
 
     @property
     def fill_count(self):
-        return super().fill_count + (self.paired.fill_count if self.paired else 0)
+        return super().fill_count + sum(r.fill_count for r in (self.paired, self.tuning) if r)
 
     def checkpoint(self):
         state = super().checkpoint()
         if self.paired:
             state["paired"] = self.paired.checkpoint()
+        if self.tuning:
+            state["tuning"] = dict(self.tuning.checkpoint(), encoders=self.adaptive.checkpoint())
         return state
 
     def report(self, now, mid):
         data = super().report(now, mid)
         if self.paired:
             data["paired"] = self.paired.report(now, mid)
+        if self.tuning:
+            data["tuning"] = dict(
+                self.tuning.report(now, mid), encoders=deepcopy(self.adaptive.stats), max_step=RATE
+            )
         return data
 
     def suspend(self):
@@ -367,11 +431,15 @@ class HorizonTrial(PaperRun):
         self.raw.clear()
         if self.paired:
             self.paired.suspend()
+        if self.tuning:
+            self.tuning.suspend()
 
     def settle(self, now, bids, asks):
         super().settle(now, bids, asks)
         if self.paired:
             self.paired.settle(now, bids, asks)
+        if self.tuning:
+            self.tuning.settle(now, bids, asks)
 
     def observe(self, now, source, bids, asks, trade):
         if source == "candle":
@@ -391,6 +459,9 @@ class HorizonTrial(PaperRun):
     def decide(self, now, window):
         context = self.context.features(now // 1000)
         channels = self.encoders.features(window, context)
+        self.predict(now, window, context, channels)
+
+    def predict(self, now, window, context, channels):
         calls = {h: head.predict(channels) for h, head in self.heads.items()}
         reading = dict(ms=now, source="candle", coverage=context[::7])
         self.issue(now, reading, calls)
@@ -399,3 +470,12 @@ class HorizonTrial(PaperRun):
                 h: head.compare(calls[h], self.heads[h].means) for h, head in self.paired.heads.items()
             }
             self.paired.issue(now, reading, paired)
+        if self.tuning:
+            # One immutable event tensor and context shared by all delayed horizons.
+            example = (window, context)
+            features = {key: self.adaptive.encode(key, *example) for key in MODELS}
+            comparison = {
+                h: head.forecast(paired[h], features, example, self.heads[h].means)
+                for h, head in self.tuning.heads.items()
+            }
+            self.tuning.issue(now, reading, comparison)

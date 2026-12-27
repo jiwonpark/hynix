@@ -44,7 +44,7 @@ void heads(const double* w, const double* hidden, double* out, int index,
 }
 
 void gru(const double* w, const double* input, double* out, int index, double* grad,
-         double* encoding) {
+         double* encoding, const double* upstream) {
     constexpr int N = F + H;
     struct Cell {
         double x[N], reset_x[N], z[H], r[H], n[H];
@@ -73,8 +73,12 @@ void gru(const double* w, const double* input, double* out, int index, double* g
         std::copy_n(state, H, encoding);
         return;
     }
-    heads(w + Gru, state, out, index, grad ? grad + Gru : nullptr, dh);
-    if (index < 0) return;
+    if (upstream) {
+        std::copy_n(upstream, H, dh);
+    } else {
+        heads(w + Gru, state, out, index, grad ? grad + Gru : nullptr, dh);
+        if (index < 0) return;
+    }
 
     for (int t = T - 1; t >= 0; --t) {
         const Cell& c = cells[t];
@@ -98,7 +102,7 @@ void gru(const double* w, const double* input, double* out, int index, double* g
 // of the final time point. At layer l, adjacent inputs represent positions
 // 2^l apart in the original sequence. Each layer shares a single filter bank.
 void tcn(const double* w, const double* input, double* out, int index, double* grad,
-         double* encoding) {
+         double* encoding, const double* upstream) {
     double y[Layers][T/2*H], dy[Layers][T/2*H]{};
     for (int l = 0; l < Layers; ++l) {
         const int width = 2 * (l ? H : F);
@@ -114,8 +118,12 @@ void tcn(const double* w, const double* input, double* out, int index, double* g
         std::copy_n(y[Layers-1], H, encoding);
         return;
     }
-    heads(w + Tcn, y[Layers-1], out, index, grad ? grad + Tcn : nullptr, dy[Layers-1]);
-    if (index < 0) return;
+    if (upstream) {
+        std::copy_n(upstream, H, dy[Layers-1]);
+    } else {
+        heads(w + Tcn, y[Layers-1], out, index, grad ? grad + Tcn : nullptr, dy[Layers-1]);
+        if (index < 0) return;
+    }
     for (int l = Layers - 1; l >= 0; --l) {
         const int width = 2 * (l ? H : F);
         const int offset = l ? First + (l-1)*Hidden : 0;
@@ -160,14 +168,46 @@ extern "C" void forward(int kind, const double* w, const double* x, double* out,
                         int index, double* grad) {
     if (index < -1 || index >= K) return;
     if (index >= 0) std::fill_n(grad, (kind ? Tcn : Gru) + Head, 0.);
-    (kind ? tcn : gru)(w, x, out, index, grad, nullptr);
+    (kind ? tcn : gru)(w, x, out, index, grad, nullptr, nullptr);
 }
 
 // Reuse the frozen pretrained representation for the five new readouts.
 extern "C" int representation(int kind, const double* w, const double* x, double* out, int width) {
     if (width != H) return 0;
-    (kind ? tcn : gru)(w, x, nullptr, -1, nullptr, out);
+    (kind ? tcn : gru)(w, x, nullptr, -1, nullptr, out, nullptr);
     return H;
+}
+
+// Backpropagate a loss on the last hidden state, bypassing the legacy heads.
+extern "C" int encoder_gradient(int kind, const double* w, const double* x,
+                                const double* upstream, int width, double* grad) {
+    if (width != H || (kind != 0 && kind != 1)) return 0;
+    const int size = kind ? Tcn : Gru;
+    std::fill_n(grad, size, 0.);
+    (kind ? tcn : gru)(w, x, nullptr, -1, grad, nullptr, upstream);
+    return size;
+}
+
+// Keep a bounded step and report displacement from the shared starting point.
+extern "C" double encoder_step(int kind, double* w, const double* x,
+                               const double* upstream, int width, double rate,
+                               const double* initial, double* distance) {
+    double grad[Max];
+    const int n = encoder_gradient(kind, w, x, upstream, width, grad);
+    if (!n || !std::isfinite(rate) || rate <= 0) return -1;
+    double squared = 0.;
+    for (int i = 0; i < n; ++i) squared += grad[i] * grad[i];
+    if (!std::isfinite(squared)) return -1;
+    const double norm = std::sqrt(squared);
+    const double step = rate / std::max(1., norm);
+    double drift = 0.;
+    for (int i = 0; i < n; ++i) {
+        w[i] -= step * grad[i];
+        const double delta = w[i] - initial[i];
+        drift += delta * delta;
+    }
+    *distance = std::sqrt(drift);
+    return step * norm;
 }
 
 extern "C" void train_one(int kind, double* w, const double* x, int index, double target) {

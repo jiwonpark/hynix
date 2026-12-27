@@ -960,3 +960,140 @@ def test_two_stage_upgrade_signals_inventory_delayed_labels_and_gaps(native):
     assert a.paired.signals == b.paired.signals
     assert a.paired.stats["signals"]["split_gru_60"] == 2
     assert a.paired.wallets["split_gru_60"].closed == 1 and not b.paired.fill_count
+
+
+def make_tuning(native, saved=None):
+    from research.stream_rl.horizon_trial import load_bundle, HorizonTrial
+    from research.stream_rl.large_moves import pretrained_bundle
+    from research.stream_rl.stages import load_stages
+
+    base = pretrained_bundle()
+    bundle = load_bundle(base)
+    return HorizonTrial(native, base, bundle, saved, load_stages(bundle), tune=True)
+
+
+@pytest.mark.parametrize("key", ["gru", "split_gru", "tcn", "split_tcn"])
+def test_encoder_loss_gradients_and_bounded_update(native, key):
+    import ctypes
+    import math
+    import random
+    from research.stream_rl.encoder_training import RATE, architecture, hidden_gradient, predict_head
+    from research.stream_rl.multiscale import inputs
+    from research.stream_rl.sequence import Window
+
+    model = make_tuning(native)
+    adaptive = model.adaptive
+    name = architecture(key)
+    net = adaptive.models[key]
+    head = model.tuning.heads["900"]
+    params = head.params["models"][name]
+    weights = head.data["weights"][key]
+    rng = random.Random(52)
+    window = Window(*(rng.uniform(-.4, .4) for _ in Window()))
+    context = [0.] * 21
+
+    def features():
+        return inputs(adaptive.encode(key, window, context), params)
+
+    def loss(y):
+        return -math.log(predict_head(key, weights, features())[y])
+
+    for outcome in [0, 1, 2]:
+        dh = hidden_gradient(key, weights, features(), params, outcome)
+        grad = (ctypes.c_double * net.size)()
+        size = native.encoder_gradient(net.kind, net.weights, window, dh, len(dh), grad)
+        assert size == net.size - 45
+        offset = 0
+        for n in ([448]*3 if name == 'gru' else [760]+[136]*4):
+            i = max(range(offset, offset+n), key=lambda j: abs(grad[j]))
+            w = net.weights[i]
+            net.weights[i] = w + 1e-5
+            hi = loss(outcome)
+            net.weights[i] = w - 1e-5
+            lo = loss(outcome)
+            net.weights[i] = w
+            assert abs(grad[i]) > 1e-10
+            assert grad[i] == pytest.approx((hi-lo)/2e-5, rel=1e-4, abs=1e-8)
+            offset += n
+    old = loss(0)
+    before = list(net.weights)
+    adaptive.train(key, weights, params, window, context, 0)
+    assert loss(0) < old
+    assert net.weights[-45:] == before[-45:]
+    assert 0 < math.dist(net.weights, before) <= RATE+1e-12
+    assert math.dist(net.weights, before) == pytest.approx(adaptive.stats[key]["distance"])
+    assert list(model.encoders.models[name].weights) == before
+    assert all(v["steps"] == int(k == key) for k,v in adaptive.stats.items())
+
+
+def test_live_encoders_clone_current_heads_then_score_common_forecasts(native):
+    from research.stream_rl.stages import MODELS
+    from research.stream_rl.sequence import Window
+    old = make_staged(native)
+    old.heads["60"].data["weights"]["gru"][0][0] += .7
+    old.paired.heads["60"].data["weights"]["tcn"]["direction"][0] -= .2
+    original = json.dumps(old.checkpoint())
+    trial = make_tuning(native, json.loads(original))
+    other = make_tuning(native, json.loads(original))
+    for w in other.tuning.wallets.values():
+        w.cash = 0
+    for t in (trial, other):
+        t.decide(1000, Window())
+        r = t.report(1000, 100.)
+        assert len(r["tuning"]["wallets"]) == 40
+        for f,p in zip(r["tuning"]["forecasts"],r["paired"]["forecasts"]):
+            for k in MODELS:
+                assert f["scores"][k]["p"] == p["scores"][k]["p"]
+                assert f["scores"][k] == f["scores"]["adaptive_"+k]
+        t.settle(1100, [(100.,1)], [(100.01,1)])
+        t.suspend()
+        t.settle(61099, [(101.,1)], [(101.01,1)])
+        assert not any(a["steps"] for a in t.adaptive.stats.values())
+        t.settle(61100, [(101.,1)], [(101.01,1)])
+        head = t.tuning.heads["60"]
+        assert head.data["interrupted"] == 1
+        assert head.data["checks"] == [1,0,0]
+        for k in MODELS:
+            assert head.data["last"]["calls"][k] == r["tuning"]["forecasts"][0]["scores"][k]["p"]
+            assert head.data["scores"][k] == head.data["scores"]["adaptive_"+k]
+        t.settle(182001, [(102.,1)], [(102.01,1)])
+        assert t.tuning.heads["180"].data["dropped"] == 1
+        assert all(a["steps"] == 1 for a in t.adaptive.stats.values())
+        t.tuning.heads["60"].data["weights"]["split_tcn"]["move"][0] = 100.
+        t.tuning.heads["60"].data["weights"]["split_tcn"]["direction"][0] = 100.
+        for stamp in (183000, 184000):
+            t.decide(stamp, Window())
+            t.settle(stamp+100, [(100.,1)], [(100.01,1)])
+    assert trial.tuning.signals == other.tuning.signals
+    assert trial.tuning.stats["signals"]["adaptive_split_tcn_60"] == 2
+    assert trial.tuning.wallets["adaptive_split_tcn_60"].count == 1
+    assert not other.tuning.fill_count
+
+
+def test_encoder_checkpoint_preserves_incumbents_all_horizons_and_predictions(native):
+    from research.stream_rl.stages import MODELS
+    previous, learning = make_staged(native), make_tuning(native)
+    feed_seconds([Experiment(0,horizons=t) for t in (previous, learning)], 941)
+    public = learning.report(941900, 100.)
+    run = public.pop("tuning")
+    assert public == previous.report(941900, 100.)
+    assert "weights" not in json.dumps(run, allow_nan=False)
+    total = sum(sum(f["updates"]) for f in run["forecasts"])
+    for f,p in zip(run["forecasts"], public["paired"]["forecasts"]):
+        assert f["tests"] > 0 and f["checks"] == p["checks"]
+        assert sum(f["updates"])+f["pending"]+f["dropped"] == run["issued"]
+        for k in MODELS:
+            assert f["scores"][k] == p["scores"][k]
+            assert f["scores"]["adaptive_"+k]["p"] != f["scores"][k]["p"]
+            assert run["encoders"][k]["steps"] == total
+            assert run["encoders"][k]["distance"] > 0
+    saved = json.dumps(learning.checkpoint(),allow_nan=False)
+    restored = make_tuning(native, json.loads(saved))
+    assert restored.adaptive.checkpoint() == learning.adaptive.checkpoint()
+    assert restored.tuning.stats == learning.tuning.stats
+    for h,head in learning.tuning.heads.items():
+        new = restored.tuning.heads[h]
+        assert new.data["weights"] == head.data["weights"]
+        assert new.data["dropped"] == head.data["dropped"] + len(head.queue)
+    with pytest.raises(ValueError):
+        make_staged(native, json.loads(saved))

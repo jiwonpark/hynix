@@ -1376,3 +1376,39 @@ Brier error and hits accumulate since the paired start. AUC uses the most
 recent 100 disjoint checks per horizon and is unavailable until both relevant
 classes occur in that window. Mark interruptions, late drops and pending
 observations separately. Never substitute zero for an unobserved score.
+
+### Learning versus frozen encoders
+
+The encoder comparison copies the running joint and two-stage GRU and TCN
+predictions as frozen-encoder controls. Each adaptive model starts from the
+same encoder parameters and a private copy of the current prediction layers.
+Both sides continue to learn in their prediction layers. Each of the four
+adaptive encoders shares its representation across the five horizons. No
+encoder writes into another model. Forty new simulated wallets start together
+with the existing quote delay, cost, signal and execution rules. The earlier
+experiments retain their wallets and scores.
+
+Store one 32-event tensor and the original market summaries per issued
+timestamp, shared across horizons. Score the saved forecast first. When
+a valid endpoint arrives, recompute the training gradients on those original
+inputs at current parameters. Differentiate through the clipped input scaling
+and all GRU gates or TCN layers. For the joint model use three-class cross
+entropy. For two-stage training use binary cross entropy on movement, adding
+the conditional direction loss only for a realized cost-covering move. A
+quiet outcome can change the shared encoder even though the direction layer
+receives no direct update. Keep the prediction-layer learning rule identical
+to the control. Cap the L2 norm of each encoder step at 0.0005. Show cumulative
+step counts and L2 distance from the starting encoder, separately from
+forecast quality. Persist all weights and counters in the private checkpoint.
+
+For offline evaluation, build the current native library and use the existing
+five-horizon cache and raw input archives. Each test date starts with the
+original pretrained weights. Replay in receipt order on the ten-second grid,
+learning only after the appropriate delayed endpoints and scoring disjoint
+windows. The replay checks its original quote and class alignment. Its
+execution opportunities are restricted to the sampled grid. Report signal
+counts separately from simulated fills, realized P&L and open positions.
+
+```sh
+python3 -m research.stream_rl.replay_encoders "$work" "$work/cache" "$work/native_sequence.so" "$work/encoder-replay.json"
+```

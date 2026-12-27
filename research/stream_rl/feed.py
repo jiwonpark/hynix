@@ -88,7 +88,7 @@ async def run(state, public):
     large = LargeMoves(lib, sequence.get("large"), bundle=base)
     trial = SequenceTrial(lib, sequence, large=large)
     joint = load_bundle(base)
-    horizons = HorizonTrial(lib, base, joint, (saved or {}).get("horizons"), load_stages(joint))
+    horizons = HorizonTrial(lib, base, joint, (saved or {}).get("horizons"), load_stages(joint), tune=True)
     exp = Experiment(now_ms(), saved, comparison=Comparison(previous, trial=trial), horizons=horizons)
     delay = 1
     checkpoints = Checkpoints(state)
