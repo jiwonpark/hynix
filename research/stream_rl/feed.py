@@ -9,7 +9,12 @@ import time
 
 import aiohttp
 
-from paper import Experiment, STREAMS
+if __package__:
+    from .comparison import Comparison
+    from .paper import Experiment, STREAMS
+else:
+    from comparison import Comparison
+    from paper import Experiment, STREAMS
 
 URL = "wss://data-stream.binance.vision/stream?streams=" + "/".join(STREAMS)
 
@@ -29,7 +34,8 @@ def publish(path, obj, durable=False):
 
 
 async def run(state, public):
-    exp = Experiment(now_ms(), json.loads(state.read_text()) if state.exists() else None)
+    saved = json.loads(state.read_text()) if state.exists() else None
+    exp = Experiment(now_ms(), saved, comparison=Comparison(saved and saved.get("comparison")))
     delay = 1
     checkpoint = last_publish = last_fills = 0
     try:
@@ -50,7 +56,7 @@ async def run(state, public):
                             exp.ingest(frame.json(), now)
                             if now - opened > 30000:
                                 delay = 1
-                            fills = exp.online.count + exp.frozen.count
+                            fills = exp.fill_count
                             if fills != last_fills or now - checkpoint >= 15000:
                                 publish(state, exp.checkpoint(), durable=True)
                                 last_fills, checkpoint = fills, now

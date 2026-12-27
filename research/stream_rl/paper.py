@@ -73,15 +73,13 @@ class Step:
     ms: int = 0
 
 
-def learn(table, old, new):
+def backup_values(old, new, before, after):
     """One transition trains all four choices without reading either paper wallet.
 
     Assume our tiny simulated trade leaves the next book unchanged. Buying
     crosses asks, selling crosses bids. Each target earns its own mid-to-mid
     change and bootstraps from the best next action for that inventory.
     """
-    before = table.get(old.key, prior(old.key))
-    after = table.get(new.key, prior(new.key))
     discount = 0.99 ** ((new.ms - old.ms) / 1000)
     cash = discount * max(after[:2])
     move = 1e4 * (new.mid / old.mid - 1)
@@ -89,8 +87,22 @@ def learn(table, old, new):
     buy = 1e4 * (old.buy / old.mid - 1) + FEE_BP * old.buy / old.mid
     sell = 1e4 * (1 - old.sell / old.mid) + FEE_BP * old.sell / old.mid
     backup = (cash, held - buy, cash - sell, held)
-    table[old.key] = [a + 0.04 * (b - a) for a, b in zip(before, backup)]
-    return (0.0, move - buy, -sell, move)
+    updated = [a + 0.04 * (b - a) for a, b in zip(before, backup)]
+    return updated, (0.0, move - buy, -sell, move)
+
+
+def learn(table, old, new):
+    before = table.get(old.key, prior(old.key))
+    after = table.get(new.key, prior(new.key))
+    table[old.key], rewards = backup_values(old, new, before, after)
+    return rewards
+
+
+def record_signal(history, now, source):
+    second = now // 1000 * 1000
+    if not history or history[-1][0] != second:
+        history.append([second, 0, 0, 0])
+    history[-1][{"depth": 1, "trade": 2, "candle": 3}[source]] += 1
 
 
 class Wallet:
@@ -143,10 +155,11 @@ def sign(x):
 
 
 class Experiment:
-    def __init__(self, now, saved=None):
+    def __init__(self, now, saved=None, *, comparison=None):
         if saved is not None and saved.get("version") != VERSION:
             raise ValueError("incompatible paper checkpoint")
-        self.data = saved if saved is not None else dict(
+        self.comparison = comparison
+        self.data = {k: v for k, v in saved.items() if k != "comparison"} if saved is not None else dict(
             version=VERSION, started=now, q={}, updates=0, books=0, prints=0,
             candles=0, events=0, signals=0, samples=0, gaps=0,
             book_id=0, trade_id=0, trade_ms=0, close_ms=0,
@@ -158,6 +171,8 @@ class Experiment:
         self.reset()
 
     def reset(self):
+        if self.comparison:
+            self.comparison.suspend()
         self.bids = self.asks = []
         self.tape = deque(maxlen=24)
         self.flow = deque()
@@ -167,7 +182,18 @@ class Experiment:
 
     def checkpoint(self):
         return {**self.data, "online": vars(self.online), "frozen": vars(self.frozen),
+                **({"comparison": self.comparison.checkpoint()} if self.comparison else {}),
                 "bars": list(self.bars), "entry_signals": list(self.signals)}
+
+    @property
+    def fill_count(self):
+        return (self.online.count + self.frozen.count
+                + (self.comparison.fill_count if self.comparison else 0))
+
+    def _pause(self):
+        self.pending = self.previous = self.reading = None
+        if self.comparison:
+            self.comparison.suspend()
 
     def waiting(self, now):
         if not self.book_ms or not 0 <= now - self.book_ms <= 1000:
@@ -182,7 +208,7 @@ class Experiment:
         stream, payload = message["stream"], message["data"]
         d = self.data
         if self.waiting(now):
-            self.pending = self.previous = self.reading = None
+            self._pause()
         if stream == BOOK:
             seq = int(payload["lastUpdateId"])
             if seq <= d["book_id"]:
@@ -233,7 +259,7 @@ class Experiment:
         while self.flow and self.flow[0][0] < now - 3000:
             self.flow.popleft()
         if self.waiting(now):
-            self.pending = self.previous = self.reading = None
+            self._pause()
             return
         if source == "depth":
             self._settle(now)
@@ -247,6 +273,8 @@ class Experiment:
         buy, sell = vwap(self.asks), vwap(self.bids)
         if now - step.decision_ms > 1000 or not buy or not sell:
             self.previous = None
+            if self.comparison:
+                self.comparison.cancel()
             self.data["gaps"] += 1
             return
         step.ms, step.buy, step.sell = now, buy, sell
@@ -259,6 +287,8 @@ class Experiment:
         self.previous = step
         self.online.execute(step, step.online)
         self.frozen.execute(step, step.frozen)
+        if self.comparison:
+            self.comparison.settle(step)
 
     def _evaluate(self, now, source):
         d = self.data
@@ -277,15 +307,15 @@ class Experiment:
             # Lossless counts per receipt second for chart aggregation. Every
             # qualifying event counts, even when an earlier fill is pending.
             d["signals"] += 1
-            second = now // 1000 * 1000
-            if not self.signals or self.signals[-1][0] != second:
-                self.signals.append([second, 0, 0, 0])
-            self.signals[-1][{"depth": 1, "trade": 2, "candle": 3}[source]] += 1
-        if not self.pending and now - self.sample_ms >= SAMPLE_MS:
+            record_signal(self.signals, now, source)
+        sample = not self.pending and now - self.sample_ms >= SAMPLE_MS
+        if sample:
             self.pending = Step(key, now, source, choice, targets(prior(key)))
             self.sample_ms = now
             d["samples"] += 1
             d["by_source"][source] += 1
+        if self.comparison:
+            self.comparison.observe(self.reading, self.bids, self.asks, self.flow, sample)
 
     def snapshot(self, now, error=""):
         status = error or self.waiting(now)
@@ -300,4 +330,5 @@ class Experiment:
                 "bids": self.bids if not status else [], "asks": self.asks if not status else [],
                 "tape": list(self.tape), "bars": list(self.bars),
                 "entry_signals": [r for r in self.signals if r[0] > now - HISTORY * 1000],
-                "online": self.online.report(mid), "frozen": self.frozen.report(mid)}
+                "online": self.online.report(mid), "frozen": self.frozen.report(mid),
+                **({"comparison": self.comparison.report(now, mid)} if self.comparison else {})}
