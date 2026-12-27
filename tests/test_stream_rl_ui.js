@@ -60,3 +60,36 @@ vm.runInContext('data=payload;ledger()',ctx);
 assert.match($('fills').innerHTML,/No simulated fills/);
 assert.match(script,/aggregate\(data\.bars,data\.comparison\.entry_signals,seconds\)/);
 console.log('Forecast error, flat baselines, matched wallets, warmup and separate fees passed');
+
+const scores={
+  gru:{prediction:.3,mae:.5,directions:5,hits:4,previous_skill:-5,recent_skill:18},
+  tcn:{prediction:-.17,mae:1.5,directions:0,hits:0,previous_skill:null,recent_skill:0},
+  split:{prediction:-.9,mae:1,directions:10,hits:3,previous_skill:4,recent_skill:-7},
+};
+const sequence=payload.comparison.sequence={
+  forecasts:forecasts.map(f=>({...f,scores})),signals:{gru:5,tcn:2,original:3,split:0},
+  wallets:{...wallets,gru:{...wallet,equity:1001,fees:1,count:1},tcn:wallet},
+  books:1000,prints:2000,steps:32,buffered:32,execution_updates:{gru:90,tcn:90},samples:91
+};
+ctx.scorecard(payload);
+assert.match($('neuralQ').textContent,/wait/);
+assert.equal($('contest').innerHTML,'');
+sequence.ready_ms=70000;
+sequence.readings={gru:{ms:75000,source:'trade',entry:true,exit:false}};
+ctx.scorecard(payload);
+assert.match($('models').innerHTML,/GRU.+\+50\.0%.+80\.0% \(4\/5\).+-5\.0%.+\+18\.0%/);
+assert.match($('models').innerHTML,/TCN.+-50\.0%/);
+assert.equal($('contest').innerHTML.match(/<tr /g).length,5);
+assert.match($('contest').innerHTML,/GRU.+\+1\.0000.+\+2\.0000/);
+assert.match($('balances').innerHTML,/Buy.+Hold/);
+assert.match($('neuralSource').textContent,/trade/);
+assert.equal($('allErrors').innerHTML.match(/<tr>/g).length,5);
+vm.runInContext('ahead=60;scorecard(data)',ctx);
+assert.match($('checked').textContent,/60s ahead/);
+assert.doesNotMatch($('models').innerHTML,/NaN|Infinity|undefined|[+-]50\.0%/);
+$('fillsMode').value='seq-gru';
+vm.runInContext('ledger()',ctx);
+assert.match($('ledgerInfo').textContent,/of 1 fills/);
+assert.match(script,/aggregate\(data\.bars,data\.comparison\.sequence\.entry_signals\[marker\],seconds\)/);
+assert.match(script,/Sequence trial unavailable/);
+console.log('GRU, TCN and linear matched checks, recent skill, balances, signal sources and ledger passed');

@@ -55,22 +55,29 @@ tr:last-child td{border-bottom:0}
 .readings{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}
 .readings b{display:block;font-size:17px;font-weight:500}
 #comparison{margin-bottom:12px}
-#trial{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:14px;margin-bottom:14px}
-#trial table{font-size:12px}
-#trial td,#trial th{padding:6px}
-#trial td:first-child,#trial th:first-child{padding-left:0;position:sticky;left:0;background:var(--panel)}
-#trial .note{margin-top:7px}
-#trial .blue{font-weight:600}
-#trial .summary{font-size:15px;margin:6px 0 0}
-#trial .headline{min-height:26px}
-#trial details{margin-top:9px;border:0;border-top:1px solid var(--line);border-radius:0;padding:8px 0 0;font-size:12px}
-#trial summary{color:var(--blue)}
+.trial{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:14px;margin-bottom:14px}
+.trial table{font-size:12px}
+.trial td,.trial th{padding:6px}
+.trial td:first-child,.trial th:first-child{padding-left:0;position:sticky;left:0;background:var(--panel)}
+.trial .note{margin-top:7px}
+.trial .blue{font-weight:600}
+.trial .summary{font-size:15px;margin:6px 0 0}
+.trial .headline{min-height:26px}
+.trial details{margin-top:9px;border:0;border-top:1px solid var(--line);border-radius:0;padding:8px 0 0;font-size:12px}
+.trial summary{color:var(--blue)}
 #trial [data-key="split"] td{font-weight:600;color:var(--blue)}
 #trial [data-key="split"] td.down{color:var(--down)}
 #trial [data-key="split"] td.up{color:var(--up)}
-#trial select,#fillsMode{font:inherit;font-size:13px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:6px}
+.trial select,#fillsMode{font:inherit;font-size:13px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:6px}
+.trial[hidden]{display:none}
+#runs{margin-bottom:12px}
+#horizons{gap:4px}
+#horizons button{font-size:12px;padding:4px 9px}
+#models td:first-child,#contest [data-key="gru"] td:first-child,#contest [data-key="tcn"] td:first-child{font-weight:600;color:var(--blue)}
+#models tr:nth-child(2) td:first-child,#contest [data-key="tcn"] td:first-child{color:var(--gold)}
+#models tr:last-child td:first-child{font-weight:400;color:var(--text)}
 .trialHeader{margin:18px 0 9px}
-@media(max-width:1260px){#trial{grid-template-columns:1fr}}
+@media(max-width:1260px){.trial{grid-template-columns:1fr}}
 #ledger{max-height:250px}
 summary{cursor:pointer;font-weight:500}
 details{margin-top:14px}
@@ -94,7 +101,62 @@ footer{margin-top:17px}
 </div>
 <div id="alert" hidden role="alert"></div>
 <div id="data">
-<div id="trial">
+<div id="runs" class="row">
+  <div class="tools" aria-label="Comparison window">
+    <button id="sequenceMode" aria-pressed="true">GRU · TCN · Linear</button>
+    <button id="classicMode" aria-pressed="false">Original vs split</button>
+  </div>
+  <small id="inputInfo">Waiting for order book and trade sequence</small>
+</div>
+<div id="sequence" class="trial">
+  <section>
+    <div class="row headline">
+      <h2>Price prediction</h2>
+      <div id="horizons" class="tools" aria-label="Forecast horizon">
+        <button data-ahead="1" aria-pressed="true">1s</button>
+        <button data-ahead="5" aria-pressed="false">5s</button>
+        <button data-ahead="15" aria-pressed="false">15s</button>
+        <button data-ahead="30" aria-pressed="false">30s</button>
+        <button data-ahead="60" aria-pressed="false">60s</button>
+      </div>
+    </div>
+    <div id="checked" class="note"></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Model</th><th>Now · bp</th><th>MAE</th><th>Skill</th><th>Direction</th><th>Prior 50</th><th>Last 50</th></tr></thead>
+      <tbody id="models"></tbody>
+    </table></div>
+    <div class="note">Positive skill means lower mean absolute error (MAE) than predicting no move. Prior and last compare two sets of 50 checks. Direction excludes flat moves and zero calls.</div>
+    <div class="note" id="learned"></div>
+    <details><summary>All horizons and latest scored outcomes</summary>
+      <div class="scroll"><table>
+        <thead><tr><th>Ahead</th><th>Checks</th><th>GRU MAE</th><th>TCN MAE</th><th>Linear MAE</th><th>Zero MAE</th><th>Trained</th><th>Dropped</th></tr></thead>
+        <tbody id="allErrors"></tbody>
+      </table></div>
+      <div class="scroll"><table>
+        <thead><tr><th>Ahead</th><th>Issued · KST</th><th>Scored · KST</th><th>GRU</th><th>TCN</th><th>Linear</th><th>Move</th></tr></thead>
+        <tbody id="allCalls"></tbody>
+      </table></div>
+      <div class="note">All errors, saved calls and moves are in basis points. The three models share the same non-overlapping checks at each horizon. Training can use overlapping outcomes. Late and interrupted labels are dropped.</div>
+    </details>
+  </section>
+  <section>
+    <div class="row headline"><h2>Paper results · USDT</h2><small id="sequenceStart">Warming up</small></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Policy</th><th>Net P&amp;L</th><th>Gross</th><th>Fees</th><th>ETH</th><th>Signals</th><th>Fills</th><th>Closed</th></tr></thead>
+      <tbody id="contest"></tbody>
+    </table></div>
+    <div class="note" id="terms"></div>
+    <div class="note" id="neuralQ"></div>
+    <details><summary>Balances and execution decisions</summary>
+      <div class="scroll"><table>
+        <thead><tr><th>Policy</th><th>Cash</th><th>Open P&amp;L</th><th>Realized</th><th>Equity</th><th>From cash</th><th>Holding ETH</th></tr></thead>
+        <tbody id="balances"></tbody>
+      </table></div>
+      <div id="neuralSource" class="note"></div>
+    </details>
+  </section>
+</div>
+<div id="trial" class="trial" hidden>
   <section>
     <div class="row headline"><h2>Price prediction</h2><small id="forecastTime">Waiting for the first forecast</small></div>
     <div class="scroll"><table>
@@ -149,9 +211,11 @@ footer{margin-top:17px}
       </div>
     </div>
     <div class="legend"><span id="lastClose"></span><span class="blue" id="fast"></span><span class="gold" id="slow"></span>
-      <span class="up">▲ Entry signals</span>
+      <span>▲ Entry signals</span>
       <button id="originalMarkers" aria-pressed="true">Original</button>
-      <button id="splitMarkers" aria-pressed="false">Split</button>
+      <button id="splitMarkers" aria-pressed="false">Linear</button>
+      <button id="gruMarkers" aria-pressed="false">GRU</button>
+      <button id="tcnMarkers" aria-pressed="false">TCN</button>
     </div>
     <div id="chart" class="chart" aria-label="Completed ETH price candles and moving averages"></div>
     <div class="note" id="hover"></div>
@@ -200,10 +264,19 @@ footer{margin-top:17px}
   <div class="row"><h2>Simulated fills</h2><div class="tools">
     <select id="fillsMode" aria-label="Comparison wallet">
       <option value="">Lifetime wallets</option>
+      <optgroup label="GRU · TCN · Linear">
+        <option value="seq-gru">Matched · GRU</option>
+        <option value="seq-tcn">Matched · TCN</option>
+        <option value="seq-split">Matched · Linear</option>
+        <option value="seq-original">Matched · Original</option>
+        <option value="seq-hold">Matched · Buy &amp; hold</option>
+      </optgroup>
+      <optgroup label="Original vs split">
       <option value="split">Comparison · Split</option>
       <option value="original">Comparison · Original</option>
       <option value="frozen">Comparison · Frozen</option>
       <option value="hold">Comparison · Buy &amp; hold</option>
+      </optgroup>
     </select>
     <button id="online" aria-pressed="true">Online</button><button id="frozen" aria-pressed="false">Frozen</button>
   </div></div>
@@ -216,11 +289,14 @@ footer{margin-top:17px}
 </div>
 <details>
   <summary>How the paper experiment learns</summary>
-  <p>The worker runs continuously on the server. It evaluates the direction of ten-level depth imbalance, net aggressive ETH volume over three seconds, and the change between completed one-second closes five seconds apart. Trades and book updates can change its preference between candle closes. The chart interval only changes the display.</p>
+  <p>GRU and TCN predict midpoint changes 1, 5, 15, 30 and 60 seconds ahead. Each network reads the last 32 depth updates and individual trades in receipt order. Each event includes the latest ten bid and ask prices and sizes. A trade adds its own price, size, side and delay. Prices are relative to the current midpoint. Candle closes trigger policy checks without adding synthetic events.</p>
+  <p>The gated recurrent unit (GRU) has eight hidden units. The temporal convolutional network (TCN) has five causal layers with eight channels and successively doubled spacing. Each forecast is locked in before its outcome. Both networks adjust their weights on each valid outcome, even in cash. Training updates count outcomes and do not measure improvement.</p>
+  <p>Linear is the continuing split model. Each predictor has a separate execution learner using the same fees and delay. Original learns actions directly. All five matched wallets start together after warmup. The original and linear policies retain earlier learning. Their longer histories are available under Original vs split. Use the horizon buttons for prediction scores and the chart buttons for entry signals.</p>
+  <p>The original policy evaluates the direction of ten-level depth imbalance, net aggressive ETH volume over three seconds, and the change between completed one-second closes five seconds apart. Trades and book updates can change its preference between candle closes. The chart interval only changes the display.</p>
   <p>Each starting state has two action values. The cash row determines every entry signal, even while holding ETH. The ETH row determines whether to keep or sell. Repeated entry matches are grouped by receipt time on the chart. A pending decision and the wallet can affect fills alone.</p>
   <p>The frozen policy uses the original, untrained starting values. Both policies sample the same events and cross visible depth after the same delay. A later execution quote reveals the return for holding ETH. The learner updates all four values using that move, the cost of crossing the book, assumed fees, and the best next action for each resulting inventory. This assumes the small simulated orders leave future prices unchanged.</p>
   <p>The split experiment learns midpoint moves from the book, raw trade flow, and completed price changes. Five independent regressions receive no fee or inventory information. Each prediction is saved before its outcome arrives. A separate Q learner uses the five forecast directions and the size of the 60-second estimate to learn when changing inventory pays after costs. Its action values start from the 60-second forecast and switching fee.</p>
-  <p>Once all five forecasts are available, the comparison starts four new paper wallets in cash. Original uses the continuing learner's decisions from that point. Split uses its own execution learner. Frozen keeps the original starting policy. Buy &amp; hold purchases once at the first eligible fill. Each wallet has the same entry size, book, fees and delay. Holding cash throughout earns zero.</p>
+  <p>In Original vs split, once all five forecasts are available, the worker starts four new paper wallets in cash. Original uses the continuing learner's decisions from that point. Split uses its own execution learner. Frozen keeps the original starting policy. Buy &amp; hold purchases once at the first eligible fill. Each wallet has the same entry size, book, fees and delay. Holding cash throughout earns zero.</p>
   <p>Open P&amp;L excludes future exit costs. No borrowing, impact beyond displayed depth, queue simulation or exchange account access. Gaps suspend fills and break the learning sequence. Early results include the starting assumptions and do not establish profitability.</p>
 </details>
 <footer class="row"><span>Research only · Public Binance market streams · All times KST</span><a href="https://www.tradingview.com/" rel="noopener">Lightweight Charts™ by TradingView</a></footer>
@@ -236,7 +312,7 @@ const tone = n => n>0 ? 'up' : n<0 ? 'down' : '';
 const kst = (ms,exact=false) => ms ? new Date(ms+32400000).toISOString().slice(11,exact?23:19) : '—';
 const dateTime = ms => new Date(ms+32400000).toISOString().slice(0,19).replace('T',' ');
 const cell = (n,p=3) => '<td class="'+tone(n)+'">'+signed(n,p)+'</td>';
-let seconds=1, selected='online', data, visible=[], hoverTime, fitted=false, showSplit=false;
+let seconds=1, selected='online', data, visible=[], hoverTime, fitted=false, sequenceMode=true, ahead=1, marker='original';
 const chart = LightweightCharts.createChart($('chart'),{
   autoSize:true,layout:{background:{color:'#111923'},textColor:'#9aaec2',fontSize:11},
   grid:{vertLines:{color:'#1b2633'},horzLines:{color:'#202e3d'}},
@@ -286,21 +362,24 @@ function latest() {
 }
 function hover() {
   const b=visible.find(b=>b.time===hoverTime) || visible.at(-1);
-  const markers=showSplit && (!data?.comparison?.ready_ms || (b?.time+seconds)*1000 <= data.comparison.ready_ms)
-    ? 'Split unavailable for this bar' : fmt(b?.hits,0)+(showSplit?' split':' original')+' entry signals';
+  const start=sequenceMode?data?.comparison?.sequence?.ready_ms:marker==='split'?data?.comparison?.ready_ms:data?.started;
+  const label=sequenceMode?labels[marker]:policies[marker];
+  const markers=!start || (b?.time+seconds)*1000<=start ? label+' unavailable for this bar'
+    : fmt(b?.hits,0)+' '+label+' entry signals';
   put('hover',b ? kst(b.time*1000)+' · O '+fmt(b.open)+'   H '+fmt(b.high)+'   L '+fmt(b.low)+'   C '+fmt(b.close)+' · '+markers : 'Waiting for a complete interval');
 }
 chart.subscribeCrosshairMove(e=>{hoverTime=e.time; hover()});
 function draw() {
   if(!data) return;
-  visible=showSplit ? aggregate(data.bars,data.comparison.entry_signals,seconds)
+  visible=sequenceMode ? aggregate(data.bars,data.comparison.sequence.entry_signals[marker],seconds)
+                    : marker==='split' ? aggregate(data.bars,data.comparison.entry_signals,seconds)
                     : aggregate(data.bars,data.entry_signals,seconds);
   const ma7=moving(visible,7,seconds),ma24=moving(visible,24,seconds);
   candles.setMarkers([]);
   candles.setData(visible);
   fast.setData(ma7); slow.setData(ma24);
   candles.setMarkers(visible.filter(b=>b.hits).map(b=>({
-    time:b.time,position:'belowBar',shape:'arrowUp',color:showSplit?'#76baff':'#42d6ac',size:.55
+    time:b.time,position:'belowBar',shape:'arrowUp',color:marker==='tcn'?'#ffbd61':marker==='original'?'#42d6ac':'#76baff',size:.55
   })));
   if(!fitted) latest();
   const b=visible.at(-1);
@@ -313,8 +392,10 @@ function draw() {
 function ledger() {
   if(!data) return;
   const mode=$('fillsMode').value;
-  const a=mode ? data.comparison.wallets[mode] : data[selected];
-  if(mode && !data.comparison.ready_ms) {
+  const matched=mode.startsWith('seq-');
+  const run=matched?data.comparison.sequence:data.comparison;
+  const a=mode ? run.wallets[matched?mode.slice(4):mode] : data[selected];
+  if(mode && !run.ready_ms) {
     $('fills').innerHTML='';
     put('ledgerInfo','Comparison wallets are warming up');
     return;
@@ -334,12 +415,20 @@ function difference(w) {
   const saved=w.original.fees-w.split.fees;
   return {net,saved,gross:net-saved};
 }
+function paperRows(names,wallets,cash,signals){
+  return Object.entries(names).map(([k,label])=>{
+    const a=wallets[k], net=a.equity-cash;
+    return '<tr data-key="'+k+'"><td>'+label+'</td>'+cell(net,4)+cell(net+a.fees,4)+
+      '<td>'+fmt(a.fees,4)+'</td><td>'+fmt(a.qty)+'</td><td>'+fmt(signals[k],0)+'</td><td>'+fmt(a.count,0)+
+      '</td><td>'+fmt(a.closed,0)+'</td></tr>';
+  }).join('');
+}
 function comparison(d) {
   const c=d.comparison;
   put('forecastTime','Midpoint · '+kst(d.reading.ms,true)+' KST');
   $('forecasts').innerHTML=c.forecasts.map(f=>{
     const skill=forecastSkill(f);
-    const accuracy=f.directions ? fmt(100*f.hits/f.directions,1)+'% ('+fmt(f.hits,0)+'/'+fmt(f.directions,0)+')' : '—';
+    const accuracy=direction(f);
     return '<tr><td>'+f.seconds+'s</td>'+cell(f.prediction)+'<td>'+fmt(f.tests,0)+'</td><td>'+fmt(f.mae,3)+
       '</td><td>'+fmt(f.zero_mae,3)+'</td><td class="'+tone(skill)+'">'+(skill===null?'—':signed(skill,1)+'%')+
       '</td><td>'+accuracy+'</td></tr>';
@@ -359,13 +448,7 @@ function comparison(d) {
     return;
   }
   put('trialStart','All started '+dateTime(c.ready_ms)+' KST');
-  $('paired').innerHTML=Object.entries(policies).map(([k,label])=>{
-    const a=w[k], net=a.equity-d.start_cash;
-    const matches=k==='split'?c.signals:k==='original'?c.original_signals:null;
-    return '<tr data-key="'+k+'"><td>'+label+'</td>'+cell(net,4)+cell(net+a.fees,4)+
-      '<td>'+fmt(a.fees,4)+'</td><td>'+fmt(a.qty)+'</td><td>'+fmt(matches,0)+'</td><td>'+fmt(a.count,0)+
-      '</td><td>'+fmt(a.closed,0)+'</td></tr>';
-  }).join('');
+  $('paired').innerHTML=paperRows(policies,w,d.start_cash,{split:c.signals,original:c.original_signals});
   $('pairedBalances').innerHTML=Object.entries(policies).map(([k,label])=>'<tr><td>'+label+'</td><td>'+
     fmt(w[k].cash,4)+'</td>'+cell(w[k].open,4)+cell(w[k].realized,4)+'<td>'+fmt(w[k].equity,4)+'</td></tr>').join('');
   const delta=difference(w);
@@ -376,6 +459,55 @@ function comparison(d) {
     (r ? (r.entry?'Buy from cash':'Stay in cash')+' / '+(r.exit?'Sell if holding':'Keep ETH if holding') : 'Awaiting a fresh event'));
   put('execValues',r ? 'Paper · '+kst(r.ms,true)+' KST · '+r.source+' · Cash to buy advantage '+
     signed(r.q[1]-r.q[0])+' bp · ETH to sell advantage '+signed(r.q[2]-r.q[3])+' bp':'No current action values');
+}
+const labels={gru:'GRU',tcn:'TCN',split:'Linear',original:'Original',hold:'Buy &amp; hold'};
+const predictorKeys=['gru','tcn','split'];
+function direction(p){
+  return p.directions ? fmt(100*p.hits/p.directions,1)+'% ('+fmt(p.hits,0)+'/'+fmt(p.directions,0)+')':'—';
+}
+function percent(n){
+  return '<td class="'+tone(n)+'">'+(Number.isFinite(n)?signed(n,1)+'%':'—')+'</td>';
+}
+function scorecard(d) {
+  const s=d.comparison.sequence;
+  const f=s.forecasts.find(row=>row.seconds===ahead);
+  const active=Boolean(s.readings);
+  const training=s.forecasts.reduce((sum,h)=>sum+h.trained,0);
+  put('inputInfo',sequenceMode ? 'Last '+s.buffered+'/'+s.steps+' events · '+fmt(s.books,0)+' books · '+
+    fmt(s.prints,0)+' trades · '+kst(s.input_ms,true)+' KST' : 'Continuing trial · Split uses the linear predictor');
+  put('checked',f.seconds+'s ahead · '+fmt(f.tests,0)+' matched checks · No-move MAE '+fmt(f.zero_mae,3)+' bp');
+  $('models').innerHTML=predictorKeys.map(k=>{
+    const p=f.scores[k], skill=forecastSkill({...f,mae:p.mae});
+    const dir=direction(p);
+    return '<tr><td>'+labels[k]+'</td>'+cell(p.prediction)+'<td>'+fmt(p.mae,3)+'</td>'+percent(skill)+
+      '<td>'+dir+'</td>'+percent(p.previous_skill)+percent(p.recent_skill)+'</tr>';
+  }).join('');
+  put('learned','GRU and TCN · '+fmt(training,0)+' training updates each · '+
+    (active?'Latest check '+kst(f.last?.settled,true)+' KST':s.ready_ms?'Rebuilding the input window':'Waiting for all five horizons to train'));
+  $('allErrors').innerHTML=s.forecasts.map(h=>'<tr><td>'+h.seconds+'s</td><td>'+fmt(h.tests,0)+'</td>'+
+    predictorKeys.map(k=>'<td>'+fmt(h.scores[k].mae,3)+'</td>').join('')+'<td>'+fmt(h.zero_mae,3)+
+    '</td><td>'+fmt(h.trained,0)+'</td><td>'+fmt(h.dropped,0)+'</td></tr>').join('');
+  $('allCalls').innerHTML=s.forecasts.map(h=>'<tr><td>'+h.seconds+'s</td><td>'+kst(h.last?.issued,true)+
+    '</td><td>'+kst(h.last?.settled,true)+'</td>'+predictorKeys.map(k=>cell(h.last?.calls[k])).join('')+
+    cell(h.last?.actual)+'</tr>').join('');
+  put('sequenceStart',s.ready_ms?'Started '+dateTime(s.ready_ms)+' KST':'Warming up');
+  put('terms',fmt(d.start_cash,0)+' USDT each · '+fmt(d.size)+' ETH · '+d.fee_bp+' bp per side · ≥'+d.latency_ms+' ms delay');
+  if(!s.ready_ms){
+    for(const id of ['contest','balances','neuralSource']) put(id,'');
+    put('neuralQ','All five wallets wait for a valid 60s training outcome.');
+    return;
+  }
+  $('contest').innerHTML=paperRows(labels,s.wallets,d.start_cash,s.signals);
+  $('balances').innerHTML=Object.entries(labels).map(([k,label])=>{
+    const w=s.wallets[k], r=s.readings?.[k];
+    return '<tr><td>'+label+'</td><td>'+fmt(w.cash,4)+'</td>'+cell(w.open,4)+cell(w.realized,4)+
+      '<td>'+fmt(w.equity,4)+'</td><td>'+(r?(r.entry?'Buy':'Wait'):'—')+'</td><td>'+
+      (r?(r.exit?'Sell':'Hold'):'—')+'</td></tr>';
+  }).join('');
+  put('neuralQ',fmt(s.samples,0)+' shared decisions · Execution Q updates · GRU '+
+    fmt(s.execution_updates.gru,0)+' · TCN '+fmt(s.execution_updates.tcn,0));
+  put('neuralSource',active?'Paper · '+s.readings.gru.source+' at '+kst(s.readings.gru.ms,true)+
+    ' KST · Entry signals use the cash action regardless of holdings.':'Waiting for a fresh sequence');
 }
 function render(d) {
   const a=d.online, b=d.frozen, r=d.reading;
@@ -417,7 +549,7 @@ function render(d) {
   const u=d.last_update;
   put('reward',u?'Last '+(u.ms-u.from_ms)+' ms reward in bp · Buy '+signed(u.rewards[1])+
     ' · Hold '+signed(u.rewards[3])+' · Sell '+signed(u.rewards[2])+' · Stay in cash 0':'Awaiting the next execution quote');
-  comparison(d); draw(); ledger();
+  comparison(d); scorecard(d); draw(); ledger();
 }
 function unavailable(reason) {
   document.body.classList.add('paused');
@@ -439,6 +571,9 @@ async function poll() {
     if(d.waiting) throw Error(d.waiting);
     if(d.comparison?.forecasts?.length!==5 || Object.keys(policies).some(k=>
       !Number.isFinite(d.comparison.wallets?.[k]?.equity))) throw Error('Comparison unavailable');
+    const s=d.comparison.sequence;
+    if(s?.forecasts?.length!==5 || Object.keys(labels).some(k=>!Number.isFinite(s.wallets?.[k]?.equity)))
+      throw Error('Sequence trial unavailable');
     if(!d.reading || !Number.isFinite(d.online?.equity) || !Number.isFinite(d.frozen?.equity)
        || !Number.isFinite(d.ms) || Math.abs(Date.now()-d.ms)>5000 || d.ms-d.book_ms>1000
        || d.ms-d.close_ms>2500 || d.ms-d.trade_ms>15000) throw Error('Stale or missing market data');
@@ -468,11 +603,28 @@ for(const mode of ['online','frozen']) $(mode).onclick=()=>{
   ledger();
 };
 $('latest').onclick=latest;
-for(const id of ['originalMarkers','splitMarkers']) $(id).onclick=()=>{
-  showSplit=id==='splitMarkers';
-  $('originalMarkers').setAttribute('aria-pressed',!showSplit);
-  $('splitMarkers').setAttribute('aria-pressed',showSplit);
+const markerKeys=['original','split','gru','tcn'];
+function chooseMarker(key){
+  marker=key;
+  for(const k of markerKeys) $(k+'Markers').setAttribute('aria-pressed',marker===k);
   draw();
+}
+for(const key of markerKeys) $(key+'Markers').onclick=()=>chooseMarker(key);
+for(const mode of ['sequenceMode','classicMode']) $(mode).onclick=()=>{
+  sequenceMode=mode==='sequenceMode';
+  $('trial').hidden=sequenceMode;
+  $('sequence').hidden=!sequenceMode;
+  $('sequenceMode').setAttribute('aria-pressed',sequenceMode);
+  $('classicMode').setAttribute('aria-pressed',!sequenceMode);
+  $('gruMarkers').hidden=$('tcnMarkers').hidden=!sequenceMode;
+  put('splitMarkers',sequenceMode?'Linear':'Split');
+  if(data) scorecard(data);
+  chooseMarker(!sequenceMode && ['gru','tcn'].includes(marker)?'split':marker);
+};
+for(const btn of document.querySelectorAll('[data-ahead]')) btn.onclick=()=>{
+  ahead=Number(btn.dataset.ahead);
+  document.querySelectorAll('[data-ahead]').forEach(b=>b.setAttribute('aria-pressed',b===btn));
+  if(data) scorecard(data);
 };
 $('fillsMode').onchange=()=>{
   for(const mode of ['online','frozen']) $(mode).hidden=Boolean($('fillsMode').value);

@@ -1014,7 +1014,8 @@ midpoint, and totals separately. Open P&L excludes future fees. Account safety
 and actual order routing are outside this simulation.
 
 Run `research/stream_rl/feed.py` with Python 3.12 and aiohttp 3.13.4. Install
-`feed.py`, `paper.py` and a dedicated `venv` under `/opt/skhynix-rl`. Install
+`feed.py`, `paper.py`, `comparison.py`, `sequence.py`, the shared library below
+and a dedicated `venv` under `/opt/skhynix-rl`. Install
 `scripts/skhynix-rl.service` and enable the service. Link only
 `/var/www/skhynix/stream-rl.json` to `/run/skhynix-rl/snapshot.json`. Keep the
 private checkpoint in `/var/lib/skhynix-rl/state.json`. The service writes it
@@ -1081,3 +1082,56 @@ book. The split advantage equals its gross difference plus fees saved against
 Original. The lifetime wallets remain separate. The scorecard and action
 values are observations of the running paper trial, with no order or strategy
 configuration controls.
+
+### GRU and TCN matched trial
+
+Compile the CPU library on the target architecture in a staging directory
+containing the four worker modules. Smoke-test the standalone imports before
+installing the worker and `native_sequence.so` together. Keep the library
+name distinct from the Python module.
+
+```sh
+c++ -O3 -std=c++17 -fPIC -shared sequence.cpp -o native_sequence.so
+/opt/skhynix-rl/venv/bin/python -B -c 'from feed import SequenceTrial, library; SequenceTrial(library())'
+```
+
+Both networks see 32 public market events in receipt order. Every eligible
+book or individual trade adds one row. Each row has ten bids and ten asks
+in best-first order. For each level use tanh of the signed distance from
+that event's midpoint in units of two bp and log(1 + ETH size) / 4.
+For a trade use the latest already received book. The seven remaining inputs
+are receipt interval, midpoint change, trade indicator, print price relative
+to midpoint, log(1 + ETH traded), taker sign and print delay. Apply tanh to
+time intervals in units of 100 ms and delay in units of 250 ms, and use
+the same two-bp scale for price changes. Each individual print is preserved
+in the sequence until it rolls out. The time spanned by 32 events varies.
+A completed candle evaluates both entry policies on the latest forecasts.
+
+The GRU uses eight recurrent units reset to zero at the start of each
+window. The TCN uses five eight-channel causal tanh layers with kernel width
+two and dilations 1, 2, 4, 8 and 16. Each encoder has five linear heads.
+Train on every timely outcome with the saved sequence, backpropagating
+through the full encoder and the corresponding head. Targets for training
+are midpoint changes in bp divided by the square root of horizon seconds.
+Use unit-threshold Huber loss and stochastic gradient descent with a global
+gradient norm cap of one and learning rate 0.005. Report unscaled bp.
+Only private checkpoints retain parameters and execution tables. Gaps and
+restarts discard partial sequences, ungraded calls and pending decisions.
+
+The new trial keeps the existing learners and wallets running. It opens a
+separate set of five cash wallets when all heads have trained and the linear
+predictor is ready. From that time, grade all three predictions from the
+same saved origin, midpoint and outcome using the preceding disjoint-window
+rules. Original produces actions only. Prior 50 and last 50 compare skill
+against zero on consecutive blocks of 50 scored outcomes for each horizon.
+Missing blocks and zero baseline error have no skill percentage. A higher
+update count alone gives no evidence of better predictions.
+
+Each network has its own cost-aware execution learner with the split model's
+state, update and fill rules. The continuing original and linear policies
+supply decisions to the fresh matched wallets. Buy and hold is a passive
+reference. Every wallet shares the same delayed execution book. The new
+window has its own per-policy `entry_signals` streams, including evaluations
+on every eligible completed candle. Markers use the selected window and
+policy. Changing a chart interval, forecast horizon or fill ledger only
+changes the view.
