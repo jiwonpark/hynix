@@ -1022,3 +1022,62 @@ on fills, every 15 seconds, and on clean shutdown. A restart restores the
 table and both wallets and waits for fresh data. Replacing this worker only
 requires restarting `skhynix-rl`. The trading daemon imports none of its code.
 Use `scripts/deploy_frontend.sh stream-rl.html` for the page.
+
+### Side-by-side forecast and execution trial
+
+The same paper worker now also loads `research/stream_rl/comparison.py`. Install
+it beside `paper.py` and `feed.py`. Preserve the private checkpoint when
+restarting `skhynix-rl`. Older checkpoints carry forward the original Q table,
+wallets, fills and timestamps. The new comparison starts on the first valid
+observation and opens four matched paper wallets only after the first valid
+60-second label and all shorter horizons have trained. The original lifetime
+wallets continue through this warmup.
+
+Each accepted book, trade and completed candle updates the current forecast.
+Five separate normalized online linear regressions predict midpoint changes
+in basis points over 1, 5, 15, 30 and 60 seconds. The bounded inputs are total
+and best-level depth imbalances, three-second signed taker flow relative to
+gross flow, compressed net ETH, the most recent signed print within that
+window, the five-second closed move relative to midpoint, and its magnitude
+times depth tilt. The regressions never read fees, P&L, inventory, execution
+preferences or simulated fills.
+
+Save the current feature vector, midpoint and forecasts on the first valid
+depth event at least one second after the previous sample. Grade each saved
+estimate against the first valid midpoint at or after its horizon. Discard
+outcomes more than 500 ms late. Gaps and worker restarts discard unfinished
+labels. Use the initial outcome only for training. For subsequent outcomes,
+score the stored forecast before the weight update. The gradient uses the
+current model on the saved inputs, with step 0.03 divided by one plus squared
+input norm. Overlapping labels may train. Each horizon's displayed checks
+require a start at or after the previous scored window's actual end.
+
+MAE is mean absolute error in bp over those checks. Zero MAE is the error
+of always predicting no change over the identical windows. Skill is
+100 × (1 − MAE / Zero MAE) percent and unavailable if the denominator is
+zero. Direction accuracy excludes zero calls and flat outcomes. Its denominator
+can be much smaller than the number of checks. A high direction hit rate can
+coexist with worse absolute errors and unprofitable paper execution. Latest
+graded calls may come from overlapping windows. These are prospective online
+observations, with no claim of statistical independence.
+
+The separate execution learner uses the five forecast signs and the magnitude
+of the 60-second forecast in units of the assumed fee per side, capped at
+band two. Its starting values for choosing ETH equal the current 60-second
+forecast. Switching subtracts the one-way fee. The learner fits corrections
+to these values using the same next executable midpoint, depth costs, fees,
+inventory-specific continuation and elapsed-time discount as the original.
+The cash row always generates entry signals independently of the wallets.
+The two chart selections use their respective `entry_signals` streams. The
+interval selector changes display only.
+
+The four comparison wallets start flat with 1,000 USDT each and share the
+same sampled decisions and delayed quotes. Original applies the continuing
+online policy to its new wallet. Split applies the separate execution policy.
+Frozen applies the unchanged initial policy. Buy and hold takes the first
+eligible purchase and retains it. The matched results exclude earlier P&L.
+Gross P&L adds back fees to net P&L and retains the effects of crossing the
+book. The split advantage equals its gross difference plus fees saved against
+Original. The lifetime wallets remain separate. The scorecard and action
+values are observations of the running paper trial, with no order or strategy
+configuration controls.

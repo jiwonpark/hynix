@@ -55,6 +55,22 @@ tr:last-child td{border-bottom:0}
 .readings{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}
 .readings b{display:block;font-size:17px;font-weight:500}
 #comparison{margin-bottom:12px}
+#trial{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:14px;margin-bottom:14px}
+#trial table{font-size:12px}
+#trial td,#trial th{padding:6px}
+#trial td:first-child,#trial th:first-child{padding-left:0;position:sticky;left:0;background:var(--panel)}
+#trial .note{margin-top:7px}
+#trial .blue{font-weight:600}
+#trial .summary{font-size:15px;margin:6px 0 0}
+#trial .headline{min-height:26px}
+#trial details{margin-top:9px;border:0;border-top:1px solid var(--line);border-radius:0;padding:8px 0 0;font-size:12px}
+#trial summary{color:var(--blue)}
+#trial [data-key="split"] td{font-weight:600;color:var(--blue)}
+#trial [data-key="split"] td.down{color:var(--down)}
+#trial [data-key="split"] td.up{color:var(--up)}
+#trial select,#fillsMode{font:inherit;font-size:13px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:6px}
+.trialHeader{margin:18px 0 9px}
+@media(max-width:1260px){#trial{grid-template-columns:1fr}}
 #ledger{max-height:250px}
 summary{cursor:pointer;font-weight:500}
 details{margin-top:14px}
@@ -78,6 +94,43 @@ footer{margin-top:17px}
 </div>
 <div id="alert" hidden role="alert"></div>
 <div id="data">
+<div id="trial">
+  <section>
+    <div class="row headline"><h2>Price prediction</h2><small id="forecastTime">Waiting for the first forecast</small></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Ahead</th><th>Now · bp</th><th>Checks</th><th>MAE</th><th>Zero MAE</th><th>Skill</th><th>Direction</th></tr></thead>
+      <tbody id="forecasts"></tbody>
+    </table></div>
+    <div class="note">Mean absolute error (MAE) in basis points. Positive skill means less error than predicting no move. Direction shows correct calls out of nonzero calls with a price change.</div>
+    <div class="note" id="forecastInfo"></div>
+    <details><summary>Latest graded forecasts and training counts</summary>
+      <div class="scroll"><table>
+        <thead><tr><th>Ahead</th><th>Issued · KST</th><th>Graded · KST</th><th>Call · bp</th><th>Move · bp</th><th>Trained</th><th>Dropped</th></tr></thead>
+        <tbody id="graded"></tbody>
+      </table></div>
+      <div class="note">Each row shows the last forecast with a known outcome. The model can train on overlapping windows. The score above uses only non-overlapping windows for each horizon. Dropped labels were interrupted or late.</div>
+    </details>
+  </section>
+  <section>
+    <div class="row headline"><h2>Paper comparison</h2><small id="trialStart">Warming up</small></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Policy</th><th>Net P&amp;L</th><th>Gross</th><th>Fees</th><th>ETH</th><th>Signals</th><th>Fills</th><th>Closed</th></tr></thead>
+      <tbody id="paired"></tbody>
+    </table></div>
+    <div class="summary" id="delta"></div>
+    <div class="note" id="attribution"></div>
+    <div class="note" id="trialTerms"></div>
+    <div class="note" id="execInfo"></div>
+    <details><summary>Split policy action values and paper balances</summary>
+      <div id="execValues" class="note"></div>
+      <div class="scroll"><table>
+        <thead><tr><th>Policy</th><th>Cash</th><th>Open P&amp;L</th><th>Realized</th><th>Equity</th></tr></thead>
+        <tbody id="pairedBalances"></tbody>
+      </table></div>
+    </details>
+  </section>
+</div>
+<div class="row trialHeader"><h2>Original run · Lifetime</h2><small>Existing Online and Frozen wallets include earlier positions</small></div>
 <div class="stats">
   <section><small>Paper equity · USDT</small><div class="stat" id="equity">—</div><span class="note" id="position"></span></section>
   <section><small>Net P&amp;L · USDT</small><div class="stat" id="pnl">—</div><span class="note" id="versus"></span></section>
@@ -95,7 +148,11 @@ footer{margin-top:17px}
         <button id="latest">Latest</button>
       </div>
     </div>
-    <div class="legend"><span id="lastClose"></span><span class="blue" id="fast"></span><span class="gold" id="slow"></span><span class="up">▲ Entry signals</span></div>
+    <div class="legend"><span id="lastClose"></span><span class="blue" id="fast"></span><span class="gold" id="slow"></span>
+      <span class="up">▲ Entry signals</span>
+      <button id="originalMarkers" aria-pressed="true">Original</button>
+      <button id="splitMarkers" aria-pressed="false">Split</button>
+    </div>
     <div id="chart" class="chart" aria-label="Completed ETH price candles and moving averages"></div>
     <div class="note" id="hover"></div>
     <div class="note" id="closed"></div>
@@ -111,7 +168,7 @@ footer{margin-top:17px}
     <div class="note" id="bookTotal"></div>
   </section>
   <section>
-    <div class="row"><h2>Paper accounts</h2><small>USDT · Marked at midpoint</small></div>
+    <div class="row"><h2>Original run · Lifetime accounts</h2><small>USDT · Marked at midpoint</small></div>
     <div class="scroll" id="comparison"><table>
       <thead><tr><th>Policy</th><th>ETH</th><th>Cash</th><th>Realized</th><th>Open P&amp;L</th><th>Fees</th><th>Net P&amp;L</th><th>Fills</th></tr></thead>
       <tbody id="accounts"></tbody>
@@ -122,7 +179,7 @@ footer{margin-top:17px}
       <div><small>3s flow · ETH</small><b id="flow">—</b></div>
       <div><small>5s move · USDT</small><b id="move">—</b></div>
     </div>
-    <div class="row"><h2>Learned action values</h2><small>Estimated discounted reward · bp</small></div>
+    <div class="row"><h2>Original action values</h2><small>Estimated discounted reward · bp</small></div>
     <div class="scroll"><table>
       <thead><tr><th>Starting state</th><th>Choose cash</th><th>Choose ETH</th><th>Preference</th></tr></thead>
       <tbody id="actions"></tbody>
@@ -140,7 +197,16 @@ footer{margin-top:17px}
   </section>
 </div>
 <section style="margin-top:14px">
-  <div class="row"><h2>Simulated fills</h2><div class="tools"><button id="online" aria-pressed="true">Online</button><button id="frozen" aria-pressed="false">Frozen</button></div></div>
+  <div class="row"><h2>Simulated fills</h2><div class="tools">
+    <select id="fillsMode" aria-label="Comparison wallet">
+      <option value="">Lifetime wallets</option>
+      <option value="split">Comparison · Split</option>
+      <option value="original">Comparison · Original</option>
+      <option value="frozen">Comparison · Frozen</option>
+      <option value="hold">Comparison · Buy &amp; hold</option>
+    </select>
+    <button id="online" aria-pressed="true">Online</button><button id="frozen" aria-pressed="false">Frozen</button>
+  </div></div>
   <div class="scroll" id="ledger"><table>
     <thead><tr><th>Fill · KST</th><th>Decision event</th><th>Delay</th><th>Side</th><th>ETH</th><th>Avg. price</th><th>Fee · USDT</th><th>Closed P&amp;L</th></tr></thead>
     <tbody id="fills"></tbody>
@@ -153,7 +219,9 @@ footer{margin-top:17px}
   <p>The worker runs continuously on the server. It evaluates the direction of ten-level depth imbalance, net aggressive ETH volume over three seconds, and the change between completed one-second closes five seconds apart. Trades and book updates can change its preference between candle closes. The chart interval only changes the display.</p>
   <p>Each starting state has two action values. The cash row determines every entry signal, even while holding ETH. The ETH row determines whether to keep or sell. Repeated entry matches are grouped by receipt time on the chart. A pending decision and the wallet can affect fills alone.</p>
   <p>The frozen policy uses the original, untrained starting values. Both policies sample the same events and cross visible depth after the same delay. A later execution quote reveals the return for holding ETH. The learner updates all four values using that move, the cost of crossing the book, assumed fees, and the best next action for each resulting inventory. This assumes the small simulated orders leave future prices unchanged.</p>
-  <p>Only the online policy updates. Both wallets include fees already paid. Open P&amp;L excludes future exit costs. No borrowing, impact beyond displayed depth, queue simulation or exchange account access. Gaps suspend fills and break the learning sequence. Early results include the starting assumptions and do not establish profitability.</p>
+  <p>The split experiment learns midpoint moves from the book, raw trade flow, and completed price changes. Five independent regressions receive no fee or inventory information. Each prediction is saved before its outcome arrives. A separate Q learner uses the five forecast directions and the size of the 60-second estimate to learn when changing inventory pays after costs. Its action values start from the 60-second forecast and switching fee.</p>
+  <p>Once all five forecasts are available, the comparison starts four new paper wallets in cash. Original uses the continuing learner's decisions from that point. Split uses its own execution learner. Frozen keeps the original starting policy. Buy &amp; hold purchases once at the first eligible fill. Each wallet has the same entry size, book, fees and delay. Holding cash throughout earns zero.</p>
+  <p>Open P&amp;L excludes future exit costs. No borrowing, impact beyond displayed depth, queue simulation or exchange account access. Gaps suspend fills and break the learning sequence. Early results include the starting assumptions and do not establish profitability.</p>
 </details>
 <footer class="row"><span>Research only · Public Binance market streams · All times KST</span><a href="https://www.tradingview.com/" rel="noopener">Lightweight Charts™ by TradingView</a></footer>
 </main>
@@ -168,7 +236,7 @@ const tone = n => n>0 ? 'up' : n<0 ? 'down' : '';
 const kst = (ms,exact=false) => ms ? new Date(ms+32400000).toISOString().slice(11,exact?23:19) : '—';
 const dateTime = ms => new Date(ms+32400000).toISOString().slice(0,19).replace('T',' ');
 const cell = (n,p=3) => '<td class="'+tone(n)+'">'+signed(n,p)+'</td>';
-let seconds=1, selected='online', data, visible=[], hoverTime, fitted=false;
+let seconds=1, selected='online', data, visible=[], hoverTime, fitted=false, showSplit=false;
 const chart = LightweightCharts.createChart($('chart'),{
   autoSize:true,layout:{background:{color:'#111923'},textColor:'#9aaec2',fontSize:11},
   grid:{vertLines:{color:'#1b2633'},horzLines:{color:'#202e3d'}},
@@ -218,18 +286,21 @@ function latest() {
 }
 function hover() {
   const b=visible.find(b=>b.time===hoverTime) || visible.at(-1);
-  put('hover',b ? kst(b.time*1000)+' · O '+fmt(b.open)+'   H '+fmt(b.high)+'   L '+fmt(b.low)+'   C '+fmt(b.close)+' · '+fmt(b.hits,0)+' entry signals' : 'Waiting for a complete interval');
+  const markers=showSplit && (!data?.comparison?.ready_ms || (b?.time+seconds)*1000 <= data.comparison.ready_ms)
+    ? 'Split unavailable for this bar' : fmt(b?.hits,0)+(showSplit?' split':' original')+' entry signals';
+  put('hover',b ? kst(b.time*1000)+' · O '+fmt(b.open)+'   H '+fmt(b.high)+'   L '+fmt(b.low)+'   C '+fmt(b.close)+' · '+markers : 'Waiting for a complete interval');
 }
 chart.subscribeCrosshairMove(e=>{hoverTime=e.time; hover()});
 function draw() {
   if(!data) return;
-  visible=aggregate(data.bars,data.entry_signals,seconds);
+  visible=showSplit ? aggregate(data.bars,data.comparison.entry_signals,seconds)
+                    : aggregate(data.bars,data.entry_signals,seconds);
   const ma7=moving(visible,7,seconds),ma24=moving(visible,24,seconds);
   candles.setMarkers([]);
   candles.setData(visible);
   fast.setData(ma7); slow.setData(ma24);
   candles.setMarkers(visible.filter(b=>b.hits).map(b=>({
-    time:b.time,position:'belowBar',shape:'arrowUp',color:'#42d6ac',size:.55
+    time:b.time,position:'belowBar',shape:'arrowUp',color:showSplit?'#76baff':'#42d6ac',size:.55
   })));
   if(!fitted) latest();
   const b=visible.at(-1);
@@ -241,12 +312,70 @@ function draw() {
 }
 function ledger() {
   if(!data) return;
-  const a=data[selected];
+  const mode=$('fillsMode').value;
+  const a=mode ? data.comparison.wallets[mode] : data[selected];
+  if(mode && !data.comparison.ready_ms) {
+    $('fills').innerHTML='';
+    put('ledgerInfo','Comparison wallets are warming up');
+    return;
+  }
   $('fills').innerHTML=a.fills.map(f=>
     '<tr><td>'+kst(f.ms,true)+'</td><td>'+f.source+'</td><td>'+(f.ms-f.decision_ms)+' ms</td><td class="'+(f.side==='BUY'?'up':'down')+'">'+f.side+
     '</td><td>'+fmt(data.size)+'</td><td>'+fmt(f.price,4)+'</td><td>'+fmt(f.fee,5)+'</td>'+cell(f.net,5)+'</tr>'
   ).join('') || '<tr><td colspan="8">No simulated fills yet</td></tr>';
   put('ledgerInfo','Latest '+a.fills.length+' of '+fmt(a.count,0)+' fills · '+fmt(a.closed,0)+' closed trades · '+fmt(a.blocked,0)+' purchases skipped for insufficient paper cash');
+}
+const policies={split:'Split',original:'Original',frozen:'Frozen',hold:'Buy &amp; hold'};
+function forecastSkill(f) {
+  return f.tests && f.zero_mae>0 ? 100*(1-f.mae/f.zero_mae) : null;
+}
+function difference(w) {
+  const net=w.split.equity-w.original.equity;
+  const saved=w.original.fees-w.split.fees;
+  return {net,saved,gross:net-saved};
+}
+function comparison(d) {
+  const c=d.comparison;
+  put('forecastTime','Midpoint · '+kst(d.reading.ms,true)+' KST');
+  $('forecasts').innerHTML=c.forecasts.map(f=>{
+    const skill=forecastSkill(f);
+    const accuracy=f.directions ? fmt(100*f.hits/f.directions,1)+'% ('+fmt(f.hits,0)+'/'+fmt(f.directions,0)+')' : '—';
+    return '<tr><td>'+f.seconds+'s</td>'+cell(f.prediction)+'<td>'+fmt(f.tests,0)+'</td><td>'+fmt(f.mae,3)+
+      '</td><td>'+fmt(f.zero_mae,3)+'</td><td class="'+tone(skill)+'">'+(skill===null?'—':signed(skill,1)+'%')+
+      '</td><td>'+accuracy+'</td></tr>';
+  }).join('');
+  $('graded').innerHTML=c.forecasts.map(f=>'<tr><td>'+f.seconds+'s</td><td>'+kst(f.last?.issued,true)+'</td><td>'+
+    kst(f.last?.settled,true)+'</td>'+cell(f.last?.estimate)+cell(f.last?.actual)+'<td>'+fmt(f.trained,0)+
+    '</td><td>'+fmt(f.dropped,0)+'</td></tr>').join('');
+  put('forecastInfo','Learning since '+kst(c.started)+' KST · '+fmt(c.forecasts.reduce((n,f)=>n+f.trained,0),0)+
+    ' training outcomes · Checks use separate time windows.');
+  const w=c.wallets;
+  put('trialTerms',fmt(d.start_cash,0)+' USDT in cash each · '+fmt(d.size)+' ETH size · '+d.fee_bp+
+    ' bp per side · ≥'+d.latency_ms+' ms delay · Cash benchmark 0 USDT P&L');
+  if(!c.ready_ms){
+    put('trialStart','Warming up');
+    for(const id of ['paired','pairedBalances','execValues','execInfo','attribution']) put(id,'');
+    put('delta','Waiting for the first valid 60s outcome before all four wallets start.');
+    return;
+  }
+  put('trialStart','All started '+dateTime(c.ready_ms)+' KST');
+  $('paired').innerHTML=Object.entries(policies).map(([k,label])=>{
+    const a=w[k], net=a.equity-d.start_cash;
+    const matches=k==='split'?c.signals:k==='original'?c.original_signals:null;
+    return '<tr data-key="'+k+'"><td>'+label+'</td>'+cell(net,4)+cell(net+a.fees,4)+
+      '<td>'+fmt(a.fees,4)+'</td><td>'+fmt(a.qty)+'</td><td>'+fmt(matches,0)+'</td><td>'+fmt(a.count,0)+
+      '</td><td>'+fmt(a.closed,0)+'</td></tr>';
+  }).join('');
+  $('pairedBalances').innerHTML=Object.entries(policies).map(([k,label])=>'<tr><td>'+label+'</td><td>'+
+    fmt(w[k].cash,4)+'</td>'+cell(w[k].open,4)+cell(w[k].realized,4)+'<td>'+fmt(w[k].equity,4)+'</td></tr>').join('');
+  const delta=difference(w);
+  put('delta','Split vs original  '+signed(delta.net,4)+' USDT after fees');
+  put('attribution','Gross difference '+signed(delta.gross,4)+' USDT · Fees saved '+signed(delta.saved,4)+' USDT');
+  const r=c.reading;
+  put('execInfo','Split · '+fmt(c.execution_updates,0)+' Q updates · '+c.states+' states · '+
+    (r ? (r.entry?'Buy from cash':'Stay in cash')+' / '+(r.exit?'Sell if holding':'Keep ETH if holding') : 'Awaiting a fresh event'));
+  put('execValues',r ? 'Paper · '+kst(r.ms,true)+' KST · '+r.source+' · Cash to buy advantage '+
+    signed(r.q[1]-r.q[0])+' bp · ETH to sell advantage '+signed(r.q[2]-r.q[3])+' bp':'No current action values');
 }
 function render(d) {
   const a=d.online, b=d.frozen, r=d.reading;
@@ -288,7 +417,7 @@ function render(d) {
   const u=d.last_update;
   put('reward',u?'Last '+(u.ms-u.from_ms)+' ms reward in bp · Buy '+signed(u.rewards[1])+
     ' · Hold '+signed(u.rewards[3])+' · Sell '+signed(u.rewards[2])+' · Stay in cash 0':'Awaiting the next execution quote');
-  draw(); ledger();
+  comparison(d); draw(); ledger();
 }
 function unavailable(reason) {
   document.body.classList.add('paused');
@@ -308,6 +437,8 @@ async function poll() {
     const d=await response.json();
     if(request!==controller) return;
     if(d.waiting) throw Error(d.waiting);
+    if(d.comparison?.forecasts?.length!==5 || Object.keys(policies).some(k=>
+      !Number.isFinite(d.comparison.wallets?.[k]?.equity))) throw Error('Comparison unavailable');
     if(!d.reading || !Number.isFinite(d.online?.equity) || !Number.isFinite(d.frozen?.equity)
        || !Number.isFinite(d.ms) || Math.abs(Date.now()-d.ms)>5000 || d.ms-d.book_ms>1000
        || d.ms-d.close_ms>2500 || d.ms-d.trade_ms>15000) throw Error('Stale or missing market data');
@@ -337,6 +468,16 @@ for(const mode of ['online','frozen']) $(mode).onclick=()=>{
   ledger();
 };
 $('latest').onclick=latest;
+for(const id of ['originalMarkers','splitMarkers']) $(id).onclick=()=>{
+  showSplit=id==='splitMarkers';
+  $('originalMarkers').setAttribute('aria-pressed',!showSplit);
+  $('splitMarkers').setAttribute('aria-pressed',showSplit);
+  draw();
+};
+$('fillsMode').onchange=()=>{
+  for(const mode of ['online','frozen']) $(mode).hidden=Boolean($('fillsMode').value);
+  ledger();
+};
 $('retry').onclick=poll;
 window.addEventListener('pagehide',()=>{clearTimeout(timer);controller?.abort();controller=null});
 window.addEventListener('pageshow',()=>{tick();poll()});

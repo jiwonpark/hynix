@@ -28,3 +28,35 @@ assert.match(script,/cache:'no-store',credentials:'omit'/);
 assert.doesNotMatch(script,/\/api\/|localStorage|method:\s*['"]POST/);
 assert.match(html,/PAPER ONLY/);
 console.log('Real-time RL chart intervals, gaps, markers and isolation passed');
+
+const nodes = {};
+function $(id) {return nodes[id] ??= {textContent:'',innerHTML:'',value:''};}
+const ctx=vm.createContext({$,put:(id,t)=>{$(id).textContent=t;}});
+vm.runInContext(script.slice(script.indexOf('const fmt ='),script.indexOf('const chart ='))+
+                script.slice(script.indexOf('function ledger('),script.indexOf('function render(')),ctx);
+assert.equal(ctx.forecastSkill({tests:0}),null);
+assert.equal(ctx.forecastSkill({tests:2,zero_mae:0,mae:2}),null);
+assert.equal(ctx.forecastSkill({tests:10,zero_mae:2,mae:1}),50);
+assert.equal(ctx.forecastSkill({tests:10,zero_mae:2,mae:3}),-50);
+const wallet={equity:1000,fees:0,qty:0,closed:0,count:0,fills:[],blocked:0,cash:1000,realized:0,open:0};
+const wallets={original:{...wallet,equity:995,fees:6},split:wallet,hold:wallet,frozen:wallet};
+assert.deepEqual({...ctx.difference(wallets)},{net:5,saved:6,gross:-1});
+const forecasts=[1,5,15,30,60].map(seconds=>({seconds,tests:0,trained:0,directions:0,last:null,prediction:null,mae:null,zero_mae:null}));
+const payload={reading:{ms:70000},comparison:{wallets,forecasts,started:10000},start_cash:1000,size:.05,fee_bp:10,latency_ms:100};
+ctx.comparison(payload);
+assert.match($('delta').textContent,/Waiting/);
+assert.equal($('paired').innerHTML,'');
+assert.doesNotMatch($('forecasts').innerHTML,/NaN|Infinity|0\.0%/);
+Object.assign(payload.comparison,{ready_ms:70000,states:5,execution_updates:10,signals:0,original_signals:77});
+Object.assign(forecasts[0],{prediction:-1,tests:20,trained:30,mae:.5,zero_mae:1,hits:2,directions:4});
+ctx.comparison(payload);
+assert.match($('forecasts').innerHTML,/\+50\.0%/);
+assert.match($('forecasts').innerHTML,/50\.0% \(2\/4\)/);
+assert.match($('attribution').textContent,/Gross difference -1.0000 USDT · Fees saved \+6.0000/);
+assert.equal($('paired').innerHTML.match(/<tr /g).length,4);
+$('fillsMode').value='split';
+ctx.payload=payload;
+vm.runInContext('data=payload;ledger()',ctx);
+assert.match($('fills').innerHTML,/No simulated fills/);
+assert.match(script,/aggregate\(data\.bars,data\.comparison\.entry_signals,seconds\)/);
+console.log('Forecast error, flat baselines, matched wallets, warmup and separate fees passed');
