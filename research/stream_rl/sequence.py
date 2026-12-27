@@ -26,7 +26,7 @@ Output = ct.c_double * len(HORIZONS)
 Row = struct.Struct(f"={FEATURES}d")
 
 
-def library(path=Path(__file__).with_name("sequence.so")):
+def library(path=Path(__file__).with_name("native_sequence.so")):
     lib = ct.CDLL(str(path))
     ptr, integer = ct.POINTER(ct.c_double), ct.c_int
     lib.parameters.argtypes = [integer] * 4

@@ -277,9 +277,16 @@ def native(tmp_path_factory):
     from research.stream_rl.sequence import library
 
     source = Path(__file__).resolve().parents[1] / "research/stream_rl/sequence.cpp"
-    binary = tmp_path_factory.mktemp("neural") / "sequence.so"
+    import shutil
+    import sys
+    stage = tmp_path_factory.mktemp("neural")
+    binary = stage / "native_sequence.so"
     subprocess.run(["c++", "-O3", "-std=c++17", "-Wall", "-Wextra", "-Werror",
                     "-shared", "-fPIC", str(source), "-o", str(binary)], check=True)
+    for name in ("sequence", "paper", "comparison"):
+        shutil.copy(source.with_name(name+".py"), stage)
+    subprocess.run([sys.executable, "-B", "-c", "import sequence; sequence.SequenceTrial(sequence.library())"],
+                   cwd=stage, check=True)
     return library(binary)
 
 
