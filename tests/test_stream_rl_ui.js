@@ -94,8 +94,8 @@ assert.match(script,/aggregate\(data\.bars,data\.comparison\.sequence\.entry_sig
 assert.match(script,/Sequence trial unavailable/);
 console.log('GRU, TCN and linear matched checks, recent skill, balances, signal sources and ledger passed');
 
-assert.ok(vm.runInContext("fiveMode && !largeMode",ctx));
-vm.runInContext("fiveMode=false;largeMode=true",ctx);
+assert.ok(vm.runInContext("stageMode && !fiveMode && !largeMode",ctx));
+vm.runInContext("stageMode=false;fiveMode=false;largeMode=true",ctx);
 const bigWallets=Object.fromEntries(vm.runInContext('Object.keys(largeNames)',ctx).map(k=>[k,{...wallet}]));
 const classes=['gru','tcn','flow','blend','probe','frequency'];
 const binaryForecasts=[60,180].map(seconds=>({
@@ -203,3 +203,42 @@ assert.match(script,/aggregate\(data\.bars,data\.horizons\.entry_signals/);
 five.wallets.gru_300.equity=null;
 assert.ok(!ctx.fiveValid(five));
 console.log('Five simultaneous horizons, gap reporting, frozen results, paper wallets and ledger passed');
+
+const stageBundle=JSON.parse(fs.readFileSync(path.join(__dirname,'../research/stream_rl/stage_models.json'),'utf8'));
+const stageKeys=vm.runInContext('Object.keys(stageNames)',ctx);
+assert.equal(stageKeys.length,20);
+const eachStage=fn=>Object.fromEntries(stageKeys.map(k=>[k,fn(k)]));
+const staged=five.paired={
+  ready_ms:1000,decisions:32,issued:3,history:{...stageBundle,test:fiveBundle.test},
+  reading:{ms:10200},exits:{},wallets:eachStage(()=>({...wallet})),
+  signals:eachStage(()=>0),entry_signals:eachStage(()=>[]),
+  forecasts:[60,180,300,600,900].map(seconds=>({
+    seconds,tests:0,checks:[0,0,0],updates:[0,0,0],interrupted:0,continuous:0,pending:3,dropped:0,
+    scores:Object.fromEntries(['gru','split_gru','tcn','split_tcn'].map(k=>[k,{
+      p:[.06,.04,.90],value:-17,move:.10,up_given_move:.60,direction_correct:0,
+      move_auc:null,direction_auc:null,direction_brier:null,move_brier:null
+    }]))
+  }))
+};
+assert.ok(ctx.stageValid(staged));
+vm.runInContext('fiveMode=false;stageMode=true;stageCard(data)',ctx);
+assert.equal($('stageRows').innerHTML.match(/<tr /g).length,4);
+assert.equal($('stageHistory').innerHTML.match(/<tr>/g).length,10);
+assert.match($('stageRows').innerHTML,/split_gru_300.+10\.00%.+60\.00%.+6\.00%.+-17\.00.+—/);
+assert.doesNotMatch($('stageRows').innerHTML,/NaN|undefined|Infinity|0 \/ 0/);
+const lastStage=staged.forecasts[4];
+Object.assign(lastStage,{checks:[1,1,0],updates:[1,1,1],tests:2,pending:0,continuous:1,interrupted:2});
+Object.assign(lastStage.scores.split_tcn,{direction_auc:.75,move_brier:.178,direction_brier:.242,direction_correct:1.5});
+Object.assign(staged.wallets.split_tcn_900,{equity:1003,cash:1003,realized:3,count:2,closed:1});
+staged.signals.split_tcn_900=6;
+$('fillsMode').value='stg-split_tcn_900';
+vm.runInContext('stageSeconds=900;stageCard(data);ledger()',ctx);
+assert.match($('stageRows').innerHTML,/split_tcn_900.+0\.750.+1\.5 \/ 2.+>6<.+>2<.+\+3\.0000/);
+assert.match($('stageBalances').innerHTML,/split_tcn_900.+0\.17800.+0\.24200/);
+assert.match($('stageTraining').innerHTML,/15m.+>3<.+>2<.+1 \/ 1/);
+assert.match($('ledgerInfo').textContent,/of 2 fills/);
+assert.match(script,/aggregate\(data\.bars,data\.horizons\.paired\.entry_signals/);
+staged.wallets.split_gru_600.equity=null;
+assert.ok(!ctx.stageValid(staged));
+assert.ok(!ctx.stageValid(undefined));
+console.log('Joint vs two-stage probabilities, direction-only checks, interruption counts, wallets and ledger passed');
