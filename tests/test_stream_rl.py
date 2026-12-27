@@ -620,3 +620,114 @@ def test_large_signals_ignore_capacity_and_exit_on_delayed_horizon(native):
     assert a.wallets['gru_60'].fills[0]['ms'] == 61120
     assert a.wallets['gru_60'].realized == pytest.approx(SIZE*(100.99*.999-100.01*1.001))
     assert a.stats['signals'] == b.stats['signals']
+
+
+def test_historical_receipt_order_features_future_quotes_and_gaps():
+    from research.stream_rl.history import decisions, labels, SECOND
+    from research.stream_rl.sequence import Events
+    from research.stream_rl.large_moves import UP
+
+    def book(t, p):
+        fields = [f"{p+i*.01:.2f},1,{p-.01-i*.01:.2f},2" for i in range(10)]
+        return (t, False, False, ("binance,ETHUSDT,0,0," + ",".join(fields)).encode())
+
+    def sample(t):
+        events = [book(t-350000+i*10000, 100) for i in range(34)]
+        events.append((t, True, False, f"binance,ETHUSDT,{t-2000},{t},1,sell,99.99,2".encode()))
+        return events
+
+    t, u = 60*SECOND, 120*SECOND
+    raw = sample(t) + [book(t+99999, 400), book(t+100000, 101)] + sample(u) + [book(u+200000, 102)]
+    points = list(decisions(raw, 0))
+    assert len(points) == 2
+    assert points[0][3:] == pytest.approx((t+100000, 101, 100.99))
+    live = Events()
+    for now, trade_flag, _, _ in sample(t):
+        x = live.append(now//1000, (100+99.99)/2, [(99.99-i*.01, 2) for i in range(10)],
+                        [(100+i*.01, 1) for i in range(10)],
+                        (t//1000-2, 99.99, -2) if trade_flag else None)
+    assert list(points[0][2]) == pytest.approx(list(x), abs=1e-10)
+    assert list(labels(points))[0][4] == UP
+    assert not list(labels(list(decisions(raw[:37]+[(t+SECOND, True, True, None)]+raw[37:], 0))))
+    assert not list(decisions(sample(t) + [book(t+SECOND+1, 100)], 0))
+
+
+def test_frozen_holdout_and_split(native, tmp_path):
+    np = pytest.importorskip("numpy")
+    from research.stream_rl.history import DATES, TRAIN, VALID, TEST, STRIDE
+    from research.stream_rl.large_moves import Classifier, Market, pretrained_bundle
+    from research.stream_rl.pretrain import auc, evaluate, records
+    from research.stream_rl.sequence import Window
+
+    assert TRAIN + VALID + TEST == DATES == tuple(sorted(set(DATES)))
+    day = TEST[0]
+    np.savez(tmp_path / (day + ".npz"), stamps=[10, 20, 30],
+             features=np.zeros((3, len(Window())), dtype=np.float32),
+             samples=[[10, 21, 0, 2, -20], [20, 31, 0, 0, 5], [30, 41, 0, 0, 10],
+                      [10, 51, 1, 1, -70]],
+             metadata=json.dumps(dict(date=day, stride_s=STRIDE)))
+    bundle = pretrained_bundle()
+    models = {k: Classifier(native, k, w) for k, w in bundle["weights"].items()}
+    forecasts, _ = evaluate(records(tmp_path, [day], True, {}), models, [Market(0), Market(1)])
+    assert forecasts['60']['checks'] == [1, 0, 1] and forecasts['180']['tests'] == 1
+    assert {k: m.checkpoint() for k, m in models.items()} == bundle["weights"]
+    assert auc([(.1, True), (.1, False)]) == .5
+    assert auc([(.1, False), (.7, True)]) == 1
+    assert auc([(.7, True)]) is None
+    assert list(TEST) == bundle["test"] and list(TRAIN) == bundle["train"]
+    assert all(sum(s['checks']) == s['tests'] > 0 for s in bundle["heldout"].values())
+    bundle['weights']['gru'] = bundle['weights']['tcn']
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps(bundle))
+    with pytest.raises(ValueError):
+        pretrained_bundle(path)
+
+
+def test_historical_pair_preserves_live_models_and_resumes(native):
+    from research.stream_rl.large_moves import LargeMoves, NETWORKS, pretrained_bundle, MATCH_ARMS
+    from research.stream_rl.sequence import Window, POLICIES
+    bundle = pretrained_bundle()
+    old = LargeMoves(native)
+
+    def tick(run, now, price, source="depth"):
+        r = dict(ms=now, source=source, depth=.1, flow=0., move=0., entry=False, exit=False)
+        run.observe(r, price, Window() if source == "depth" else None, {k:r for k in POLICIES}, True)
+        run.settle(Step("010", now, source, (), (), price, price+.01, price-.01, now+120))
+    tick(old, 1000, 100.)
+    saved = json.dumps(old.checkpoint())
+    control = LargeMoves(native, json.loads(saved))
+    paired = LargeMoves(native, json.loads(saved), bundle=bundle)
+    assert paired.stats['ready_ms'] == 1000 and paired.stats['pretraining']['ready_ms'] is None
+    assert all(paired.wallets[k].count == 0 for k in MATCH_ARMS)
+    assert paired.nets['pregru'].checkpoint() == bundle['weights']['gru']
+    paired.nets['pregru'].weights[-37] = 12
+    for run in (control, paired):
+        tick(run, 2000, 100.)
+        tick(run, 2500, 100., "candle")
+        tick(run, 62000, 101.)
+        tick(run, 182000, 102.)
+    assert paired.wallets['pregru_60'].closed == 1
+    assert paired.signals['pregru_60'][0][3] == 1
+    assert paired.stats['pretraining']['ready_ms'] == 2000
+    assert paired.stats['pretraining']['samples'] == 4
+    assert all(paired.nets[k].checkpoint() == control.nets[k].checkpoint() for k in NETWORKS)
+    assert paired.nets['pretcn'].checkpoint() != bundle['weights']['tcn']
+    for k, w in control.wallets.items():
+        assert vars(w) == vars(paired.wallets[k])
+    public = paired.report(182120, 102.)
+    assert "weights" not in json.dumps(public['history'])
+    for m, ctrl in zip(public["forecasts"], control.report(182120, 102.)["forecasts"]):
+        matched = m.pop("match")
+        assert m == ctrl
+        assert matched["tests"] == 1 and matched["checks"] == [1,0,0]
+        assert matched["updates"] == 1
+        for k in NETWORKS:
+            assert matched["scores"]["live"+k]["brier"] == m["scores"][k]["brier"]
+    saved = json.dumps(paired.checkpoint(), allow_nan=False)
+    restored = LargeMoves(native, json.loads(saved), bundle=bundle)
+    assert restored.stats == paired.stats and restored.signals == paired.signals
+    assert restored.nets['pregru'].checkpoint() == paired.nets['pregru'].checkpoint()
+    assert restored.markets[0].data['match'] == paired.markets[0].data['match']
+    assert restored.wallets["pregru_60"].closed == 1
+    with pytest.raises(ValueError):
+        LargeMoves(native, json.loads(saved), bundle=dict(bundle, id="different"))

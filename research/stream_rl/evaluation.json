@@ -1,0 +1,975 @@
+{
+  "daily": {
+    "2026-07-01": {
+      "180": {
+        "checks": [
+          24,
+          18,
+          248
+        ],
+        "scores": {
+          "cold_gru": {
+            "brier": 0.26089067451961345,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5115740740740741,
+            "hits": 0,
+            "move_auc": 0.500768049155146,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "cold_tcn": {
+            "brier": 0.2606309654579532,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5555555555555556,
+            "hits": 0,
+            "move_auc": 0.5324500768049155,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "frequency": {
+            "brier": 0.2784490033265457,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5,
+            "hits": 0,
+            "move_auc": 0.5,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "gru": {
+            "brier": 0.2565737644536268,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.4027777777777778,
+            "hits": 0,
+            "move_auc": 0.5827572964669739,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "tcn": {
+            "brier": 0.2599942539212922,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.44675925925925924,
+            "hits": 0,
+            "move_auc": 0.5630760368663594,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          }
+        },
+        "tests": 290
+      },
+      "60": {
+        "checks": [
+          23,
+          15,
+          980
+        ],
+        "scores": {
+          "cold_gru": {
+            "brier": 0.07300034736450435,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.2985507246376812,
+            "hits": 0,
+            "move_auc": 0.5828410311493019,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "cold_tcn": {
+            "brier": 0.07305178389018474,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.591304347826087,
+            "hits": 0,
+            "move_auc": 0.4799409237379162,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "frequency": {
+            "brier": 0.07555771646747474,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5,
+            "hits": 0,
+            "move_auc": 0.5,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "gru": {
+            "brier": 0.07166216043093028,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5449275362318841,
+            "hits": 0,
+            "move_auc": 0.6795918367346939,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "tcn": {
+            "brier": 0.07256287148657042,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.4260869565217391,
+            "hits": 0,
+            "move_auc": 0.6652524167561762,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          }
+        },
+        "tests": 1018
+      }
+    },
+    "2026-08-01": {
+      "180": {
+        "checks": [
+          3,
+          2,
+          8
+        ],
+        "scores": {
+          "cold_gru": {
+            "brier": 0.6674403541467758,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.3333333333333333,
+            "hits": 0,
+            "move_auc": 0.55,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "cold_tcn": {
+            "brier": 0.6705196852444532,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.6666666666666666,
+            "hits": 0,
+            "move_auc": 0.3,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "frequency": {
+            "brier": 0.5730280917455357,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5,
+            "hits": 0,
+            "move_auc": 0.5,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "gru": {
+            "brier": 0.6339785094715332,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.0,
+            "hits": 0,
+            "move_auc": 0.625,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "tcn": {
+            "brier": 0.6641475752062671,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.3333333333333333,
+            "hits": 0,
+            "move_auc": 0.775,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          }
+        },
+        "tests": 13
+      },
+      "60": {
+        "checks": [
+          0,
+          3,
+          97
+        ],
+        "scores": {
+          "cold_gru": {
+            "brier": 0.058796864923381875,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": null,
+            "hits": 0,
+            "move_auc": 0.436426116838488,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "cold_tcn": {
+            "brier": 0.058849372280871365,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": null,
+            "hits": 0,
+            "move_auc": 0.4261168384879725,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "frequency": {
+            "brier": 0.06245002249868079,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": null,
+            "hits": 0,
+            "move_auc": 0.5,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "gru": {
+            "brier": 0.058908771013288785,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": null,
+            "hits": 0,
+            "move_auc": 0.6048109965635738,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "tcn": {
+            "brier": 0.05892918838651365,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": null,
+            "hits": 0,
+            "move_auc": 0.5945017182130584,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          }
+        },
+        "tests": 100
+      }
+    },
+    "2026-09-01": {
+      "180": {
+        "checks": [
+          10,
+          17,
+          197
+        ],
+        "scores": {
+          "cold_gru": {
+            "brier": 0.21984104262560397,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.4,
+            "hits": 0,
+            "move_auc": 0.5089302500470013,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "cold_tcn": {
+            "brier": 0.22051790379022831,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5058823529411764,
+            "hits": 0,
+            "move_auc": 0.37093438616281255,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "frequency": {
+            "brier": 0.24755931194301764,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5,
+            "hits": 0,
+            "move_auc": 0.5,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "gru": {
+            "brier": 0.21776851441548156,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.3941176470588235,
+            "hits": 0,
+            "move_auc": 0.6258695243466817,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "tcn": {
+            "brier": 0.21918959178867223,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.37058823529411766,
+            "hits": 0,
+            "move_auc": 0.6657266403459297,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          }
+        },
+        "tests": 224
+      },
+      "60": {
+        "checks": [
+          7,
+          5,
+          879
+        ],
+        "scores": {
+          "cold_gru": {
+            "brier": 0.026731624144751456,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.2857142857142857,
+            "hits": 0,
+            "move_auc": 0.5439893818733409,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "cold_tcn": {
+            "brier": 0.026712597234429893,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.7142857142857143,
+            "hits": 0,
+            "move_auc": 0.5292946530147895,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "frequency": {
+            "brier": 0.03363224224293466,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5,
+            "hits": 0,
+            "move_auc": 0.5,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "gru": {
+            "brier": 0.026457087949225404,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5142857142857142,
+            "hits": 0,
+            "move_auc": 0.6584186575654153,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "tcn": {
+            "brier": 0.026507528762133144,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5142857142857142,
+            "hits": 0,
+            "move_auc": 0.7369169510807736,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          }
+        },
+        "tests": 891
+      }
+    }
+  },
+  "fee_bp": 10.0,
+  "heldout": {
+    "180": {
+      "checks": [
+        37,
+        37,
+        453
+      ],
+      "scores": {
+        "cold_gru": {
+          "brier": 0.2534713733638163,
+          "buys": 0,
+          "calls": 0,
+          "direction_auc": 0.4747991234477721,
+          "hits": 0,
+          "move_auc": 0.5094863074995525,
+          "sum_net_bp": 0.0,
+          "wins": 0
+        },
+        "cold_tcn": {
+          "brier": 0.2536921182922113,
+          "buys": 0,
+          "calls": 0,
+          "direction_auc": 0.5580715850986121,
+          "hits": 0,
+          "move_auc": 0.4571027981624008,
+          "sum_net_bp": 0.0,
+          "wins": 0
+        },
+        "frequency": {
+          "brier": 0.27258607596323664,
+          "buys": 0,
+          "calls": 0,
+          "direction_auc": 0.5,
+          "hits": 0,
+          "move_auc": 0.5,
+          "sum_net_bp": 0.0,
+          "wins": 0
+        },
+        "gru": {
+          "brier": 0.2493894868002838,
+          "buys": 0,
+          "calls": 0,
+          "direction_auc": 0.36157779401022644,
+          "hits": 0,
+          "move_auc": 0.5962651393114969,
+          "sum_net_bp": 0.0,
+          "wins": 0
+        },
+        "tcn": {
+          "brier": 0.25261996333115483,
+          "buys": 0,
+          "calls": 0,
+          "direction_auc": 0.41197954711468227,
+          "hits": 0,
+          "move_auc": 0.603156136268719,
+          "sum_net_bp": 0.0,
+          "wins": 0
+        }
+      },
+      "tests": 527
+    },
+    "60": {
+      "checks": [
+        30,
+        23,
+        1956
+      ],
+      "scores": {
+        "cold_gru": {
+          "brier": 0.05177298020028738,
+          "buys": 0,
+          "calls": 0,
+          "direction_auc": 0.3188405797101449,
+          "hits": 0,
+          "move_auc": 0.5865165721341205,
+          "sum_net_bp": 0.0,
+          "wins": 0
+        },
+        "cold_tcn": {
+          "brier": 0.051793219195705516,
+          "buys": 0,
+          "calls": 0,
+          "direction_auc": 0.6159420289855072,
+          "hits": 0,
+          "move_auc": 0.48413203688698536,
+          "sum_net_bp": 0.0,
+          "wins": 0
+        },
+        "frequency": {
+          "brier": 0.05631114258447808,
+          "buys": 0,
+          "calls": 0,
+          "direction_auc": 0.5,
+          "hits": 0,
+          "move_auc": 0.5,
+          "sum_net_bp": 0.0,
+          "wins": 0
+        },
+        "gru": {
+          "brier": 0.05097870671118749,
+          "buys": 0,
+          "calls": 0,
+          "direction_auc": 0.5231884057971015,
+          "hits": 0,
+          "move_auc": 0.7094764054481615,
+          "sum_net_bp": 0.0,
+          "wins": 0
+        },
+        "tcn": {
+          "brier": 0.051458501811369156,
+          "buys": 0,
+          "calls": 0,
+          "direction_auc": 0.42028985507246375,
+          "hits": 0,
+          "move_auc": 0.7196434772543119,
+          "sum_net_bp": 0.0,
+          "wins": 0
+        }
+      },
+      "tests": 2009
+    }
+  },
+  "id": "b78e672273d8c2243ad1fae496c3a60a9fe7e64bff2019519a364cba829f6a52",
+  "latency_ms": 100,
+  "manifest": {
+    "2025-12-01": {
+      "book_snapshot_25": {
+        "bytes": 62430618,
+        "gaps": 55,
+        "rows": 799317,
+        "sha256": "48f829096a38547833884a9573d8bd2eb81cc4c56f05c63d8f3b2ebaffd4bdcc"
+      },
+      "date": "2025-12-01",
+      "labels": 16214,
+      "stride_s": 10,
+      "trades": {
+        "bytes": 54611963,
+        "gaps": 1,
+        "rows": 7108239,
+        "sha256": "5d566a00b7d4e3a92a1fb5010dd14b89cab409420ef625ed7484b5bcdc810d10"
+      },
+      "windows": 8318
+    },
+    "2026-01-01": {
+      "book_snapshot_25": {
+        "bytes": 21728133,
+        "gaps": 3357,
+        "rows": 508678,
+        "sha256": "8fd7767e8d2d930146b8d7bce12a60d5187a39201d3484e2d95517803c65a3bf"
+      },
+      "date": "2026-01-01",
+      "labels": 2532,
+      "stride_s": 10,
+      "trades": {
+        "bytes": 9560245,
+        "gaps": 7,
+        "rows": 1338212,
+        "sha256": "d151d49e1751840d77241f83e4845d43ebec08bedf7c989703a921c8d0065578"
+      },
+      "windows": 1947
+    },
+    "2026-02-01": {
+      "book_snapshot_25": {
+        "bytes": 69917211,
+        "gaps": 68,
+        "rows": 781087,
+        "sha256": "1ba9e035ed0f3f1439a224e94abc86db4922d3ac0ccabc6694aef21f65c6f795"
+      },
+      "date": "2026-02-01",
+      "labels": 15928,
+      "stride_s": 10,
+      "trades": {
+        "bytes": 79225704,
+        "gaps": 0,
+        "rows": 11038637,
+        "sha256": "395efcc692f9a3f3b71bc3c2973369197257eccd7d0c0486c528f575cdec59b0"
+      },
+      "windows": 8251
+    },
+    "2026-03-01": {
+      "book_snapshot_25": {
+        "bytes": 48454502,
+        "gaps": 667,
+        "rows": 702671,
+        "sha256": "de212d69ff512d0cb2e60bae77f36e1eba715ae0ff3589613b46f0da041c3bae"
+      },
+      "date": "2026-03-01",
+      "labels": 10115,
+      "stride_s": 10,
+      "trades": {
+        "bytes": 49022412,
+        "gaps": 0,
+        "rows": 6616298,
+        "sha256": "e9df54cd315671c70c78577fedd7e5c71b46d6eec6e1ac7876aeb876f57cf3e0"
+      },
+      "windows": 6070
+    },
+    "2026-04-01": {
+      "book_snapshot_25": {
+        "bytes": 48007045,
+        "gaps": 796,
+        "rows": 704593,
+        "sha256": "de6824beb79331389701de2443336d5ca410470d9bbce67265e8ad3e335ec8c9"
+      },
+      "date": "2026-04-01",
+      "labels": 10345,
+      "stride_s": 10,
+      "trades": {
+        "bytes": 29056400,
+        "gaps": 0,
+        "rows": 4211533,
+        "sha256": "7a027616279bb46c970c982b658b0743ad7367819f01fb9f9aeec379c2b904eb"
+      },
+      "windows": 6048
+    },
+    "2026-05-01": {
+      "book_snapshot_25": {
+        "bytes": 28811974,
+        "gaps": 3023,
+        "rows": 560481,
+        "sha256": "1778680160618c27976b397ec4619840e0dc97a27baea755b039d090b0dedf8b"
+      },
+      "date": "2026-05-01",
+      "labels": 4389,
+      "stride_s": 10,
+      "trades": {
+        "bytes": 13058668,
+        "gaps": 1,
+        "rows": 1805481,
+        "sha256": "f3dd1395be65367cf9a0c9b722e29eea51dcd3d7b94bfe08b45eaafd288d59bf"
+      },
+      "windows": 2822
+    },
+    "2026-06-01": {
+      "book_snapshot_25": {
+        "bytes": 39345750,
+        "gaps": 1457,
+        "rows": 632678,
+        "sha256": "616797239b49eb19d41bfefa4a4ce8e906d4afbce21cfae904342a9be18b4504"
+      },
+      "date": "2026-06-01",
+      "labels": 6982,
+      "stride_s": 10,
+      "trades": {
+        "bytes": 26900339,
+        "gaps": 5,
+        "rows": 3806088,
+        "sha256": "311805d385fd300f98f9b1ef6e0ad7a2884f492af8d0782e0fbfe00552a9cf2d"
+      },
+      "windows": 4517
+    },
+    "2026-07-01": {
+      "book_snapshot_25": {
+        "bytes": 45980804,
+        "gaps": 537,
+        "rows": 697807,
+        "sha256": "cd743319b3de4ef5605968f30cbb196d2471da35cac71f3de9d0a1be500ec5f5"
+      },
+      "date": "2026-07-01",
+      "labels": 10572,
+      "stride_s": 10,
+      "trades": {
+        "bytes": 19983673,
+        "gaps": 0,
+        "rows": 2678598,
+        "sha256": "ba8246f268e0588f7720386a6a4cfccaf486214214f6e19a87a2c96dc521b5a5"
+      },
+      "windows": 6327
+    },
+    "2026-08-01": {
+      "book_snapshot_25": {
+        "bytes": 15871330,
+        "gaps": 10159,
+        "rows": 372351,
+        "sha256": "6bedfe7717c49e9846aa7f499a54dd2561f5f54622244f72ad6b0d465b897a2f"
+      },
+      "date": "2026-08-01",
+      "labels": 689,
+      "stride_s": 10,
+      "trades": {
+        "bytes": 6342660,
+        "gaps": 4858,
+        "rows": 880601,
+        "sha256": "0167c47b34e959fb066036fed483de8b8f691852ebfe11821faf922e8eeb93d1"
+      },
+      "windows": 467
+    },
+    "2026-09-01": {
+      "book_snapshot_25": {
+        "bytes": 36308506,
+        "gaps": 982,
+        "rows": 628160,
+        "sha256": "c736ac50b4bd51e049a9d6081bb9aa1fba028a21b76e04ba595ff1b8b833bf98"
+      },
+      "date": "2026-09-01",
+      "labels": 8370,
+      "stride_s": 10,
+      "trades": {
+        "bytes": 17705636,
+        "gaps": 1,
+        "rows": 2474290,
+        "sha256": "a79af6a22aa2de2314ba4193623fdb0bde836fa832370813514fe7b738e9a200"
+      },
+      "windows": 5240
+    }
+  },
+  "selected": {
+    "gru": 1,
+    "tcn": 1
+  },
+  "size": 0.05,
+  "source": "Tardis Binance Spot ETHUSDT",
+  "stats": {
+    "180": {
+      "totals": [
+        59396.85927509486,
+        -210598.77890025015,
+        -388116.43609607144
+      ],
+      "trained": [
+        3083,
+        3674,
+        19332
+      ]
+    },
+    "60": {
+      "totals": [
+        16936.79095445366,
+        -74965.97133119742,
+        -616203.2046956369
+      ],
+      "trained": [
+        1255,
+        1469,
+        30710
+      ]
+    }
+  },
+  "stride_s": 10,
+  "test": [
+    "2026-07-01",
+    "2026-08-01",
+    "2026-09-01"
+  ],
+  "train": [
+    "2025-12-01",
+    "2026-01-01",
+    "2026-02-01",
+    "2026-03-01",
+    "2026-04-01",
+    "2026-05-01"
+  ],
+  "validation": [
+    "2026-06-01"
+  ],
+  "validation_scores": [
+    {
+      "180": {
+        "checks": [
+          17,
+          18,
+          140
+        ],
+        "scores": {
+          "frequency": {
+            "brier": 0.3453373672051243,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5,
+            "hits": 0,
+            "move_auc": 0.5,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "gru": {
+            "brier": 0.358099332264782,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.49673202614379086,
+            "hits": 0,
+            "move_auc": 0.46591836734693876,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "tcn": {
+            "brier": 0.35992658385807674,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.4934640522875817,
+            "hits": 0,
+            "move_auc": 0.44387755102040816,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          }
+        },
+        "tests": 175
+      },
+      "60": {
+        "checks": [
+          10,
+          9,
+          783
+        ],
+        "scores": {
+          "frequency": {
+            "brier": 0.05157327479730799,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5,
+            "hits": 0,
+            "move_auc": 0.5,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "gru": {
+            "brier": 0.04666147941828817,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5,
+            "hits": 0,
+            "move_auc": 0.6030785776702292,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "tcn": {
+            "brier": 0.046616867816921426,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5111111111111111,
+            "hits": 0,
+            "move_auc": 0.5937352960946427,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          }
+        },
+        "tests": 802
+      }
+    },
+    {
+      "180": {
+        "checks": [
+          17,
+          18,
+          140
+        ],
+        "scores": {
+          "frequency": {
+            "brier": 0.3453373672051243,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5,
+            "hits": 0,
+            "move_auc": 0.5,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "gru": {
+            "brier": 0.36234292861695316,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5032679738562091,
+            "hits": 0,
+            "move_auc": 0.46224489795918366,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "tcn": {
+            "brier": 0.3648529248773461,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.4738562091503268,
+            "hits": 0,
+            "move_auc": 0.4426530612244898,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          }
+        },
+        "tests": 175
+      },
+      "60": {
+        "checks": [
+          10,
+          9,
+          783
+        ],
+        "scores": {
+          "frequency": {
+            "brier": 0.05157327479730799,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5,
+            "hits": 0,
+            "move_auc": 0.5,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "gru": {
+            "brier": 0.046697271665205,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5666666666666667,
+            "hits": 0,
+            "move_auc": 0.6118841164213215,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "tcn": {
+            "brier": 0.046682773188251446,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.4777777777777778,
+            "hits": 0,
+            "move_auc": 0.5991127243395846,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          }
+        },
+        "tests": 802
+      }
+    },
+    {
+      "180": {
+        "checks": [
+          17,
+          18,
+          140
+        ],
+        "scores": {
+          "frequency": {
+            "brier": 0.3453373672051243,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5,
+            "hits": 0,
+            "move_auc": 0.5,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "gru": {
+            "brier": 0.3602816281779829,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5326797385620915,
+            "hits": 0,
+            "move_auc": 0.4769387755102041,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "tcn": {
+            "brier": 0.3630243874199672,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.4019607843137255,
+            "hits": 0,
+            "move_auc": 0.4418367346938776,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          }
+        },
+        "tests": 175
+      },
+      "60": {
+        "checks": [
+          10,
+          9,
+          783
+        ],
+        "scores": {
+          "frequency": {
+            "brier": 0.05157327479730799,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.5,
+            "hits": 0,
+            "move_auc": 0.5,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "gru": {
+            "brier": 0.046671996644086826,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.6111111111111112,
+            "hits": 0,
+            "move_auc": 0.619143644551993,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          },
+          "tcn": {
+            "brier": 0.04668189597202019,
+            "buys": 0,
+            "calls": 0,
+            "direction_auc": 0.4444444444444444,
+            "hits": 0,
+            "move_auc": 0.6362169792296835,
+            "sum_net_bp": 0.0,
+            "wins": 0
+          }
+        },
+        "tests": 802
+      }
+    }
+  ],
+  "version": 1
+}

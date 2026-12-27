@@ -1206,3 +1206,71 @@ the same checks and retains the last six completed blocks per horizon. Old
 pending labels cannot train a new block. The rotating wallet continues across
 blocks, including outstanding scheduled exits. Neither automation changes the
 incumbents, promotes a candidate to live trading, or submits orders.
+
+### Historical pretraining and live comparison
+
+The large-move page compares four fresh paper wallets per horizon. The two
+online rows mirror the current GRU and TCN forecasts and cash decisions from
+the instant the comparison starts. The other two rows start with pretrained
+weights and the training partition's counts and sums for the return estimates.
+They keep learning on the same timely labels as the incumbents. All four
+see the same events, delayed executable quotes and fees. Each has its own
+balance, signals, fill ledger and scheduled exit. The original wallets and
+longer running scores remain intact. The shared horizon selector changes
+the display only. A snapshot carries the run start, model bundle ID, data
+source and issue time. The checkpoint binds the run to that bundle. Loading
+a different bundle into the same run is an error.
+
+The Tardis Binance Spot ETHUSDT sample contains one UTC day per month.
+Train on December 1, 2025 and January 1 through May 1, 2026 (firsts only).
+Select the lowest mean of the two validation Brier scores per network on
+June 1. Lock the parameters before scoring July 1, August 1 and September 1.
+The held-out comparison uses fixed weights, initial untrained models and a
+constant training frequency smoothed with the same ten prior observations.
+It never updates on the test days. Each metric pools checks across days.
+See `research/stream_rl/evaluation.json` for daily counts, input file digests,
+validation scores and the frozen evaluation. A move AUC of 0.5 is chance
+ranking for either cost-covering direction versus neither. Direction AUC
+ranks up versus down among actual large moves only. A move ranking advantage
+alone does not demonstrate profitable timing.
+
+Reproduce with Python 3, NumPy and a C++17 compiler from the checkout root.
+Use an empty data directory outside the checkout. The public monthly samples
+are described in the [Tardis download guide](https://docs.tardis.dev/downloadable-csv-files/overview).
+
+```sh
+work=$(mktemp -d)
+for day in 2025-12-01 2026-01-01 2026-02-01 2026-03-01 2026-04-01 2026-05-01 2026-06-01 2026-07-01 2026-08-01 2026-09-01
+do
+  mkdir -p "$work/$day"
+  for kind in book_snapshot_25 trades
+  do
+    file="$work/$day/$kind.csv.gz"
+    curl -fsSL --retry 2 -o "$file" "https://datasets.tardis.dev/v1/binance/$kind/$(echo "$day" | tr - /)/ETHUSDT.csv.gz" || exit 1
+    gzip -t "$file" || exit 1
+  done
+done
+c++ -O3 -std=c++17 -shared -fPIC research/stream_rl/sequence.cpp -o "$work/native_sequence.so"
+python3 -m research.stream_rl.history "$work"
+python3 -m research.stream_rl.pretrain "$work" "$work/native_sequence.so" "$work"
+```
+
+Merge by receipt microsecond, depth first on ties. Keep ten levels per side
+and signed individual prints. Reuse the live encoder with one previous
+event for the first time and price deltas. Store features in float32 and
+convert to double for the native library. Sample every ten seconds starting
+one minute into each day. Price each leg at the first available book 100 ms
+to one second after the decision, sweeping up to ten levels for 0.05 ETH.
+Use the same fee-adjusted result function at both durations. The replay
+has no closed-candle readiness gate or live network reconnects. It excludes
+targets crossing snapshot gaps over one second, trade gaps over 15 seconds,
+invalid trade latency or broken trade IDs. This can favor active periods.
+Training labels overlap. For each horizon separately, validation and test
+require a new decision at or after the previous scored exit fill.
+
+Train both classifiers for three passes with seed 701, shuffling only
+training outcomes. Average parameter snapshots every 256 steps during the
+second half of each pass. Reproduction can vary across C++ standard libraries
+and floating point implementations. The saved weights encode the selected
+models directly. Offline buy counts refer to scored decisions. Live wallet
+fills include all executable paper decisions and are reported separately.

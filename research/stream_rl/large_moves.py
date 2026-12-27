@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import ctypes as ct
+import hashlib
+import json
 import math
 from collections import deque
 from dataclasses import replace
+from pathlib import Path
 
 if __package__:
-    from .paper import FEE_BP, HISTORY, Wallet, record_signal
+    from .paper import FEE_BP, HISTORY, LATENCY_MS, SIZE, Wallet, record_signal
     from .sequence import NETWORKS, POLICIES, Network, Output
 else:
-    from paper import FEE_BP, HISTORY, Wallet, record_signal
+    from paper import FEE_BP, HISTORY, LATENCY_MS, SIZE, Wallet, record_signal
     from sequence import NETWORKS, POLICIES, Network, Output
 
 DURATIONS = (60, 180)
@@ -20,6 +23,8 @@ MODELS = (*BASE, "blend", "probe")
 REFERENCE = "frequency"
 ARMS = {f"{model}_{seconds}": (model, seconds) for seconds in DURATIONS for model in MODELS}
 KEYS = (*ARMS, *POLICIES)
+MATCH = {alias: model for k in NETWORKS for alias, model in (("pre"+k, "pre"+k), ("live"+k, k))}
+MATCH_ARMS = {f"{k}_{h}": (k, h) for h in DURATIONS for k in MATCH}
 FEE = FEE_BP / 10000
 MAX_LATE_MS = 1000
 # Symmetric weak priors for the three classes, in up/down/neither order.
@@ -91,6 +96,33 @@ def brier(p, outcome):
     return sum((prob - int(j == outcome))**2 for j, prob in enumerate(p))
 
 
+def pretrained_bundle(path=Path(__file__).with_name("pretrained.json")):
+    artifact = json.loads(path.read_text())
+    frozen = {k: v for k, v in artifact.items() if k not in ("id", "heldout")}
+    digest = hashlib.sha256(json.dumps(frozen, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    if (artifact["id"] != digest or artifact["version"] != 1 or artifact["size"] != SIZE
+            or artifact["fee_bp"] != FEE_BP or artifact["latency_ms"] != LATENCY_MS):
+        raise ValueError("incompatible historical training bundle")
+    return artifact
+
+
+def conditional_means(d):
+    anchors = (0., -4*FEE_BP, -2*FEE_BP)
+    return tuple((x + anchor)/(count+1)
+                 for x, count, anchor in zip(d["totals"], d["trained"], anchors))
+
+
+def grade(row, p, outcome, value):
+    row["brier"] += brier(p, outcome)
+    vote = max(range(3), key=p.__getitem__)
+    if vote != NEITHER:
+        row["calls"] += 1
+        row["hits"] += int(vote == outcome)
+    if value > 0:
+        row["buys"] += 1
+        row["wins"] += int(outcome == UP)
+
+
 def logistic(rows, features):
     return probabilities(*(sum(v*w for v, w in zip(features, row)) for row in rows))
 
@@ -120,6 +152,14 @@ class Market:
         self.pending = deque()
         self.refresh()
 
+    def enable_match(self, stats):
+        if "match" not in self.data:
+            self.data["match"] = dict(
+                trained=list(stats["trained"]), totals=list(stats["totals"]),
+                checks=[0, 0, 0], updates=0,
+                scores={k: dict(brier=0., calls=0, hits=0, buys=0, wins=0) for k in MATCH})
+        self.refresh()
+
     def refresh(self):
         d = self.data
         # Reweight only after disjoint checks, using discounted log loss.
@@ -131,9 +171,9 @@ class Market:
         self.freq = tuple((v + 10*p)/(n+10) for v, p in zip(d["trained"], PRIORS[self.index]))
         # Estimate conditional long returns on ALL timely labels. Shrink each
         # class toward its boundary / flat market cost while data is scarce.
-        anchors = (0., -4*FEE_BP, -2*FEE_BP)
-        self.means = tuple((x + anchor)/(count+1)
-                           for x, count, anchor in zip(d["totals"], d["trained"], anchors))
+        self.means = conditional_means(d)
+        if "match" in d:
+            self.pretrained_means = conditional_means(d["match"])
 
     def inputs(self, features):
         probe = self.data["probe"]
@@ -149,8 +189,9 @@ class Market:
         calls[REFERENCE] = self.freq
         return calls
 
-    def value(self, probs):
-        return sum(p*v for p, v in zip(probs, self.means))
+    def value(self, probs, pretrained=False):
+        means = self.pretrained_means if pretrained else self.means
+        return sum(p*v for p, v in zip(probs, means))
 
     def drop(self):
         self.data["dropped"] += len(self.pending)
@@ -160,17 +201,15 @@ class Market:
         d = self.data
         d["until"] = end
         d["checks"][outcome] += 1
-        d["last"] = dict(issued=start, settled=end, outcome=outcome, net_bp=net, calls=calls)
-        for k, p in calls.items():
-            row = d["scores"][k]
-            row["brier"] += brier(p, outcome)
-            vote = max(range(3), key=p.__getitem__)
-            if vote != NEITHER:
-                row["calls"] += 1
-                row["hits"] += int(vote == outcome)
-            if values[k] > 0:
-                row["buys"] += 1
-                row["wins"] += int(outcome == UP)
+        d["last"] = dict(issued=start, settled=end, outcome=outcome, net_bp=net,
+                         calls={k: calls[k] for k in d["scores"]})
+        if "match" in d:
+            d["match"]["checks"][outcome] += 1
+            for k, model in MATCH.items():
+                grade(d["match"]["scores"][k], calls[model], outcome, values[model])
+        for k, row in d["scores"].items():
+            p = calls[k]
+            grade(row, p, outcome, values[k])
             if k in BASE:
                 d["loss"][k] = .97*d["loss"][k] - math.log(max(p[outcome], 1e-12))
         # Subtract a common constant for stable weights over long runs.
@@ -199,6 +238,11 @@ class Market:
                 self.score(start, step.ms, calls, outcome, net, values)
             d["trained"][outcome] += 1
             d["totals"][outcome] += net
+            if "match" in d:
+                match = d["match"]
+                match["trained"][outcome] += 1
+                match["totals"][outcome] += net
+                match["updates"] += 1
             for model in networks.values():
                 model.train(x, self.index, outcome)
             learn(d["flow"], features, outcome, .02)
@@ -220,7 +264,19 @@ class Market:
                              skill=100*(1-row["brier"]/reference) if reference else None,
                              p=calls[k] if calls else None,
                              value=self.value(calls[k]) if calls else None)
-        return dict(seconds=self.seconds, trained=d["trained"], checks=d["checks"],
+        extra = {}
+        if "match" in d:
+            match = d["match"]
+            tests = sum(match["checks"])
+            matched = {}
+            for k, model in MATCH.items():
+                row = match["scores"][k]
+                p = calls[model] if calls else None
+                matched[k] = dict(row, brier=row["brier"]/tests if tests else None,
+                                  p=p, value=self.value(p, model.startswith("pre")) if p else None)
+            extra["match"] = dict(tests=tests, checks=match["checks"], updates=match["updates"],
+                                  scores=matched)
+        return dict(**extra, seconds=self.seconds, trained=d["trained"], checks=d["checks"],
                     tests=n, dropped=d["dropped"], pending=len(self.pending), last=d["last"],
                     weights=self.weights, scores=scores, completed=d["completed"],
                     probe={k: v for k, v in d["probe"].items() if k != "rows"}, block=BLOCK)
@@ -228,7 +284,7 @@ class Market:
 
 class LargeMoves:
     """Parallel fixed-duration trades. No access to the incumbent wallets."""
-    def __init__(self, lib, saved=None):
+    def __init__(self, lib, saved=None, *, bundle=None):
         s = saved or {}
         if s and s.get("version") != 1:
             raise ValueError("incompatible large-move checkpoint")
@@ -236,10 +292,28 @@ class LargeMoves:
         self.markets = [Market(i, s.get("markets", {}).get(str(h))) for i, h in enumerate(DURATIONS)]
         self.stats = s.get("stats") or dict(ready_ms=None, samples=0, events=0,
                                             signals={k: 0 for k in KEYS})
-        self.wallets = {k: Wallet(s.get("wallets", {}).get(k)) for k in (*KEYS, "hold")}
+        self.arms = ARMS.copy()
+        self.pretraining = None
+        if "pretraining" in self.stats and (not bundle or self.stats["pretraining"]["id"] != bundle["id"]):
+            raise ValueError("historical run requires its original training bundle")
+        if bundle:
+            self.pretraining = {k: bundle[k] for k in ("train", "validation", "test", "heldout")}
+            self.pretraining["counts"] = {h: d["trained"] for h, d in bundle["stats"].items()}
+            resumed = "pretraining" in self.stats
+            self.stats.setdefault("pretraining", dict(id=bundle["id"], ready_ms=None, samples=0))
+            for k in NETWORKS:
+                weights = s["weights"]["pre"+k] if resumed else bundle["weights"][k]
+                self.nets["pre"+k] = Classifier(lib, k, weights)
+            for market in self.markets:
+                market.enable_match(bundle["stats"][str(market.seconds)])
+            self.arms.update(MATCH_ARMS)
+            for k in MATCH_ARMS:
+                self.stats["signals"].setdefault(k, 0)
+        keys = (*self.arms, *POLICIES)
+        self.wallets = {k: Wallet(s.get("wallets", {}).get(k)) for k in (*keys, "hold")}
         self.exits = s.get("exits", {})
         self.signals = {k: deque(s.get("entry_signals", {}).get(k, []), maxlen=HISTORY+2)
-                        for k in KEYS}
+                        for k in keys}
         self.suspend()
 
     def checkpoint(self):
@@ -266,6 +340,8 @@ class LargeMoves:
         now, source = r["ms"], r["source"]
         if self.stats["ready_ms"] is None:
             self.stats["ready_ms"] = now
+        if self.pretraining and self.stats["pretraining"]["ready_ms"] is None:
+            self.stats["pretraining"]["ready_ms"] = now
         self.stats["events"] += 1
         self.reading = dict(ms=now, source=source)
         features = flow_features(r, mid)
@@ -275,6 +351,13 @@ class LargeMoves:
         for market in self.markets:
             calls = market.predict(neural, features)
             values = {k: market.value(p) for k, p in calls.items()}
+            if self.pretraining:
+                for k in NETWORKS:
+                    name = "pre"+k
+                    calls[name] = neural[name][market.index]
+                    values[name] = market.value(calls[name], pretrained=True)
+                for alias, name in MATCH.items():
+                    choices[f"{alias}_{market.seconds}"] = (int(values[name] > 0), 1)
             self.calls.append((calls, values))
             for k in MODELS:
                 # Cash earns zero. The learned alternative already includes both fees.
@@ -292,6 +375,8 @@ class LargeMoves:
             return
         now, choices, x, features, forecasts = order
         self.stats["samples"] += 1
+        if self.pretraining:
+            self.stats["pretraining"]["samples"] += 1
         issue = self.issued is None or now - self.issued >= 1000
         if issue:
             self.issued = now
@@ -301,7 +386,7 @@ class LargeMoves:
                 market.pending.append((now, step.buy, step.sell, x, features, calls, values))
         for k, action in choices.items():
             wallet = self.wallets[k]
-            if k in ARMS:
+            if k in self.arms:
                 # Only execution reads prior fills. Close at the first shared
                 # executable decision at or after the selected holding period.
                 before = wallet.count
@@ -311,7 +396,7 @@ class LargeMoves:
                 wallet.execute(replace(step, key=k), action)
                 if wallet.count != before:
                     if wallet.cost:
-                        self.exits[k] = now + ARMS[k][1]*1000
+                        self.exits[k] = now + self.arms[k][1]*1000
                     else:
                         self.exits.pop(k, None)
             else:
@@ -320,7 +405,7 @@ class LargeMoves:
 
     def report(self, now, mid):
         current = self.calls if mid else None
-        return dict(**self.stats, reading=self.reading if current else None,
+        return dict(**self.stats, history=self.pretraining, reading=self.reading if current else None,
                     forecasts=[m.report(current[i][0] if current else None)
                                for i, m in enumerate(self.markets)],
                     exits=self.exits, wallets={k: w.report(mid) for k, w in self.wallets.items()},
