@@ -479,3 +479,144 @@ def test_background_checkpoint_errors_are_visible_and_shutdown_flushes(tmp_path,
     with pytest.raises(OSError, match="disk error"):
         writer.close(exp)
     assert json.loads(path.read_text())["started"] == 0
+
+
+def test_large_move_requires_both_fees_and_executable_prices():
+    from research.stream_rl.large_moves import result, UP, DOWN, NEITHER
+
+    # A 20bp rise relative to the ask still falls short after both fees.
+    assert result(100., 99.99, 100.21, 100.20)[0] == NEITHER
+    assert result(100.05, 99.99, 100.24, 100.21)[0] == NEITHER
+    event, net = result(100., 99.99, 100.32, 100.30)
+    assert event == UP and net == pytest.approx(1e4*(100.30*.999/(100.*1.001) - 1))
+    assert result(100., 99.99, 99.70, 99.69)[0] == DOWN
+    assert result(100., 99.99, 99.80, 99.79)[0] == NEITHER
+
+
+@pytest.mark.parametrize("kind", ["gru", "tcn"])
+def test_large_classifier_trains_encoder_and_both_durations(native, kind):
+    from research.stream_rl.large_moves import Classifier, UP, DOWN, NEITHER
+    from research.stream_rl.sequence import Window
+    import random
+    rng = random.Random(394)
+    x = Window(*(rng.uniform(-1, 1) for _ in range(len(Window()))))
+    net = Classifier(native, kind)
+    initial = list(net.weights)
+    p = net.predict(x)
+    for i in range(100):
+        net.train(x, 0, UP)
+    assert list(net.weights[:-45]) != initial[:-45]
+    assert list(net.weights[-27:]) == initial[-27:]
+    assert net.predict(x)[0][UP] > p[0][UP]
+    for i in range(100):
+        net.train(x, 1, DOWN)
+    assert net.predict(x)[1][DOWN] > p[1][DOWN]
+    before = net.predict(x)[1][NEITHER]
+    net.train(x, 1, NEITHER)
+    assert net.predict(x)[1][NEITHER] > before
+    assert all(sum(v) == pytest.approx(1.) and min(v) >= 0. for v in net.predict(x))
+    assert Classifier(native, kind, net.checkpoint()).predict(x) == net.predict(x)
+
+
+def test_large_scoring_uses_frozen_calls_and_independent_check_windows():
+    from research.stream_rl.large_moves import Market, NETWORKS, UP, NEITHER, BLOCK, PROBES
+    m = Market(0)
+    x = (1., 0., 0., 0., 0., 0., 0.)
+    calls = m.predict({k: [(.9,.05,.05) if k == 'gru' else (.01,.01,.98)] for k in NETWORKS}, x)
+    values = {k: -10. for k in calls}
+    values['gru'] = 2.
+    def sample(t):
+        return (t, 100., 99.99, None, x, calls, values)
+    def grade(t, bid):
+        m.mature(Step("abc", t, "trade", (), (), bid+.01, bid+.02, bid, t+120), {})
+    m.pending.extend([sample(1000),sample(2000),sample(4000)])
+    grade(60999, 110.)
+    assert not sum(m.data['trained'])
+    grade(61000, 101.)
+    assert m.data['last']['calls']['gru'][UP] == .9
+    assert m.data['scores']['gru']['brier'] == pytest.approx(.015)
+    assert m.data['scores']['gru']['wins'] == 1
+    assert m.weights['gru'] > m.weights['tcn']
+    weights = m.weights.copy()
+    grade(62000, 100.)
+    assert m.data['trained'][NEITHER] == 1 and m.data['checks'][NEITHER] == 0
+    assert m.weights == weights
+    grade(65001, 101.)
+    assert m.data['dropped'] == 1
+    for i in range(1, BLOCK):
+        start = 1000+i*62000
+        m.pending.append(sample(start))
+        grade(start+60000, 101.)
+    assert m.data['completed'][0]['name'] == PROBES[0][0]
+    assert m.data['probe']['name'] == PROBES[1][0] and not m.data['probe']['tests']
+    fresh = list(m.data['probe']['rows'][0])
+    m.pending.append(sample(start+1000))
+    grade(start+61000, 101.)
+    assert m.data['probe']['rows'][0] == fresh
+    assert sum(m.data['checks']) == BLOCK and m.data['trained'][UP] == BLOCK + 1
+
+
+def test_parallel_large_run_preserves_existing_policies_and_restarts(native):
+    from research.stream_rl.comparison import Comparison
+    from research.stream_rl.sequence import SequenceTrial
+    from research.stream_rl.large_moves import LargeMoves, KEYS
+    ctrl = Experiment(0, comparison=Comparison(trial=SequenceTrial(native)))
+    large = LargeMoves(native)
+    exp = Experiment(0, comparison=Comparison(trial=SequenceTrial(native, large=large)))
+    feed_seconds([ctrl, exp], 320)
+    snap = exp.snapshot(320900)
+    result = snap['comparison']['sequence'].pop('large')
+    assert snap == ctrl.snapshot(320900)
+    assert result['samples'] == snap['comparison']['sequence']['samples']
+    assert result['wallets']['hold']['count'] == 1
+    assert set(result['entry_signals']) == set(KEYS)
+    assert 'weights' not in result and 'rows' not in result['forecasts'][0]['probe']
+    for row in result['forecasts']:
+        assert 0 < row['tests'] < sum(row['trained'])
+        assert row['last']['settled']-row['last']['issued'] >= row['seconds']*1000+100
+        assert sum(row['weights'].values()) == pytest.approx(1)
+        assert all(r['brier'] is not None for r in row['scores'].values())
+    for wallet in result['wallets'].values():
+        assert wallet['cash']+wallet['qty']*snap['mid'] == pytest.approx(wallet['equity'])
+    saved = json.loads(json.dumps(exp.checkpoint(), allow_nan=False))
+    restored = LargeMoves(native, saved['comparison']['sequence']['large'])
+    assert restored.stats == large.stats and restored.fill_count == large.fill_count
+    assert restored.nets['gru'].checkpoint() == large.nets['gru'].checkpoint()
+    assert restored.markets[0].data['checks'] == large.markets[0].data['checks']
+    assert all(h.data['dropped'] and not h.pending for h in restored.markets)
+    exp.reset()
+    assert large.reading is None and large.pending is None and not large.markets[1].pending
+    assert large.report(330000, None)['forecasts'][0]['scores']['gru']['p'] is None
+
+
+def test_large_signals_ignore_capacity_and_exit_on_delayed_horizon(native):
+    from research.stream_rl.large_moves import LargeMoves, UP
+    from research.stream_rl.sequence import Window, POLICIES
+    a, b = LargeMoves(native), LargeMoves(native)
+    b.wallets['gru_60'].cash = 0
+    for run in (a, b):
+        run.markets[0].data['trained'][UP] = 10
+        run.markets[0].data['totals'][UP] = 500.
+        run.markets[0].refresh()
+        run.nets['gru'].weights[-37] = 10.
+    def tick(run, now, price, source):
+        reading = dict(ms=now, source=source, depth=.1, flow=0., move=0., entry=False, exit=False)
+        run.observe(reading, price, Window() if source=='depth' else None, {k:reading for k in POLICIES}, True)
+        run.settle(Step('010',now,source,(),(),price,price+.01,price-.01,now+120))
+    for run in a,b:
+        tick(run,1000,100.,'depth')
+        tick(run,1500,100.,'candle')
+        tick(run,60999,100.,'candle')
+    assert a.wallets['gru_60'].count == 1 and not b.wallets['gru_60'].count
+    assert b.wallets['gru_60'].blocked == 3
+    assert a.signals == b.signals and a.signals['gru_60'][0][3] == 1
+    assert a.stats['signals']['gru_60'] == 3
+    saved = json.loads(json.dumps(a.checkpoint()))
+    resumed = LargeMoves(native, saved)
+    for run in a,b,resumed:
+        tick(run,61000,101.,'depth')
+    assert a.nets['gru'].checkpoint() == b.nets['gru'].checkpoint()
+    assert a.wallets['gru_60'].closed == resumed.wallets['gru_60'].closed == 1
+    assert a.wallets['gru_60'].fills[0]['ms'] == 61120
+    assert a.wallets['gru_60'].realized == pytest.approx(SIZE*(100.99*.999-100.01*1.001))
+    assert a.stats['signals'] == b.stats['signals']

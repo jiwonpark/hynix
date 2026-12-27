@@ -14,10 +14,12 @@ if __package__:
     from .comparison import Comparison
     from .paper import Experiment, STREAMS
     from .sequence import SequenceTrial, library
+    from .large_moves import LargeMoves
 else:
     from comparison import Comparison
     from paper import Experiment, STREAMS
     from sequence import SequenceTrial, library
+    from large_moves import LargeMoves
 
 URL = "wss://data-stream.binance.vision/stream?streams=" + "/".join(STREAMS)
 
@@ -76,7 +78,9 @@ class Checkpoints:
 async def run(state, public):
     saved = json.loads(state.read_text()) if state.exists() else None
     previous = (saved or {}).get("comparison", {})
-    trial = SequenceTrial(library(), previous.get("sequence"))
+    lib = library()
+    sequence = previous.get("sequence", {})
+    trial = SequenceTrial(lib, sequence, large=LargeMoves(lib, sequence.get("large")))
     exp = Experiment(now_ms(), saved, comparison=Comparison(previous, trial=trial))
     delay = 1
     checkpoints = Checkpoints(state)

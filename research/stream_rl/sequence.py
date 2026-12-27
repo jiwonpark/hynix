@@ -155,7 +155,8 @@ class MatchedHorizon:
 
 class SequenceTrial:
     """Fresh matched scoring and wallets, leaving both incumbent runs intact."""
-    def __init__(self, lib, saved=None):
+    def __init__(self, lib, saved=None, *, large=None):
+        self.large = large
         s = saved or {}
         if s and s.get("version") != 1:
             raise ValueError("incompatible sequence trial")
@@ -171,6 +172,7 @@ class SequenceTrial:
 
     def checkpoint(self):
         return dict(version=1, stats=self.stats, weights={k: n.checkpoint() for k, n in self.nets.items()},
+                    **({"large": self.large.checkpoint()} if self.large else {}),
                     execution={k: e.data for k, e in self.execution.items()},
                     wallets={k: vars(w) for k, w in self.wallets.items()},
                     horizons={str(h.seconds): dict(h.data, outstanding=len(h.pending)) for h in self.horizons},
@@ -178,15 +180,19 @@ class SequenceTrial:
 
     @property
     def fill_count(self):
-        return sum(w.count for w in self.wallets.values())
+        return sum(w.count for w in self.wallets.values()) + (self.large.fill_count if self.large else 0)
 
     def cancel(self):
         self.pending = None
+        if self.large:
+            self.large.pending = None
         for e in self.execution.values():
             e.previous = None
 
     def suspend(self):
         self.cancel()
+        if self.large:
+            self.large.suspend()
         self.events = Events()
         self.predictions = self.readings = None
         for h in self.horizons:
@@ -201,6 +207,7 @@ class SequenceTrial:
             for i, h in enumerate(self.horizons):
                 h.mature(now, mid, i, self.nets)
 
+        x = None
         if source != "candle":
             stats["books" if source == "depth" else "prints"] += 1
             x = self.events.append(now, mid, bids, asks, trade)
@@ -239,12 +246,16 @@ class SequenceTrial:
                 record_signal(self.signals[k], now, source)
         if sample:
             self.pending = now, decisions
+        if self.large:
+            self.large.observe(reading, mid, x, self.readings, sample)
 
     def settle(self, step, split_step, split_choices):
         pending, self.pending = self.pending, None
         if not pending or pending[0] != step.decision_ms:
             return
         self.stats["samples"] += 1
+        if self.large:
+            self.large.settle(step)
         self.wallets["original"].execute(step, step.online)
         self.wallets["split"].execute(split_step, split_choices)
         self.wallets["hold"].execute(step, (1, 1))
@@ -255,6 +266,7 @@ class SequenceTrial:
 
     def report(self, now, mid):
         return dict(**self.stats, steps=STEPS, buffered=len(self.events.rows),
+                    **({"large": self.large.report(now, mid)} if self.large else {}),
                     input_ms=self.events.last_ms if mid else None,
                     readings=self.readings if mid else None,
                     parameters={k: n.size for k, n in self.nets.items()},

@@ -165,3 +165,27 @@ extern "C" void train_one(int kind, double* w, const double* x, int index, doubl
     const double step = .005 * error / std::max(1., std::abs(error)*std::sqrt(squared));
     for (int i = 0; i < size; ++i) w[i] -= step * grad[i];
 }
+
+// Two independent three-class readouts share a new encoder per architecture.
+// The neutral logit is fixed at zero. Compute both derivatives at the same
+// weights, then take one clipped cross-entropy step through the entire model.
+extern "C" void train_event(int kind, double* w, const double* x, int pair, int outcome) {
+    if (pair < 0 || pair >= K/2 || outcome < 0 || outcome > 2) return;
+    const int i = 2*pair;
+    double out[K], up[Max], down[Max];
+    forward(kind, w, x, out, i, up);
+    forward(kind, w, x, out, i+1, down);
+    const double top = std::max({0., out[i], out[i+1]});
+    const double a = std::exp(out[i] - top), b = std::exp(out[i+1] - top);
+    const double total = a + b + std::exp(-top);
+    const double du = a/total - (outcome == 0);
+    const double dd = b/total - (outcome == 1);
+    const int size = (kind ? Tcn : Gru) + Head;
+    double squared = 0;
+    for (int j = 0; j < size; ++j) {
+        up[j] = du * up[j] + dd * down[j];
+        squared += up[j]*up[j];
+    }
+    const double step = .02 / std::max(1., std::sqrt(squared));
+    for (int j = 0; j < size; ++j) w[j] -= step * up[j];
+}
