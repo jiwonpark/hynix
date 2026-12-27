@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Real-time RL · ETH/USDT · Hyperion</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1017;--panel:#111923;--line:#253242;--text:#e4edf6;--muted:#9aaec2;--up:#42d6ac;--down:#ff8188;--blue:#76baff;--gold:#ffbd61}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1540px;margin:auto;padding:18px 3vw 36px}
+button,a{font:inherit;cursor:pointer;color:var(--blue);text-decoration:none}
+button{padding:5px 11px;background:#162332;border:1px solid #31445c;border-radius:6px}
+button:hover,a:hover{color:white}
+button[aria-pressed=true]{background:#294565;border-color:#5285b7;color:white}
+h1,h2,p{margin:0}
+h1{font-size:28px;letter-spacing:-.8px}
+h2{font-size:15px;font-weight:600}
+header,.row,.tools,.legend{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header,.row{justify-content:space-between}
+header{padding-bottom:15px;border-bottom:1px solid var(--line)}
+header strong{font-size:16px}
+.title{margin:18px 0}
+.pill{background:#123832;color:#6de6c3;border:1px solid #226354;border-radius:5px;letter-spacing:1px;padding:3px 8px;font-size:11px;font-weight:bold}
+small,.note,th,footer{color:var(--muted);font-size:12px;font-weight:400}
+.note{line-height:1.7}
+.up,#status.good{color:var(--up)}
+.down{color:var(--down)}
+#status,.gold{color:var(--gold)}
+.blue{color:var(--blue)}
+.grid{display:grid;gap:14px;grid-template-columns:minmax(0,1.9fr) minmax(335px,1fr)}
+section,details{background:var(--panel);border:1px solid var(--line);border-radius:10px;min-width:0;padding:16px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px}
+.stats section{padding:13px 16px}
+.stat{font-size:23px;font-weight:600;letter-spacing:-.4px}
+#price{font-size:23px;font-weight:500;margin-left:6px}
+.chart{height:292px;margin:8px 0}
+.legend{margin-top:6px;color:var(--muted);font-size:12px;gap:15px}
+#hover{min-height:19px}
+table{width:100%;font-size:13px;border-collapse:collapse;white-space:nowrap;text-align:right}
+td,th{padding:7px 8px;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+th:last-child,td:last-child{padding-right:0}
+tr:last-child td{border-bottom:0}
+.scroll{overflow:auto;margin-top:8px}
+.tight td{padding:4px 6px;border:0}
+.tight th{text-align:center;padding:8px 0}
+.tight td:first-child{text-align:left}
+.tight td:nth-child(2){padding-right:13px}
+.tight td:nth-child(3){text-align:left;padding-left:13px;border-left:1px solid var(--line)}
+#ladder td{background:linear-gradient(var(--dir),var(--shade) var(--fill),transparent var(--fill))}
+#bookbar{height:5px;border-radius:3px;margin:13px 0 8px;background:var(--down)}
+#pressure{height:100%;background:var(--up);border-radius:3px 0 0 3px}
+#tape td{padding-top:4px;padding-bottom:4px}
+.readings{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}
+.readings b{display:block;font-size:17px;font-weight:500}
+#comparison{margin-bottom:12px}
+#ledger{max-height:250px}
+summary{cursor:pointer;font-weight:500}
+details{margin-top:14px}
+details p{max-width:1000px;margin-top:12px;color:#bbcce0}
+footer{margin-top:17px}
+#alert{border:1px solid #84522a;background:#33261b;padding:12px;border-radius:7px;margin-bottom:12px;color:#ffd79f}
+.paused #data{opacity:.5}
+@media(max-width:970px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.chart{height:248px}}
+@media(max-width:540px){main{padding:12px}.tools{gap:6px}h1{font-size:23px}.stat,#price{font-size:19px}section,.stats section{padding:12px}.grid,.stats{gap:9px}.legend{gap:7px}.readings b{font-size:14px}table{font-size:12px}.chart{height:215px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="tools"><a href="./">← Hyperion</a> <strong>Real-time RL</strong><span class="pill">PAPER ONLY</span></div>
+  <div class="tools"><span id="status" role="status">Connecting…</span><small id="clock"></small><button id="retry">Refresh</button></div>
+</header>
+<div class="row title">
+  <div class="tools"><h1>ETH / USDT</h1><span id="price">—</span><small>Mid · Binance Spot</small></div>
+  <div class="note" id="since">Public market data · Simulated balances · No exchange orders</div>
+</div>
+<div id="alert" hidden role="alert"></div>
+<div id="data">
+<div class="stats">
+  <section><small>Paper equity · USDT</small><div class="stat" id="equity">—</div><span class="note" id="position"></span></section>
+  <section><small>Net P&amp;L · USDT</small><div class="stat" id="pnl">—</div><span class="note" id="versus"></span></section>
+  <section><small>Q-learning updates</small><div class="stat" id="updates">—</div><span class="note" id="lastUpdate"></span></section>
+  <section><small>Entry signals</small><div class="stat" id="signals">—</div><span class="note" id="counts"></span></section>
+</div>
+<div class="grid">
+  <section>
+    <div class="row">
+      <h2>Market price</h2>
+      <div class="tools" id="intervals">
+        <button data-sec="1" aria-pressed="true">1s</button>
+        <button data-sec="5" aria-pressed="false">5s</button>
+        <button data-sec="10" aria-pressed="false">10s</button>
+        <button id="latest">Latest</button>
+      </div>
+    </div>
+    <div class="legend"><span id="lastClose"></span><span class="blue" id="fast"></span><span class="gold" id="slow"></span><span class="up">▲ Entry signals</span></div>
+    <div id="chart" class="chart" aria-label="Completed ETH price candles and moving averages"></div>
+    <div class="note" id="hover"></div>
+    <div class="note" id="closed"></div>
+  </section>
+  <section>
+    <div class="row"><h2>Order book</h2><small id="spread"></small></div>
+    <table class="tight">
+      <thead><tr><th>ETH</th><th>Bid</th><th>Ask</th><th>ETH</th></tr></thead>
+      <tbody id="ladder"></tbody>
+    </table>
+    <div id="bookbar"><div id="pressure"></div></div>
+    <div class="row"><span id="imbalance"></span><small id="bookTime"></small></div>
+    <div class="note" id="bookTotal"></div>
+  </section>
+  <section>
+    <div class="row"><h2>Paper accounts</h2><small>USDT · Marked at midpoint</small></div>
+    <div class="scroll" id="comparison"><table>
+      <thead><tr><th>Policy</th><th>ETH</th><th>Cash</th><th>Realized</th><th>Open P&amp;L</th><th>Fees</th><th>Net P&amp;L</th><th>Fills</th></tr></thead>
+      <tbody id="accounts"></tbody>
+    </table></div>
+    <div class="note" id="assumptions"></div>
+    <div class="readings">
+      <div><small>Depth tilt</small><b id="tilt">—</b></div>
+      <div><small>3s flow · ETH</small><b id="flow">—</b></div>
+      <div><small>5s move · USDT</small><b id="move">—</b></div>
+    </div>
+    <div class="row"><h2>Learned action values</h2><small>Estimated discounted reward · bp</small></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Starting state</th><th>Choose cash</th><th>Choose ETH</th><th>Preference</th></tr></thead>
+      <tbody id="actions"></tbody>
+    </table></div>
+    <div class="note" id="sampleInfo"></div>
+    <div class="note" id="reward"></div>
+  </section>
+  <section>
+    <div class="row"><h2>Individual trades</h2><small id="tradeTotal"></small></div>
+    <table>
+      <thead><tr><th>KST</th><th>Taker</th><th>Price</th><th>ETH</th></tr></thead>
+      <tbody id="tape"></tbody>
+    </table>
+    <div class="note">Latest raw prints · Green buyers lifted asks, red sellers hit bids.</div>
+  </section>
+</div>
+<section style="margin-top:14px">
+  <div class="row"><h2>Simulated fills</h2><div class="tools"><button id="online" aria-pressed="true">Online</button><button id="frozen" aria-pressed="false">Frozen</button></div></div>
+  <div class="scroll" id="ledger"><table>
+    <thead><tr><th>Fill · KST</th><th>Decision event</th><th>Delay</th><th>Side</th><th>ETH</th><th>Avg. price</th><th>Fee · USDT</th><th>Closed P&amp;L</th></tr></thead>
+    <tbody id="fills"></tbody>
+  </table></div>
+  <div id="ledgerInfo" class="note"></div>
+</section>
+</div>
+<details>
+  <summary>How the paper experiment learns</summary>
+  <p>The worker runs continuously on the server. It evaluates the direction of ten-level depth imbalance, net aggressive ETH volume over three seconds, and the change between completed one-second closes five seconds apart. Trades and book updates can change its preference between candle closes. The chart interval only changes the display.</p>
+  <p>Each starting state has two action values. The cash row determines every entry signal, even while holding ETH. The ETH row determines whether to keep or sell. Repeated entry matches are grouped by receipt time on the chart. A pending decision and the wallet can affect fills alone.</p>
+  <p>The frozen policy uses the original, untrained starting values. Both policies sample the same events and cross visible depth after the same delay. A later execution quote reveals the return for holding ETH. The learner updates all four values using that move, the cost of crossing the book, assumed fees, and the best next action for each resulting inventory. This assumes the small simulated orders leave future prices unchanged.</p>
+  <p>Only the online policy updates. Both wallets include fees already paid. Open P&amp;L excludes future exit costs. No borrowing, impact beyond displayed depth, queue simulation or exchange account access. Gaps suspend fills and break the learning sequence. Early results include the starting assumptions and do not establish profitability.</p>
+</details>
+<footer class="row"><span>Research only · Public Binance market streams · All times KST</span><a href="https://www.tradingview.com/" rel="noopener">Lightweight Charts™ by TradingView</a></footer>
+</main>
+<script src="lightweight-charts.standalone.production.js?v=4.2.3"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const put = (id,text) => { $(id).textContent = text; };
+const fmt = (n,p=2) => Number.isFinite(n) ? n.toLocaleString('en-US',{minimumFractionDigits:p,maximumFractionDigits:p}) : '—';
+const signed = (n,p=3) => (n>0?'+':'') + fmt(n,p);
+const tone = n => n>0 ? 'up' : n<0 ? 'down' : '';
+const kst = (ms,exact=false) => ms ? new Date(ms+32400000).toISOString().slice(11,exact?23:19) : '—';
+const dateTime = ms => new Date(ms+32400000).toISOString().slice(0,19).replace('T',' ');
+const cell = (n,p=3) => '<td class="'+tone(n)+'">'+signed(n,p)+'</td>';
+let seconds=1, selected='online', data, visible=[], hoverTime, fitted=false;
+const chart = LightweightCharts.createChart($('chart'),{
+  autoSize:true,layout:{background:{color:'#111923'},textColor:'#9aaec2',fontSize:11},
+  grid:{vertLines:{color:'#1b2633'},horzLines:{color:'#202e3d'}},
+  rightPriceScale:{borderVisible:false,scaleMargins:{top:.1,bottom:.13}},
+  timeScale:{timeVisible:true,secondsVisible:true,rightOffset:3,borderVisible:false,
+    tickMarkFormatter:t=>kst(t*1000)},
+  localization:{timeFormatter:t=>kst(t*1000)+' KST'}
+});
+const candles=chart.addCandlestickSeries({upColor:'#42d6ac',downColor:'#ff8188',borderVisible:false,
+  wickUpColor:'#42d6ac',wickDownColor:'#ff8188'});
+function averageLine(color) {
+  return chart.addLineSeries({color,lineWidth:2,lastValueVisible:false,priceLineVisible:false,
+    crosshairMarkerVisible:false,priceFormat:{type:'price',precision:3,minMove:.001}});
+}
+const fast=averageLine('#76baff'),slow=averageLine('#ffbd61');
+
+function aggregate(bars, signals, period) {
+  const buckets=new Map(), width=period*1000;
+  for (const [t,o,h,l,c] of bars) {
+    const start=Math.floor(t/width)*width;
+    if (t===start) buckets.set(start,{time:start/1000,open:o,high:h,low:l,close:c,n:0,hits:0});
+    const b=buckets.get(start);
+    if (!b || t!==start+b.n*1000) continue;
+    b.high=Math.max(b.high,h); b.low=Math.min(b.low,l); b.close=c; b.n++;
+  }
+  for (const [t,depth,trade,bar] of signals) {
+    const b=buckets.get(Math.floor(t/width)*width);
+    if (b) b.hits+=depth+trade+bar;
+  }
+  return [...buckets.values()].filter(b=>b.n===period);
+}
+function moving(rows,n,period) {
+  const series=[];
+  let sum=0, run=0;
+  rows.forEach((b,i)=>{
+    if(i && b.time!==rows[i-1].time+period){run=0;sum=0}
+    sum+=b.close; run++;
+    if(run>n) sum-=rows[i-n].close;
+    series.push(run>=n?{time:b.time,value:sum/n}:{time:b.time});
+  });
+  return series;
+}
+function latest() {
+  const n=visible.length;
+  if(n) chart.timeScale().setVisibleLogicalRange({from:Math.max(-1,n-108),to:n+3});
+  fitted=n>=24;
+}
+function hover() {
+  const b=visible.find(b=>b.time===hoverTime) || visible.at(-1);
+  put('hover',b ? kst(b.time*1000)+' · O '+fmt(b.open)+'   H '+fmt(b.high)+'   L '+fmt(b.low)+'   C '+fmt(b.close)+' · '+fmt(b.hits,0)+' entry signals' : 'Waiting for a complete interval');
+}
+chart.subscribeCrosshairMove(e=>{hoverTime=e.time; hover()});
+function draw() {
+  if(!data) return;
+  visible=aggregate(data.bars,data.entry_signals,seconds);
+  const ma7=moving(visible,7,seconds),ma24=moving(visible,24,seconds);
+  candles.setMarkers([]);
+  candles.setData(visible);
+  fast.setData(ma7); slow.setData(ma24);
+  candles.setMarkers(visible.filter(b=>b.hits).map(b=>({
+    time:b.time,position:'belowBar',shape:'arrowUp',color:'#42d6ac',size:.55
+  })));
+  if(!fitted) latest();
+  const b=visible.at(-1);
+  put('lastClose','Close '+fmt(b?.close));
+  put('fast','MA7 '+fmt(ma7.at(-1)?.value,3));
+  put('slow','MA24 '+fmt(ma24.at(-1)?.value,3));
+  put('closed',b ? seconds+'s closed through '+kst((b.time+seconds)*1000-1,true)+' KST · Forming bars excluded · Latest '+data.bars.length+' closed seconds' : 'Building closed bars…');
+  hover();
+}
+function ledger() {
+  if(!data) return;
+  const a=data[selected];
+  $('fills').innerHTML=a.fills.map(f=>
+    '<tr><td>'+kst(f.ms,true)+'</td><td>'+f.source+'</td><td>'+(f.ms-f.decision_ms)+' ms</td><td class="'+(f.side==='BUY'?'up':'down')+'">'+f.side+
+    '</td><td>'+fmt(data.size)+'</td><td>'+fmt(f.price,4)+'</td><td>'+fmt(f.fee,5)+'</td>'+cell(f.net,5)+'</tr>'
+  ).join('') || '<tr><td colspan="8">No simulated fills yet</td></tr>';
+  put('ledgerInfo','Latest '+a.fills.length+' of '+fmt(a.count,0)+' fills · '+fmt(a.closed,0)+' closed trades · '+fmt(a.blocked,0)+' purchases skipped for insufficient paper cash');
+}
+function render(d) {
+  const a=d.online, b=d.frozen, r=d.reading;
+  const net=a.equity-d.start_cash;
+  put('price',fmt(d.mid,3));
+  put('since','Paper only · Started '+dateTime(d.started)+' KST');
+  put('equity',fmt(a.equity,3)); put('position',fmt(a.qty)+' ETH · '+fmt(a.cash)+' USDT cash');
+  put('pnl',signed(net,4)); $('pnl').className='stat '+tone(net);
+  put('versus',signed(a.equity-b.equity,4)+' vs frozen');
+  put('updates',fmt(d.updates,0));
+  put('lastUpdate',d.states+' states · '+kst(d.last_update?.ms,true));
+  put('signals',fmt(d.signals,0));
+  put('counts',fmt(a.count,0)+' fills · '+fmt(a.closed,0)+' closed trades');
+  const max=Math.max(...d.bids.concat(d.asks).map(x=>x[1]));
+  const shade=(n,buy)=>'style="--dir:'+(buy?'to left':'to right')+';--shade:'+(buy?'#153832':'#402630')+';--fill:'+Math.round(100*n/max)+'%"';
+  $('ladder').innerHTML=d.bids.map(([bid,q],i)=>{
+    const [ask,s]=d.asks[i];
+    return '<tr><td>'+fmt(q,4)+'</td><td class="up" '+shade(q,true)+'>'+fmt(bid)+'</td><td class="down" '+shade(s,false)+'>'+fmt(ask)+'</td><td>'+fmt(s,4)+'</td></tr>';
+  }).join('');
+  put('spread','Spread '+fmt(d.asks[0][0]-d.bids[0][0])+' USDT');
+  const share=(1+r.depth)*50;
+  $('pressure').style.width=share+'%';
+  put('imbalance',fmt(share,1)+'% bid · '+fmt(100-share,1)+'% ask');
+  put('bookTime','Received '+kst(d.book_ms,true));
+  put('bookTotal',fmt(d.books,0)+' top-10 updates · 100 ms stream');
+  put('tradeTotal',fmt(d.prints,0)+' prints');
+  $('tape').innerHTML=d.tape.slice(0,10).map(([t,p,q])=>
+    '<tr><td>'+kst(t,true)+'</td><td class="'+tone(q)+'">'+(q>0?'Buy':'Sell')+'</td><td>'+fmt(p)+'</td><td>'+fmt(Math.abs(q),4)+'</td></tr>').join('');
+  $('accounts').innerHTML=[a,b].map((w,i)=>'<tr><td>'+(i?'Frozen':'Online')+'</td><td>'+fmt(w.qty)+'</td><td>'+fmt(w.cash)+
+    '</td>'+cell(w.realized)+cell(w.open)+'<td>'+fmt(w.fees,3)+'</td>'+cell(w.equity-d.start_cash)+'<td>'+fmt(w.count,0)+'</td></tr>').join('');
+  put('assumptions',fmt(d.start_cash,0)+' USDT each · '+fmt(d.size)+' ETH or cash · '+d.fee_bp+' bp per side assumed · Book fills after ≥'+d.latency_ms+' ms');
+  put('tilt',signed(r.depth*100,1)+'%'); put('flow',signed(r.flow,4)); put('move',signed(r.move,2));
+  const q=r.q;
+  $('actions').innerHTML='<tr><td>Cash</td><td>'+fmt(q[0],3)+'</td><td>'+fmt(q[1],3)+'</td><td>'+(r.entry?'Buy':'Stay in cash')+
+    '</td></tr><tr><td>ETH</td><td>'+fmt(q[2],3)+'</td><td>'+fmt(q[3],3)+'</td><td>'+(r.exit?'Sell':'Hold ETH')+'</td></tr>';
+  const c=d.by_source;
+  put('sampleInfo','Paper · '+r.source+' at '+kst(r.ms,true)+' KST · '+fmt(d.events,0)+' events evaluated. Decisions sampled ≥'+d.sample_ms+
+    ' ms apart from '+fmt(c.depth,0)+' book updates, '+fmt(c.trade,0)+' trades and '+fmt(c.candle,0)+' closes. Gaps or skips '+fmt(d.gaps,0)+'.');
+  const u=d.last_update;
+  put('reward',u?'Last '+(u.ms-u.from_ms)+' ms reward in bp · Buy '+signed(u.rewards[1])+
+    ' · Hold '+signed(u.rewards[3])+' · Sell '+signed(u.rewards[2])+' · Stay in cash 0':'Awaiting the next execution quote');
+  draw(); ledger();
+}
+function unavailable(reason) {
+  document.body.classList.add('paused');
+  $('alert').hidden=false;
+  put('alert',reason+'. Retrying automatically. '+(data?'Last good snapshot at '+dateTime(data.ms)+' KST. Values below are historical.':'No usable snapshot yet.'));
+  put('price','—'); put('status','Unavailable'); $('status').className='';
+}
+let controller,timer;
+async function poll() {
+  clearTimeout(timer);
+  if(controller) controller.abort();
+  const request=controller=new AbortController();
+  const timeout=setTimeout(()=>request.abort(),4000);
+  try{
+    const response=await fetch('stream-rl.json?ts='+Date.now(),{signal:request.signal,cache:'no-store',credentials:'omit'});
+    if(!response.ok) throw Error('Feed HTTP '+response.status);
+    const d=await response.json();
+    if(request!==controller) return;
+    if(d.waiting) throw Error(d.waiting);
+    if(!d.reading || !Number.isFinite(d.online?.equity) || !Number.isFinite(d.frozen?.equity)
+       || !Number.isFinite(d.ms) || Math.abs(Date.now()-d.ms)>5000 || d.ms-d.book_ms>1000
+       || d.ms-d.close_ms>2500 || d.ms-d.trade_ms>15000) throw Error('Stale or missing market data');
+    data=d;
+    render(d);
+    document.body.classList.remove('paused'); $('alert').hidden=true;
+    put('status','● Receiving · '+kst(d.ms,true)+' KST'); $('status').className='good';
+  } catch(e) {
+    if(request===controller) unavailable(e.name==='AbortError'?'Feed timeout':e.message);
+  } finally {
+    clearTimeout(timeout);
+    if(request===controller) timer=setTimeout(poll,950);
+  }
+}
+function tick() {
+  put('clock',kst(Date.now())+' KST');
+  if(data && Date.now()-data.ms>5000 && $('alert').hidden) unavailable('Snapshot is stale');
+}
+for(const btn of document.querySelectorAll('[data-sec]')) btn.onclick=()=>{
+  seconds=Number(btn.dataset.sec); fitted=false; hoverTime=null;
+  document.querySelectorAll('[data-sec]').forEach(b=>b.setAttribute('aria-pressed',b===btn));
+  draw();
+};
+for(const mode of ['online','frozen']) $(mode).onclick=()=>{
+  selected=mode;
+  for(const m of ['online','frozen']) $(m).setAttribute('aria-pressed',mode===m);
+  ledger();
+};
+$('latest').onclick=latest;
+$('retry').onclick=poll;
+window.addEventListener('pagehide',()=>{clearTimeout(timer);controller?.abort();controller=null});
+window.addEventListener('pageshow',()=>{tick();poll()});
+tick();setInterval(tick,1000);
+</script>
+</body>
+</html>

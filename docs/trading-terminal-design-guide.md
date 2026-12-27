@@ -965,3 +965,60 @@ changed record blocks the handover. The original entry keeps its verification
 history. The archive sends no closing order and creates no synthetic P&L.
 Tab 4 stays paused. A crash between the two state saves leaves Burst paused
 until reviewed. The handover never runs on startup, replay, or status reads.
+
+## Real-time RL · paper only
+
+The terminal links to `stream-rl.html`, a standalone, read-only research page.
+It has no account, bot configuration, strategy switches or order route. This
+is an intentional exception to the deployable strategy and Tabs 2–5 interaction
+requirements. The research worker continues when the page closes. A browser
+refresh, display interval change or ledger selection never modifies the worker.
+
+The worker receives Binance Spot ETHUSDT top-ten partial snapshots at 100 ms,
+individual trades and closed one-second candles in receipt order. Full snapshots
+replace both sides. Their update IDs must advance but need not be consecutive.
+Depth times are receipt times. Trades use the exchange trade time and buyer-maker
+flag. Missing trade IDs, crossed or malformed books and late messages break the
+sequence. Allow 250 ms of clock skew on already published events. Require a book
+within one second, a trade within 15 seconds and a closed second within 2.5
+seconds with six consecutive closes. Discard pending execution and the learning
+transition on loss of fresh inputs. Existing simulated ETH remains marked when
+fresh data resumes. The page labels snapshots older than five seconds as stale.
+
+The online table has 27 states. Each digit encodes negative, zero or positive
+as 0, 1 or 2 for bid minus ask ETH across ten levels, three-second signed taker
+ETH, and the five-second close change. Both policies start with an illustrative
+directional prior of 5, 6 and 2 bp times the respective signs, less 10 bp for
+a change of inventory. The frozen copy retains this prior. No return was used
+to tune it. Values are estimates, not calibrated forecasts.
+
+Every valid event, including each closed candle, evaluates the cash row before
+wallet checks. The larger Q value wins, with ties retaining inventory. Cash-to-ETH
+matches go to `entry_signals`, grouped by receipt second with separate counts
+for depth, trade and candle events. Chart arrows use those counts alone. Candles
+are displayed in complete 1, 5 or 10 second groups with MA7 and MA24. Missing
+seconds break the averages. The chart keeps 600 closed seconds. The ledger
+keeps the last 30 fills for each account. Totals cover the run.
+
+The first eligible event at least 250 ms after the last sample commits both
+hypothetical choices. Each paper wallet starts with 1,000 USDT and can own
+0.05 ETH or hold cash. A new snapshot 100–1,000 ms later prices fills by
+walking the visible book. The simulator requires sufficient depth and assumes
+10 bp fees per side. The next executable midpoint supplies the holding return.
+With negligible market impact, both counterfactual inventory paths share
+the next book. Q-learning updates all four values from the previous sample
+using immediate net basis points and the best next value for the resulting
+inventory, with step size 0.04 and discount 0.99 per elapsed second. Neither
+simulated wallet trains the table. Report fees, realized P&L, open P&L at
+midpoint, and totals separately. Open P&L excludes future fees. Account safety
+and actual order routing are outside this simulation.
+
+Run `research/stream_rl/feed.py` with Python 3.12 and aiohttp 3.13.4. Install
+`feed.py`, `paper.py` and a dedicated `venv` under `/opt/skhynix-rl`. Install
+`scripts/skhynix-rl.service` and enable the service. Link only
+`/var/www/skhynix/stream-rl.json` to `/run/skhynix-rl/snapshot.json`. Keep the
+private checkpoint in `/var/lib/skhynix-rl/state.json`. The service writes it
+on fills, every 15 seconds, and on clean shutdown. A restart restores the
+table and both wallets and waits for fresh data. Replacing this worker only
+requires restarting `skhynix-rl`. The trading daemon imports none of its code.
+Use `scripts/deploy_frontend.sh stream-rl.html` for the page.
