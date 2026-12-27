@@ -79,6 +79,14 @@ tr:last-child td{border-bottom:0}
 #largeForecasts td,#largeWallets td,#existingWallets td{padding-top:5px;padding-bottom:5px}
 #largeMarkers{max-width:100%}
 #large .tools button{padding:4px 10px;font-size:12px}
+#pretraining{grid-column:1/-1}
+#preRows tr:nth-child(2) td{border-bottom:2px solid #38495d}
+#preRows tr:nth-child(odd) td:first-child{font-weight:600}
+#preRows tr:first-child td:first-child{color:var(--blue)}
+#preRows tr:nth-child(3) td:first-child{color:var(--gold)}
+#preRows tr:nth-child(even) td:first-child{color:var(--muted)}
+#preRows td{padding-top:5px;padding-bottom:5px}
+#pretraining .note.row{gap:4px 16px}
 #horizons{gap:4px}
 #horizons button{font-size:12px;padding:4px 9px}
 #models td:first-child,#contest [data-key="gru"] td:first-child,#contest [data-key="tcn"] td:first-child{font-weight:600;color:var(--blue)}
@@ -118,14 +126,38 @@ footer{margin-top:17px}
   <small id="inputInfo">Waiting for order book and trade sequence</small>
 </div>
 <div id="large" class="trial">
-  <section>
+  <section id="pretraining">
     <div class="row headline">
-      <h2>Moves that cover costs</h2>
-      <div class="tools" aria-label="Time to exit">
+      <div class="tools"><h2>Pretrained vs online</h2><small id="preStart"></small></div>
+      <div class="tools" aria-label="Large-move forecast horizon">
         <button data-duration="60" aria-pressed="true">60s</button>
         <button data-duration="180" aria-pressed="false">180s</button>
       </div>
     </div>
+    <div class="row note"><span id="preChecks"></span><span id="preProgress"></span></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Live paper model</th><th>Up</th><th>Down</th><th>Neither</th><th>Net · bp</th><th>Brier ↓</th><th>Hits / calls</th><th>Signals</th><th>Fills</th><th>Closed</th><th>P&amp;L · USDT</th></tr></thead>
+      <tbody id="preRows"></tbody>
+    </table></div>
+    <div class="note" id="preNotes"></div>
+    <details><summary id="preSummary">Unseen days · frozen forecasts</summary>
+      <div class="note" id="preSplit"></div>
+      <div class="note" id="preOutcomes"></div>
+      <div class="scroll"><table>
+        <thead><tr><th>Frozen model</th><th>Brier ↓</th><th>Move AUC</th><th>Direction AUC</th><th>Hits / calls</th><th>Buy signals</th></tr></thead>
+        <tbody id="preTest"></tbody>
+      </table></div>
+      <div class="note">Move AUC measures how well the model ranks moves that cover costs above quiet windows. Direction AUC compares up with down among actual moves. A score of 0.50 means chance ranking. A directional call requires up or down to be the most likely outcome. The event rate is fixed from training.</div>
+    </details>
+    <details><summary>Comparison balances and scheduled exits</summary>
+      <div class="scroll"><table>
+        <thead><tr><th>Paper model</th><th>Cash</th><th>ETH</th><th>Fees</th><th>Open P&amp;L</th><th>Realized</th><th>Equity</th><th>Due · KST</th></tr></thead>
+        <tbody id="preBalances"></tbody>
+      </table></div>
+    </details>
+  </section>
+  <section>
+    <div class="row headline"><h2>Moves that cover costs</h2><small id="largeHorizon"></small></div>
     <div id="largeChecks" class="note"></div>
     <div class="scroll"><table>
       <thead><tr><th>Forecast</th><th>Up</th><th>Down</th><th>Neither</th><th>Net · bp</th><th>Brier</th><th>Skill</th></tr></thead>
@@ -429,7 +461,9 @@ function latest() {
 }
 function hover() {
   const b=visible.find(b=>b.time===hoverTime) || visible.at(-1);
-  const start=largeMode?data?.comparison?.sequence?.large?.ready_ms:sequenceMode?data?.comparison?.sequence?.ready_ms:marker==='split'?data?.comparison?.ready_ms:data?.started;
+  const trial=data?.comparison?.sequence?.large;
+  const run=Object.hasOwn(pairNames,$('largeMarkers').value.split('_')[0])?trial?.pretraining:trial;
+  const start=largeMode?run?.ready_ms:sequenceMode?data?.comparison?.sequence?.ready_ms:marker==='split'?data?.comparison?.ready_ms:data?.started;
   const label=largeMode?largeNames[$('largeMarkers').value]:sequenceMode?labels[marker]:policies[marker];
   const markers=!start || (b?.time+seconds)*1000<=start ? label+' unavailable for this bar'
     : fmt(b?.hits,0)+' '+label+' entry signals';
@@ -464,7 +498,8 @@ function ledger() {
   const large=mode.startsWith('big-');
   const run=large?data.comparison.sequence.large:matched?data.comparison.sequence:data.comparison;
   const a=mode ? run.wallets[matched||large?mode.slice(4):mode] : data[selected];
-  if(mode && !run.ready_ms) {
+  const pair=large && Object.hasOwn(pairNames,mode.slice(4).split('_')[0]);
+  if(mode && !(pair?run.pretraining?.ready_ms:run.ready_ms)) {
     $('fills').innerHTML='';
     put('ledgerInfo','Comparison wallets are warming up');
     return;
@@ -579,14 +614,51 @@ function scorecard(d) {
     ' KST · Entry signals use the cash action regardless of holdings.':'Waiting for a fresh sequence');
 }
 const eventNames={gru:'GRU',tcn:'TCN',flow:'Flow',blend:'Auto blend',probe:'Rotating'};
+const pairNames={pregru:'GRU · pretrained',livegru:'GRU · online',pretcn:'TCN · pretrained',livetcn:'TCN · online'};
 const priorNames={gru:'GRU · existing',tcn:'TCN · existing',split:'Linear',original:'Original',hold:'Buy & hold'};
-const eventKeys=duration=>Object.fromEntries(Object.entries(eventNames).map(([k,v])=>[k+'_'+duration,v+' · '+duration+'s']));
-const largeNames={...eventKeys(60),...eventKeys(180),...priorNames};
+const eventKeys=(duration,names=eventNames)=>Object.fromEntries(Object.entries(names).map(([k,v])=>[k+'_'+duration,v+' · '+duration+'s']));
+const largeNames={...eventKeys(60),...eventKeys(180),...eventKeys(60,pairNames),...eventKeys(180,pairNames),...priorNames};
 const probability=p=>Number.isFinite(p)?fmt(100*p,2)+'%':'—';
 const fraction=(n,total)=>total?fmt(n,0)+' / '+fmt(total,0):'—';
+function pretrainingCard(d,trial,f) {
+  const {pretraining:run,history:h}=trial;
+  const m=f.match, test=h.heldout[duration], counts=h.counts[duration];
+  const count=n=>fmt(n,0);
+  const outcomes=([u,d,n])=>count(u)+' up · '+count(d)+' down · '+count(n)+' neither';
+  const calls=s=>count(s.hits)+' / '+count(s.calls);
+  put('preStart',run.ready_ms?'Since '+dateTime(run.ready_ms)+' KST':'Warming up');
+  put('preChecks',duration+'s · '+count(m.tests)+' non-overlapping checks · '+outcomes(m.checks));
+  put('preProgress',count(run.samples)+' shared decisions · '+count(m.updates)+' live training outcomes');
+  put('preNotes','All four learn on the same live outcomes. Online rows copy the current models. Each comparison wallet started with '+count(d.start_cash)+' USDT. Signals count independently of fills.');
+  const rows=[], balances=[];
+  for(const [model,name] of Object.entries(pairNames)){
+    const k=model+'_'+duration, w=trial.wallets[k], s=m.scores[model];
+    const prefix='<tr data-key="'+k+'"><td>'+name+'</td>';
+    rows.push(prefix+[0,1,2].map(i=>'<td>'+probability(s.p?.[i])+'</td>').join('')+
+      cell(s.value,2)+'<td>'+fmt(s.brier,6)+'</td><td>'+calls(s)+'</td><td>'+count(trial.signals[k])+
+      '</td><td>'+count(w.count)+'</td><td>'+count(w.closed)+'</td>'+cell(w.equity-d.start_cash,4)+'</tr>');
+    balances.push(prefix+'<td>'+fmt(w.cash,4)+'</td><td>'+fmt(w.qty)+'</td><td>'+fmt(w.fees,4)+'</td>'+
+      cell(w.open,4)+cell(w.realized,4)+'<td>'+fmt(w.equity,4)+'</td><td>'+kst(trial.exits[k])+'</td></tr>');
+  }
+  $('preRows').innerHTML=rows.join('');
+  $('preBalances').innerHTML=balances.join('');
+  put('preSummary','Unseen days · '+count(test.tests)+' checks over '+count(h.test.length)+' days · Move AUC · GRU '+
+    fmt(test.scores.gru.move_auc,3)+' · TCN '+fmt(test.scores.tcn.move_auc,3));
+  put('preSplit','Binance Spot via Tardis · First UTC day of each month · Trained '+h.train[0]+' through '+
+    h.train.at(-1)+' · Selected '+h.validation.join(', ')+' · Tested '+h.test.join(', '));
+  put('preOutcomes','Training windows · '+outcomes(counts)+'   /   Non-overlapping test windows · '+outcomes(test.checks));
+  const labels={gru:'GRU · pretrained',cold_gru:'GRU · untrained',tcn:'TCN · pretrained',cold_tcn:'TCN · untrained',frequency:'Training event rate'};
+  $('preTest').innerHTML=Object.entries(labels).map(([key,label])=>{
+    const s=test.scores[key];
+    return '<tr><td>'+label+'</td><td>'+fmt(s.brier,6)+'</td><td>'+fmt(s.move_auc,3)+'</td><td>'+
+      fmt(s.direction_auc,3)+'</td><td>'+calls(s)+'</td><td>'+count(s.buys)+'</td></tr>';
+  }).join('');
+}
 function largeCard(d) {
   const trial=d.comparison.sequence.large;
   const f=trial.forecasts.find(r=>r.seconds===duration);
+  put('largeHorizon',duration+'s · Original run');
+  if(trial.pretraining) pretrainingCard(d,trial,f);
   const [up,down,neither]=f.checks;
   const events=up+down;
   const r=trial.reading;
@@ -701,6 +773,9 @@ async function poll() {
       throw Error('Sequence trial unavailable');
     if(s.large?.forecasts?.length!==2 || Object.keys(largeNames).some(k=>!Number.isFinite(s.large.wallets?.[k]?.equity)))
       throw Error('Large-move trial unavailable');
+    if(!s.large.pretraining?.ready_ms || s.large.forecasts.some(f=>!s.large.history?.heldout?.[f.seconds] ||
+        Object.keys(pairNames).some(k=>!f.match?.scores?.[k]?.p?.every(Number.isFinite))))
+      throw Error('Waiting for the pretrained comparison');
     if(!d.reading || !Number.isFinite(d.online?.equity) || !Number.isFinite(d.frozen?.equity)
        || !Number.isFinite(d.ms) || Math.abs(Date.now()-d.ms)>5000 || d.ms-d.book_ms>1000
        || d.ms-d.close_ms>2500 || d.ms-d.trade_ms>15000) throw Error('Stale or missing market data');
@@ -761,7 +836,7 @@ for(const btn of document.querySelectorAll('[data-duration]')) btn.onclick=()=>{
   duration=Number(btn.dataset.duration);
   document.querySelectorAll('[data-duration]').forEach(b=>b.setAttribute('aria-pressed',b===btn));
   const key=$('largeMarkers').value.split('_')[0];
-  if(Object.hasOwn(eventNames,key) && $('largeMarkers').value.includes('_')) $('largeMarkers').value=key+'_'+duration;
+  if((Object.hasOwn(eventNames,key)||Object.hasOwn(pairNames,key)) && $('largeMarkers').value.includes('_')) $('largeMarkers').value=key+'_'+duration;
   if(data){largeCard(data);draw()}
 };
 for(const btn of document.querySelectorAll('[data-ahead]')) btn.onclick=()=>{

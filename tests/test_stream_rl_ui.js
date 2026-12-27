@@ -131,3 +131,32 @@ vm.runInContext('ledger()',ctx);
 assert.match($('ledgerInfo').textContent,/of 1 fills/);
 assert.match(script,/aggregate\(data\.bars,data\.comparison\.sequence\.large\.entry_signals/);
 console.log('Large-move probabilities, matched wallet switches, both horizons and automatic trial scores passed');
+
+const bundle = JSON.parse(fs.readFileSync(path.join(__dirname,'../research/stream_rl/pretrained.json'),'utf8'));
+large.history = {...bundle,counts:Object.fromEntries(Object.entries(bundle.stats).map(([h,s])=>[h,s.trained]))};
+large.pretraining = {samples:42,ready_ms:80000};
+for(const f of binaryForecasts){
+  f.match = {tests:2,checks:[0,1,1],updates:12,scores:{}};
+  for(const model of ['pregru','livegru','pretcn','livetcn']){
+    const key=model+'_'+f.seconds;
+    large.signals[key]=3;
+    f.match.scores[model]={p:[.01,.02,.97],calls:0,hits:0,brier:.027,value:-20};
+  }
+}
+large.wallets.pregru_180={...wallet,count:2,closed:1,realized:1,equity:1001};
+ctx.largeCard(payload);
+assert.equal($('preRows').innerHTML.match(/<tr /g).length,4);
+assert.equal($('preBalances').innerHTML.match(/<tr /g).length,4);
+assert.match($('preRows').innerHTML,/pregru_180.+1\.00%.+0\.027000.+0 \/ 0.+\+1\.0000/);
+assert.match($('preSummary').textContent,new RegExp(bundle.heldout['180'].tests+' checks'));
+assert.match($('preSplit').textContent,/2026-07-01, 2026-08-01, 2026-09-01/);
+assert.equal($('preTest').innerHTML.match(/<tr>/g).length,5);
+assert.match($('preTest').innerHTML,new RegExp(bundle.heldout['180'].scores.gru.direction_auc.toFixed(3)));
+$('fillsMode').value='big-pregru_180';
+vm.runInContext('ledger()',ctx);
+assert.match($('ledgerInfo').textContent,/of 2 fills/);
+vm.runInContext('duration=60;largeCard(data)',ctx);
+assert.match($('preRows').innerHTML,/pretcn_60/);
+assert.doesNotMatch($('preRows').innerHTML,/NaN|undefined|pregru_180/);
+assert.ok($('preSummary').textContent.includes(bundle.heldout['60'].tests.toLocaleString('en-US')+' checks'));
+console.log('Historical split, frozen forecast scores and same-start live model comparisons passed');
