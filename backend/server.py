@@ -2787,6 +2787,24 @@ def _lighter_micro_snapshot_payload(depth: int) -> Dict[str, Any]:
         and metadata.get("feed_ready") is True
         and stream_market.get("book_valid") is True
     )
+    source = ladder.get("source") or "LIGHTER_PUBLIC_WS_ORDER_BOOK_TRADE"
+    # The strategy ladder only advances when a tick passes the 500 ms execution
+    # gate. A busy API loop makes that tick reject, so the ladder can sit for
+    # tens of seconds while the websocket book is current. Display the live book.
+    live_book = lighter_client.micro_display_book(1, bounded_depth)
+    if live_book.get("bids") and live_book.get("asks"):
+        bids = list(live_book["bids"])[:bounded_depth]
+        asks = list(live_book["asks"])[:bounded_depth]
+        timestamp_ms = int(live_book.get("timestamp_ms") or 0) or None
+        live_age = live_book.get("quote_age_ms")
+        data_age_ms = (
+            max(0, int(live_age))
+            if isinstance(live_age, (int, float)) and not isinstance(live_age, bool)
+            else None
+        )
+        stream_connected = live_book.get("connected") is True
+        book_valid = live_book.get("book_valid") is True
+        source = live_book.get("source") or source
     evaluation = state.get("latest_entry_evaluation") or {}
     evaluation_valid = evaluation.get("feed_ready") is not False
     stale = bool(
@@ -2794,7 +2812,6 @@ def _lighter_micro_snapshot_payload(depth: int) -> Dict[str, Any]:
         or stream.get("last_error") not in (None, "") or not evaluation_valid
         or data_age_ms is None or data_age_ms > max_age_ms
     )
-    source = ladder.get("source") or "LIGHTER_PUBLIC_WS_ORDER_BOOK_TRADE"
     conditions = {}
     conditions.update(state.get("entry_conditions") or {})
     conditions.update(state.get("exit_conditions") or {})
@@ -3186,6 +3203,23 @@ def _lighter_crypto_live_mark(market_id: int) -> Dict[str, Any]:
 
 @app.get("/api/lighter-crypto/status")
 async def get_lighter_crypto_status(symbol: str = "BTC") -> Dict[str, Any]:
+    return await _lighter_crypto_status_payload(symbol, include_bot=True)
+
+
+@app.get("/api/lighter-micro/account")
+async def get_lighter_micro_account(symbol: str = "BTC") -> Dict[str, Any]:
+    """Read-only balances for the order-flow lab.
+
+    Tab 5 status also returns the full bot document. Copying that document on
+    the one API worker stalls the BTC book read, so this route omits it.
+    """
+
+    return await _lighter_crypto_status_payload(symbol, include_bot=False)
+
+
+async def _lighter_crypto_status_payload(
+    symbol: str, *, include_bot: bool,
+) -> Dict[str, Any]:
     global _lighter_account_refresh_task
     try:
         if symbol not in LIGHTER_CRYPTO_MARKETS:
@@ -3212,10 +3246,12 @@ async def get_lighter_crypto_status(symbol: str = "BTC") -> Dict[str, Any]:
                             or _lighter_account_refresh_task.done()):
             _lighter_account_refresh_task = asyncio.create_task(_refresh_lighter_account_cache())
         if not snapshot:
-            return {"success": False, "symbol": symbol,
-                    "error": "Lighter account snapshot unavailable; waiting for account stream",
-                    "bot": lighter_crypto_bot.public_state(),
-                    "server_time_ms": server_time_ms}
+            missing = {"success": False, "symbol": symbol,
+                       "error": "Lighter account snapshot unavailable; waiting for account stream",
+                       "server_time_ms": server_time_ms}
+            if include_bot:
+                missing["bot"] = lighter_crypto_bot.public_state()
+            return missing
         account = snapshot["account"]
         positions = account.get("positions") or []
         if isinstance(positions, dict):
@@ -3359,7 +3395,7 @@ async def get_lighter_crypto_status(symbol: str = "BTC") -> Dict[str, Any]:
         account_stale = (account_age_ms is None
                          or account_future_skew_ms > LIGHTER_MAX_FUTURE_SKEW_MS
                          or account_age_ms > LIGHTER_ACCOUNT_STALE_AFTER_MS)
-        return {"success": True, "symbol": symbol, "market_id": market_id,
+        payload = {"success": True, "symbol": symbol, "market_id": market_id,
                 "mark_price": mark, "price_ratio": mark,
                 "mark_source": live_mark["source"],
                 "mark_updated_ms": live_mark["timestamp_ms"],
@@ -3385,12 +3421,16 @@ async def get_lighter_crypto_status(symbol: str = "BTC") -> Dict[str, Any]:
                 "collateral_updated_ms": snapshot.get("collateral_updated_ms"),
                 "account_age_ms": account_age_ms,
                 "account_stale": account_stale,
-                "bot": lighter_crypto_bot.public_state(),
                 "server_time_ms": server_time_ms}
+        if include_bot:
+            payload["bot"] = lighter_crypto_bot.public_state()
+        return payload
     except Exception as error:
-        return {"success": False, "symbol": symbol, "error": str(error),
-                "bot": lighter_crypto_bot.public_state(),
-                "server_time_ms": int(time.time() * 1000)}
+        failed = {"success": False, "symbol": symbol, "error": str(error),
+                  "server_time_ms": int(time.time() * 1000)}
+        if include_bot:
+            failed["bot"] = lighter_crypto_bot.public_state()
+        return failed
 
 
 _lighter_crypto_chart_cache = ChartResponseCache()

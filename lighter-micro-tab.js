@@ -40,7 +40,7 @@
     status: "/api/lighter-micro/status",
     replay: "/api/lighter-micro/replay?limit=500",
     config: "/api/lighter-micro/config",
-    account: "/api/lighter-crypto/status?symbol=BTC",
+    account: "/api/lighter-micro/account?symbol=BTC",
     candles: "/api/lighter-crypto/candles",
   });
 
@@ -1348,10 +1348,23 @@
       const loading = this.accountLoading === true;
       const stale = this.accountIsStale();
       const fresh = accountPayloadUsable(account) && !stale;
+      // A complete authenticated snapshot stays on the cards after it crosses
+      // 15 seconds. The source line says STALE, and readiness stays unmet.
+      // A server-marked stale payload, including a stale zero, stays withheld.
+      const displayable = Boolean(
+        account
+        && account.success !== false
+        && account.authenticated === true
+        && account.account_stale !== true
+        && finiteNumber(account.collateral) !== null
+        && finiteNumber(account.available_margin) !== null
+        && Array.isArray(account.positions)
+        && accountUnrealizedPnl(account) !== null
+      );
       const unavailable = loading ? "UNAVAILABLE · STALE · LOADING" : stale ? "UNAVAILABLE · STALE" : "UNAVAILABLE";
-      this.setText("accountCollateral", fresh ? usdDisplay(account.collateral) : unavailable);
-      this.setText("accountAvailable", fresh ? usdDisplay(account.available_margin) : unavailable);
-      const positions = fresh && Array.isArray(account.positions) ? account.positions : null;
+      this.setText("accountCollateral", displayable ? usdDisplay(account.collateral) : unavailable);
+      this.setText("accountAvailable", displayable ? usdDisplay(account.available_margin) : unavailable);
+      const positions = displayable && Array.isArray(account.positions) ? account.positions : null;
       this.setText("accountPositionCount", positions ? String(positions.length) : unavailable);
       const unrealized = fresh ? accountUnrealizedPnl(account) : null;
       this.setText("accountUnrealized", unrealized === null ? unavailable : usdDisplay(unrealized));
@@ -1364,7 +1377,10 @@
             : stale ? "STALE SNAPSHOT · VALUES WITHHELD" : "UNAVAILABLE";
           body.innerHTML = `<tr><td colspan="5" class="lm-unavailable">${unavailableDetail}</td></tr>`;
         } else if (!positions.length) {
-          body.innerHTML = '<tr><td colspan="5" class="lm-unavailable">No open BTC positions · authenticated fresh snapshot</td></tr>';
+          const flatLabel = stale
+            ? "No open BTC positions · stale authenticated snapshot"
+            : "No open BTC positions · authenticated fresh snapshot";
+          body.innerHTML = `<tr><td colspan="5" class="lm-unavailable">${flatLabel}</td></tr>`;
         } else {
           body.innerHTML = positions.map((position) => {
             const amount = finiteNumber(position?.position_amt ?? position?.position ?? position?.size);
@@ -1775,7 +1791,9 @@
         "marketSource",
         `${sourceLine("MARKET", this.snapshot, {stale})}${age === null ? "" : ` · age ${Math.round(age)} ms`}${loading ? " · UPDATING · retained L2 withheld" : ""}`,
       );
-      const metrics = deriveBookMetrics(stale ? null : this.snapshot, this.depth);
+      const visibleBook = normalizeBook(this.snapshot, this.depth);
+      const showBook = !loading && !this.errors.snapshot && visibleBook.bids.length > 0 && visibleBook.asks.length > 0;
+      const metrics = deriveBookMetrics(showBook ? this.snapshot : null, this.depth);
       const depthLevels = Math.max(1, Math.floor(finiteNumber(
         this.snapshot?.metric_context?.depth_levels
           ?? this.status?.config?.raw?.entry?.depth_levels,

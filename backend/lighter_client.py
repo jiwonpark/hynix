@@ -1070,6 +1070,56 @@ class LighterClient:
             "markets": markets,
         }
 
+    def micro_display_book(self, market_id: int, depth: int = 10) -> Dict[str, Any]:
+        """Return the current validated book for display, including a stale one.
+
+        This does not apply the execution freshness gate and does not raise.
+        Callers label the quote stale when ``quote_age_ms`` exceeds their limit.
+        """
+
+        market_id = int(market_id)
+        updated = self._micro_book_times.get(market_id)
+        quote_age_ms = (
+            max(0, int((time.monotonic() - updated) * 1000)) if updated is not None else None
+        )
+        current_book = self._micro_book_connection_ids.get(market_id) == self._micro_connection_id
+        connected = bool(self._micro_connected and current_book)
+        valid = bool(
+            connected
+            and self._micro_book_valid.get(market_id, False)
+            and self._micro_book_acknowledged.get(market_id, False)
+        )
+        bids: List[Dict[str, Any]] = []
+        asks: List[Dict[str, Any]] = []
+        book = self._micro_books.get(market_id)
+        prices = self._micro_book_prices.get(market_id)
+        if valid and book and prices:
+            bounded_depth = min(100, max(1, int(depth)))
+            try:
+                bids = [
+                    self._clone(book["bids"][price])
+                    for price in reversed(prices["bids"][-bounded_depth:])
+                ]
+                asks = [
+                    self._clone(book["asks"][price])
+                    for price in prices["asks"][:bounded_depth]
+                ]
+            except (KeyError, TypeError):
+                bids, asks = [], []
+                valid = False
+        received_at_ms = self._micro_book_received_ms.get(market_id)
+        return {
+            "connected": connected,
+            "book_valid": bool(valid and bids and asks),
+            "quote_age_ms": quote_age_ms,
+            "timestamp_ms": received_at_ms,
+            "exchange_timestamp_ms": self._micro_book_exchange_ms.get(market_id),
+            "received_at_ms": received_at_ms,
+            "bids": bids,
+            "asks": asks,
+            "source": "LIGHTER_PUBLIC_WS_ORDER_BOOK_TRADE",
+        }
+
     async def micro_market_snapshot(
         self,
         market_id: int,

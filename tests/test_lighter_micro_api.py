@@ -408,6 +408,72 @@ def test_snapshot_depth_is_capped_to_collected_twenty_levels(monkeypatch):
     assert public_state_calls == [False]
 
 
+def test_snapshot_displays_the_connected_live_book_not_the_rejected_ladder(monkeypatch):
+    now_ms = server.time.time_ns() // 1_000_000
+    state = {
+        "config": {
+            "entry": {"depth_levels": 5, "trade_flow_lookback_ms": 1_000,
+                      "momentum_lookback_ms": 1_000},
+            "runtime": {"max_quote_age_ms": 500},
+        },
+        "orderbook": {
+            "timestamp_ms": now_ms - 20_000,
+            "source": "OLD_LADDER",
+            "bids": [{"price": 1, "size": 1}],
+            "asks": [{"price": 2, "size": 1}],
+            "metadata": {"book_valid": False, "feed_ready": False},
+        },
+        "latest_entry_evaluation": {
+            "metrics": {},
+            "feed_ready": False,
+            "source": {"timestamp_ms": now_ms - 20_000},
+        },
+        "entry_conditions": {},
+        "exit_conditions": {},
+        "source": {"timestamp_ms": now_ms - 20_000},
+        "last_error": "old rejection",
+    }
+
+    class StubRuntime:
+        def public_state(self, *, include_history=True):
+            return state
+
+    monkeypatch.setattr(server, "lighter_micro_runtime", StubRuntime())
+    monkeypatch.setattr(
+        server.lighter_client,
+        "micro_stream_status",
+        lambda market_id: {
+            "connected": True,
+            "last_error": None,
+            "markets": {str(market_id): {"book_valid": True, "quote_age_ms": 120}},
+        },
+    )
+    monkeypatch.setattr(
+        server.lighter_client,
+        "micro_display_book",
+        lambda market_id, depth=10: {
+            "connected": True,
+            "book_valid": True,
+            "quote_age_ms": 120,
+            "timestamp_ms": now_ms - 120,
+            "exchange_timestamp_ms": now_ms - 140,
+            "received_at_ms": now_ms - 120,
+            "bids": [{"price": "47969.6", "size": "0.51"}],
+            "asks": [{"price": "47972.4", "size": "0.40"}],
+            "source": "LIGHTER_PUBLIC_WS_ORDER_BOOK_TRADE",
+        },
+    )
+    payload = server._lighter_micro_snapshot_payload(10)
+    assert payload["order_book"]["bids"][0]["price"] == "47969.6"
+    assert payload["order_book"]["asks"][0]["price"] == "47972.4"
+    assert payload["data_age_ms"] == 120
+    assert payload["timestamp_ms"] == now_ms - 120
+    assert payload["source"] == "LIGHTER_PUBLIC_WS_ORDER_BOOK_TRADE"
+    assert payload["book_valid"] is True
+    assert payload["evaluation_valid"] is False
+    assert payload["stale"] is True
+
+
 def test_micro_routes_expose_no_order_or_arm_endpoint():
     paths = {
         route.path
@@ -417,6 +483,7 @@ def test_micro_routes_expose_no_order_or_arm_endpoint():
     assert paths == {
         "/api/lighter-micro/snapshot",
         "/api/lighter-micro/status",
+        "/api/lighter-micro/account",
         "/api/lighter-micro/replay",
         "/api/lighter-micro/config",
     }

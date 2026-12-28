@@ -70,9 +70,11 @@ class LighterCryptoTelemetrySourceTests(unittest.TestCase):
 
     def test_account_status_piggybacks_authoritative_bot_settings(self) -> None:
         self.assertGreaterEqual(
-            self.status_source.count('"bot": lighter_crypto_bot.public_state()'),
+            self.status_source.count("lighter_crypto_bot.public_state()"),
             3,
         )
+        self.assertIn("include_bot=True", self.status_source)
+        self.assertIn("include_bot=False", self.status_source)
         self.assertIn("if (status?.bot) this.updateBotStatus(status.bot, status)", self.ui_source)
 
     def test_account_mark_never_reuses_paused_bot_evaluation(self) -> None:

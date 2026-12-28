@@ -29,7 +29,7 @@ assert.deepEqual(DEFAULT_ENDPOINTS, {
   status: "/api/lighter-micro/status",
   replay: "/api/lighter-micro/replay?limit=500",
   config: "/api/lighter-micro/config",
-  account: "/api/lighter-crypto/status?symbol=BTC",
+  account: "/api/lighter-micro/account?symbol=BTC",
   candles: "/api/lighter-crypto/candles",
 });
 

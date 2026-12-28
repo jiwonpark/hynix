@@ -222,7 +222,7 @@ const fetchImpl = async (url, options = {}) => {
     },
     });
   }
-  if (url.includes("/api/lighter-crypto/status")) {
+  if (url.includes("/api/lighter-micro/account")) {
     if (failAccountAttempts > 0) {
       failAccountAttempts -= 1;
       return response({success: false, error: "account temporarily unavailable"}, 503);
@@ -290,7 +290,7 @@ async function run() {
     calls.slice(0, 5).map((call) => new URL(`https://example.test${call.url}`).pathname).sort(),
     [
       "/skhynix/api/lighter-crypto/candles",
-      "/skhynix/api/lighter-crypto/status",
+      "/skhynix/api/lighter-micro/account",
       "/skhynix/api/lighter-micro/replay",
       "/skhynix/api/lighter-micro/snapshot",
       "/skhynix/api/lighter-micro/status",
@@ -368,7 +368,7 @@ async function run() {
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/snapshot?depth=10"));
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/status"));
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/replay?limit=500"));
-  assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-crypto/status?symbol=BTC"));
+  assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/account?symbol=BTC"));
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-crypto/candles?symbol=BTC&interval=1m&limit=180"));
   assert.ok(calls.every((call) => !call.url.includes("/order")), "read-only refresh exposes no order route");
   assert.equal(tab.marketPollIntervalMs, 400,
@@ -378,7 +378,7 @@ async function run() {
   const slowAccount = new Promise((resolve) => { releaseSlowAccount = resolve; });
   const fetchBeforePartialRefresh = tab.fetchImpl;
   tab.fetchImpl = async (url, options) => {
-    if (url.includes("/api/lighter-crypto/status")) await slowAccount;
+    if (url.includes("/api/lighter-micro/account")) await slowAccount;
     return fetchBeforePartialRefresh(url, options);
   };
   const partialRefresh = tab.refresh({
@@ -397,10 +397,10 @@ async function run() {
   assert.equal(await partialRefresh, true);
   tab.fetchImpl = fetchBeforePartialRefresh;
 
-  const accountCallsBeforeFastRefresh = calls.filter((call) => call.url.includes("/api/lighter-crypto/status")).length;
+  const accountCallsBeforeFastRefresh = calls.filter((call) => call.url.includes("/api/lighter-micro/account")).length;
   const candleCallsBeforeFastRefresh = calls.filter((call) => call.url.includes("/api/lighter-crypto/candles")).length;
   assert.equal(await tab.refreshMarket(), true);
-  assert.equal(calls.filter((call) => call.url.includes("/api/lighter-crypto/status")).length, accountCallsBeforeFastRefresh,
+  assert.equal(calls.filter((call) => call.url.includes("/api/lighter-micro/account")).length, accountCallsBeforeFastRefresh,
     "fast market refresh never requests account telemetry");
   assert.equal(calls.filter((call) => call.url.includes("/api/lighter-crypto/candles")).length, candleCallsBeforeFastRefresh,
     "fast market refresh never requests candles");
@@ -475,8 +475,8 @@ async function run() {
     "crossing a freshness boundary triggers one transition render");
   assert.equal(tab.renderFreshnessState(), false,
     "unchanged stale/loading state does not rerender heavy DOM or markers every 250 ms");
-  assert.equal(tab.refs.spread.textContent, "UNAVAILABLE",
-    "L2 values are withheld one millisecond beyond the local 500 ms freshness limit");
+  assert.notEqual(tab.refs.spread.textContent, "UNAVAILABLE",
+    "a quote older than 500 ms stays visible and the source line says it is stale");
   assert.match(tab.refs.marketSource.textContent, /MARKET · STALE/);
   assert.match(tab.refs.mandatoryPrerequisites.innerHTML, /LIVE · UNAVAILABLE/,
     "locally stale live status cannot keep showing a PASS verdict");
@@ -488,8 +488,9 @@ async function run() {
 
   wallNow = baseWallNow + 14_501;
   tab.renderFreshnessState();
-  assert.equal(tab.refs.accountCollateral.textContent, "UNAVAILABLE · STALE",
-    "account values are withheld when account_updated_ms is over 15 seconds old");
+  assert.equal(tab.refs.accountCollateral.textContent, "$250.50 USD",
+    "an authenticated balance older than 15 seconds stays visible");
+  assert.match(tab.refs.accountSource.textContent, /ACCOUNT · STALE/);
   assert.equal(tab.readiness.accountMs, null, "aged account data no longer satisfies readiness");
 
   wallNow = baseWallNow + 180_001;
@@ -613,14 +614,14 @@ async function run() {
   );
   assert.equal(tab.errors.chart, null);
 
-  const accountCallsBeforeRetry = calls.filter((call) => call.url.includes("/api/lighter-crypto/status")).length;
+  const accountCallsBeforeRetry = calls.filter((call) => call.url.includes("/api/lighter-micro/account")).length;
   const snapshotCallsBeforeSlowRefresh = calls.filter((call) => call.url.includes("/api/lighter-micro/snapshot")).length;
   const statusCallsBeforeSlowRefresh = calls.filter((call) => call.url.includes("/api/lighter-micro/status")).length;
   failAccountAttempts = 1;
   assert.equal(await tab.refresh({includeReplay: false, includeAccount: true, includeChart: false, includeMarket: false}), true,
     "a transient account failure recovers from the last-good stale display on its bounded retry");
   assert.equal(
-    calls.filter((call) => call.url.includes("/api/lighter-crypto/status")).length - accountCallsBeforeRetry,
+    calls.filter((call) => call.url.includes("/api/lighter-micro/account")).length - accountCallsBeforeRetry,
     2,
     "critical account loading has one bounded retry",
   );
@@ -1030,7 +1031,7 @@ async function run() {
         retryCritical: false,
       });
     }
-    if (holdQueuedAccount && url.includes("/api/lighter-crypto/status")) {
+    if (holdQueuedAccount && url.includes("/api/lighter-micro/account")) {
       holdQueuedAccount = false;
       await queuedAccountReleased;
     }
