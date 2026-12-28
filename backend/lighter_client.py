@@ -46,6 +46,7 @@ class LighterClient:
     # then receives nothing. The subscription window has to cover the same stall
     # so both channel acknowledgements can still land.
     MICRO_CONNECT_TIMEOUT_SECONDS = 20.0
+    MICRO_PING_SECONDS = 20.0
     MICRO_SUBSCRIPTION_TIMEOUT_SECONDS = 15.0
     MICRO_STREAM_FAIRNESS_MESSAGES = 32
     MICRO_STREAM_FAIRNESS_SECONDS = 0.005
@@ -693,8 +694,15 @@ class LighterClient:
                     subscribed = False
                     messages_since_yield = 0
                     last_yield_at = time.monotonic()
-                    deadline = time.monotonic() + self.MICRO_SUBSCRIPTION_TIMEOUT_SECONDS
+                    next_ping = last_yield_at + self.MICRO_PING_SECONDS
+                    deadline = last_yield_at + self.MICRO_SUBSCRIPTION_TIMEOUT_SECONDS
                     while True:
+                        # Lighter closes connections after 120s without a client
+                        # frame. Inbound books continually reset aiohttp's idle
+                        # heartbeat, so send a protocol ping on a separate clock.
+                        if time.monotonic() >= next_ping:
+                            await ws.ping()
+                            next_ping = time.monotonic() + self.MICRO_PING_SECONDS
                         try:
                             message = await asyncio.wait_for(ws.receive(), timeout=1.0)
                         except asyncio.TimeoutError:

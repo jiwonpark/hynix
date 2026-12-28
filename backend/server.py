@@ -3238,26 +3238,37 @@ async def _lighter_crypto_status_payload(
         if symbol not in LIGHTER_CRYPTO_MARKETS:
             raise ValueError("Unsupported Lighter crypto symbol")
         market_id = LIGHTER_CRYPTO_MARKETS[symbol]
-        snapshot = lighter_client.account_telemetry_snapshot()
-        updated_raw = _lighter_finite_number(
-            (snapshot or {}).get("updated_at_ms"), positive=True,
-        )
-        updated_at_ms = (
-            int(updated_raw)
-            if updated_raw is not None and updated_raw.is_integer()
-            else 0
-        )
-        server_time_ms = int(time.time() * 1000)
-        account_future_skew_ms = (
-            max(0, updated_at_ms - server_time_ms) if updated_at_ms else None
-        )
-        account_age_ms = max(0, server_time_ms - updated_at_ms) if updated_at_ms else None
+        def read_telemetry():
+            snapshot = lighter_client.account_telemetry_snapshot()
+            updated_raw = _lighter_finite_number(
+                (snapshot or {}).get("updated_at_ms"), positive=True,
+            )
+            updated_at_ms = (
+                int(updated_raw)
+                if updated_raw is not None and updated_raw.is_integer()
+                else 0
+            )
+            server_time_ms = int(time.time() * 1000)
+            account_future_skew_ms = (
+                max(0, updated_at_ms - server_time_ms) if updated_at_ms else None
+            )
+            account_age_ms = max(0, server_time_ms - updated_at_ms) if updated_at_ms else None
+            return snapshot, updated_at_ms, server_time_ms, account_future_skew_ms, account_age_ms
+
+        snapshot, updated_at_ms, server_time_ms, account_future_skew_ms, account_age_ms = read_telemetry()
         refresh_due = (account_age_ms is None
                        or account_future_skew_ms > LIGHTER_MAX_FUTURE_SKEW_MS
                        or account_age_ms >= LIGHTER_ACCOUNT_REFRESH_AFTER_MS)
         if refresh_due and (_lighter_account_refresh_task is None
                             or _lighter_account_refresh_task.done()):
             _lighter_account_refresh_task = asyncio.create_task(_refresh_lighter_account_cache())
+        if not include_bot and refresh_due and _lighter_account_refresh_task is not None:
+            # Lab polling used to return an expired snapshot immediately and
+            # miss the refresh it just started until the next 10s poll. Join
+            # that one read briefly, never cancel a shared refresh or restamp
+            # the cached account when the upstream request fails.
+            await asyncio.wait({_lighter_account_refresh_task}, timeout=3.0)
+            snapshot, updated_at_ms, server_time_ms, account_future_skew_ms, account_age_ms = read_telemetry()
         if not snapshot:
             missing = {"success": False, "symbol": symbol,
                        "error": "Lighter account snapshot unavailable; waiting for account stream",

@@ -1183,3 +1183,35 @@ def test_missing_exchange_margin_never_fabricates_available_or_roe(monkeypatch):
     assert payload["selected_gross_notional"] == pytest.approx(100)
     assert payload["positions"][0]["initial_margin"] is None
     assert payload["positions"][0]["roe_percent"] is None
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_lab_account_joins_one_pending_refresh_without_restamping_old_data(monkeypatch, recovers):
+    now = server.time.time_ns() // 1_000_000
+    old = now - 30_000
+    snapshot = {
+        "source": "TEST_ACCOUNT_CACHE", "updated_at_ms": old,
+        "account": {"collateral": "100", "available_balance": "80", "positions": []},
+    }
+    calls = []
+
+    async def refresh():
+        calls.append(1)
+        await asyncio.sleep(0)
+        if recovers:
+            snapshot["updated_at_ms"] = now
+            snapshot["account"]["collateral"] = "110"
+
+    monkeypatch.setattr(server.lighter_client, "account_telemetry_snapshot", lambda: snapshot)
+    monkeypatch.setattr(server, "_refresh_lighter_account_cache", refresh)
+    monkeypatch.setattr(server, "_lighter_account_refresh_task", None)
+
+    async def read():
+        return await asyncio.gather(server.get_lighter_micro_account(), server.get_lighter_micro_account())
+
+    for payload in asyncio.run(read()):
+        assert payload["success"] is True
+        assert payload["account_updated_ms"] == (now if recovers else old)
+        assert payload["account_stale"] is (not recovers)
+        assert payload["collateral"] == (110 if recovers else 100)
+    assert calls == [1]

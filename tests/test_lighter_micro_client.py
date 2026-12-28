@@ -2,6 +2,9 @@ import asyncio
 from decimal import Decimal
 import time
 import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import aiohttp
 
 from backend.lighter_client import LighterClient
 
@@ -332,6 +335,37 @@ class LighterMicroClientTests(unittest.TestCase):
         )
         self.assertGreater(widened["quote_age_ms"], 500)
         self.assertLessEqual(widened["quote_age_ms"], 5_000)
+
+    def test_busy_socket_sends_client_pings_despite_continuous_inbound_frames(self):
+        client = self.client
+        elapsed = 0
+        socket = MagicMock()
+        socket.send_json = AsyncMock()
+        socket.ping = AsyncMock()
+
+        async def receive():
+            nonlocal elapsed
+            if elapsed >= 65:
+                raise asyncio.CancelledError()
+            elapsed += 1
+            payload = '{"type":"connected"}' if elapsed == 1 else '{"type":"update/other"}'
+            return aiohttp.WSMessage(aiohttp.WSMsgType.TEXT, payload, None)
+
+        socket.receive = receive
+        session = MagicMock()
+        session.ws_connect.return_value.__aenter__.return_value = socket
+        # Replace only the client's clock, leaving asyncio's real clock intact.
+        clock = MagicMock()
+        clock.monotonic.side_effect = lambda: elapsed
+        clock.time.return_value = 1_800_000_000
+        client.MICRO_SUBSCRIPTION_TIMEOUT_SECONDS = 90
+        with patch("backend.lighter_client.time", clock), patch(
+            "backend.lighter_client.aiohttp.ClientSession", return_value=session
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(client._micro_stream_loop())
+        self.assertEqual(socket.ping.await_count, 3)
+        self.assertEqual(socket.send_json.await_count, 2)
 
     def test_micro_socket_uses_a_dedicated_slow_handshake_budget(self):
         timeout = self.client._micro_socket_timeout()
