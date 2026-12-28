@@ -30,8 +30,11 @@
   // attempts made the terminal look permanently stuck while upstream was
   // degraded.
   const DEFAULT_CRITICAL_RETRY_ATTEMPTS = 1;
-  const DEFAULT_ACCOUNT_REQUEST_TIMEOUT_MS = 15000;
-  const DEFAULT_CHART_REQUEST_TIMEOUT_MS = 15000;
+  // The Lighter REST cache can take ~16s to complete a cold refresh while the
+  // exchange is degraded. Keep the browser bounded, but allow that response
+  // to arrive instead of aborting just before the backend's 20s budget.
+  const DEFAULT_ACCOUNT_REQUEST_TIMEOUT_MS = 20000;
+  const DEFAULT_CHART_REQUEST_TIMEOUT_MS = 20000;
   const DEFAULT_ENDPOINTS = Object.freeze({
     snapshot: "/api/lighter-micro/snapshot",
     status: "/api/lighter-micro/status",
