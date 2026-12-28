@@ -50,6 +50,12 @@ past L2. A configuration change or explicit rerun must causally reevaluate retai
 snapshots with the current settings instead of returning signals calculated under
 an older configuration.
 
+The Order-Flow Lab candle caption follows the latest candle open, not the
+response cache. Label the chart `STALE` when that open is missing or older than
+three selected intervals. The shared candle route sets `stale` while a refresh
+is already in flight; that flag alone must not produce `BTC candle data is
+stale` or withhold chart readiness. A failed candle read still shows its error.
+
 Live execution remains locked while any legacy Lighter recovery issue exists and
 until there are at least 30 days and 1,000 causal signals spanning multiple regimes
 with positive out-of-sample results under doubled latency and costs. The first pilot

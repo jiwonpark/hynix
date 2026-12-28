@@ -371,6 +371,20 @@ async function run() {
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/account?symbol=BTC"));
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-crypto/candles?symbol=BTC&interval=1m&limit=180"));
   assert.ok(calls.every((call) => !call.url.includes("/order")), "read-only refresh exposes no order route");
+  const candleFetch = tab.fetchImpl;
+  tab.fetchImpl = async (url, options) => {
+    const result = await candleFetch(url, options);
+    if (!url.includes("/api/lighter-crypto/candles")) return result;
+    return response({...(await result.json()), stale: true, fetched_at: wallNow / 1000 - 20});
+  };
+  assert.equal(await tab.refreshChart(), true, "a cache refresh flag with a current candle is a usable chart");
+  assert.equal(tab.errors.chart, null);
+  assert.equal(tab.chartPayload.stale, false);
+  assert.doesNotMatch(tab.refs.error.textContent, /BTC candle data is stale/);
+  assert.doesNotMatch(tab.refs.chartError.textContent, /BTC candle data is stale/);
+  assert.doesNotMatch(tab.refs.chartSource.textContent, /CHART · STALE/);
+  assert.notEqual(tab.readiness.chartMs, null);
+  tab.fetchImpl = candleFetch;
   assert.equal(tab.marketPollIntervalMs, 400,
     "the independent market loop refreshes inside the 500 ms quote-freshness limit");
 

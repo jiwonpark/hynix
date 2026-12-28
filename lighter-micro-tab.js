@@ -422,7 +422,11 @@
   }
 
   function chartPayloadStale(payload, bars, interval, wallNowMilliseconds) {
-    if (payload?.stale === true || !bars.length) return true;
+    // The candle cache sets payload.stale while a refresh is already in flight.
+    // That flag is not the market age. A current candle stays usable; only a
+    // missing series or a latest open older than three intervals is stale.
+    void payload;
+    if (!bars.length) return true;
     const lastMilliseconds = timestampMilliseconds(bars.at(-1)?.time);
     const seconds = INTERVAL_SECONDS[interval];
     if (lastMilliseconds === null || !seconds) return true;

@@ -214,7 +214,10 @@ assert.equal(chartPayloadStale(chartPayload, thirtyBars, "1m", latestMs + 180_00
 assert.equal(chartPayloadStale(chartPayload, thirtyBars, "1m", latestMs + 181_000), true);
 assert.equal(chartPayloadStale(chartPayload, thirtyBars, "1m", latestMs - 2_001), true,
   "a latest candle beyond the bounded future-clock tolerance fails closed");
-assert.equal(chartPayloadStale({stale: true}, thirtyBars, "1m", latestMs), true);
+assert.equal(chartPayloadStale({stale: true}, thirtyBars, "1m", latestMs), false,
+  "a candle-cache refresh flag does not make a current candle stale");
+assert.equal(chartPayloadStale({stale: true}, thirtyBars, "1m", latestMs + 180_001), true,
+  "an old candle stays stale while a cache refresh is in flight");
 
 const markerBars = Array.from({length: 4}, (_, index) => ({time: 1_800_000_000 + index * 60, value: 100 + index}));
 const causalMarkers = replayEntrySignalMarkers({
