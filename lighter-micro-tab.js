@@ -1312,16 +1312,29 @@
 
     async refreshAccount(options = {}) {
       const signal = options.signal || null;
+      // Keep the previous failure visible while the next bounded retry is in
+      // flight.  Otherwise the polling loop briefly replaces a known timeout
+      // with a generic "loading" label, which looks like a hung terminal when
+      // the authenticated upstream is unavailable.
+      this.renderAccount();
       try {
         const payload = await this.requestJson(this.endpoints.account, {
           signal,
           timeoutMs: this.accountRequestTimeoutMs,
         });
-        if (signal?.aborted) return false;
+        if (signal?.aborted) {
+          this.accountLoading = false;
+          this.renderAccount();
+          return false;
+        }
         this.applyAccountPayload(payload);
         return !this.errors.account;
       } catch (error) {
-        if (signal?.aborted) return false;
+        if (signal?.aborted) {
+          this.accountLoading = false;
+          this.renderAccount();
+          return false;
+        }
         this.applyAccountFailure(error);
         return false;
       }
@@ -1371,8 +1384,10 @@
       } : null;
       const age = accountAgeMilliseconds(account, this.wallNow());
       this.setText("accountSource", `${sourceLine("ACCOUNT", sourcePayload, {stale})}${age === null ? "" : ` · age ${Math.round(age)} ms`}${loading ? " · refresh pending" : ""}`);
-      this.setText("accountError", loading
-        ? "ACCOUNT REFRESHING · retained values are stale and withheld until a fresh authenticated response arrives"
+      this.setText("accountError", loading && this.errors.account
+        ? `ACCOUNT RETRYING · ${this.errors.account}`
+        : loading
+          ? "ACCOUNT REFRESHING · retained values are stale and withheld until a fresh authenticated response arrives"
         : this.errors.account ? `ACCOUNT ${stale ? "STALE/ERROR" : "ERROR"} · ${this.errors.account}`
           : stale ? `ACCOUNT STALE · source age exceeds ${ACCOUNT_FRESHNESS_MS} ms or timestamp is unavailable` : "");
       if (!fresh && this.readiness.accountMs !== null) {
@@ -1388,14 +1403,21 @@
       const interval = this.interval;
       const request = ++this.chartRequest;
       const path = `${this.endpoints.candles}${this.endpoints.candles.includes("?") ? "&" : "?"}symbol=BTC&interval=${encodeURIComponent(interval)}&limit=180`;
-      if (this.chartLoading) this.renderChartMeta();
-      else {
+      this.chartLoading = true;
+      if (this.errors.chart || this.chartPayload || this.bars.length) {
+        this.renderChartMeta();
+      } else {
         this.setText("chartSource", `CHART · loading Lighter BTC ${interval} candles`);
-        this.setText("chartError", "");
+        this.setText("chartError", "CHART LOADING · waiting for the first candle response");
       }
       try {
         const payload = await this.requestJson(path, {signal, timeoutMs: this.chartRequestTimeoutMs});
-        if (signal?.aborted || request !== this.chartRequest || interval !== this.interval) return false;
+        if (signal?.aborted) {
+          this.chartLoading = false;
+          this.renderChartMeta();
+          return false;
+        }
+        if (request !== this.chartRequest || interval !== this.interval) return false;
         if (validChartInterval(payload?.interval) !== interval) {
           throw new Error(`Candle response interval mismatch: expected ${interval}`);
         }
@@ -1421,7 +1443,11 @@
         return !this.errors.chart;
       } catch (error) {
         if (request !== this.chartRequest || interval !== this.interval) return false;
-        if (signal?.aborted) return false;
+        if (signal?.aborted) {
+          this.chartLoading = false;
+          this.renderChartMeta();
+          return false;
+        }
         this.chartLoading = false;
         this.setChartError(error?.message || String(error));
         if (this.chartPayload) this.chartPayload = {...this.chartPayload, stale: true, refresh_pending: false};
@@ -1441,8 +1467,10 @@
       } : null;
       const ageMs = latest ? sourceAgeMilliseconds({timestamp_ms: Number(latest) * 1000}, this.wallNow()) : null;
       this.setText("chartSource", `${sourceLine("CHART", sourcePayload, {stale})} · interval ${this.interval} · latest market candle may be forming${ageMs === null ? "" : ` · age ${Math.round(ageMs)} ms`}${loading ? " · refresh pending" : ""}`);
-      this.setText("chartError", loading
-        ? "CHART REFRESHING · retained prices and moving averages are stale until fresh candles arrive"
+      this.setText("chartError", loading && this.errors.chart
+        ? `CHART RETRYING · ${this.errors.chart}`
+        : loading
+          ? "CHART REFRESHING · retained prices and moving averages are stale until fresh candles arrive"
         : this.errors.chart ? `CHART STALE/ERROR · ${this.errors.chart}`
           : stale ? `CHART STALE · latest ${this.interval} candle exceeds the three-interval freshness limit or timestamp is unavailable` : "");
       if (stale && this.readiness.chartMs !== null) {
