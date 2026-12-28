@@ -516,6 +516,18 @@
     return numeric === null ? "UNAVAILABLE" : `$${numeric.toFixed(2)} USD`;
   }
 
+  function signedUsdDisplay(value) {
+    const numeric = finiteNumber(value);
+    if (numeric === null) return "UNAVAILABLE";
+    return `${numeric >= 0 ? "+" : "-"}$${Math.abs(numeric).toFixed(2)} USD`;
+  }
+
+  function paperSideLabel(value) {
+    const numeric = finiteNumber(value);
+    if (numeric === null || numeric === 0) return "UNAVAILABLE";
+    return numeric > 0 ? "LONG" : "SHORT";
+  }
+
   function sourceLine(kind, payload, options = {}) {
     const rawSource = payload?.source || payload?.market_source || options.source;
     const source = rawSource && typeof rawSource === "object"
@@ -622,32 +634,33 @@
     markup() {
       return `
         <style>
-          .lighterMicroTerminal{font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;color:#0f172a;background:#f8fafc;padding:16px;box-sizing:border-box}
-          .lighterMicroTerminal *{box-sizing:border-box}.lm-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap;margin-bottom:14px}
-          .lm-head h2{font-size:20px;margin:0}.lm-sub{font-size:12px;color:#64748b;margin:4px 0 0}.lm-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-          .lm-btn{border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer}.lm-btn:disabled{opacity:.45;cursor:not-allowed}
-          .lm-btn-primary{background:#0f172a;color:#fff;border-color:#0f172a}.lm-pill{font-size:11px;font-weight:800;border-radius:999px;padding:6px 9px;background:#e2e8f0;color:#334155}
-          .lm-pill.editing{background:#fff7ed;color:#9a3412}.lm-source{font-size:11px;color:#64748b;margin-top:6px}.lm-error{font-size:12px;color:#b91c1c;min-height:18px;margin:4px 0 8px}
-          .lm-grid{display:grid;grid-template-columns:repeat(5,minmax(130px,1fr));gap:10px;margin:12px 0}.lm-card,.lm-panel{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px}
-          .lm-card span{display:block;font-size:10px;letter-spacing:.04em;text-transform:uppercase;color:#64748b}.lm-card strong{display:block;font-size:18px;margin-top:5px}.lm-card small{color:#94a3b8;font-size:10px}
-          .lm-columns{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:12px;margin-top:12px}.lm-panel h3{font-size:14px;margin:0 0 8px}.lm-panel h4{font-size:12px;margin:12px 0 7px;color:#334155}
-          .lm-ladders{display:grid;grid-template-columns:1fr 1fr;gap:10px}.lm-table{width:100%;border-collapse:collapse;font-size:11px}.lm-table th,.lm-table td{padding:6px;border-bottom:1px solid #f1f5f9;text-align:right}.lm-table th:first-child,.lm-table td:first-child{text-align:left}.lm-ask{color:#dc2626}.lm-bid{color:#16a34a}
-          .lm-unavailable{text-align:center!important;color:#94a3b8!important;padding:18px!important}.lm-condition td:nth-child(2),.lm-condition td:nth-child(3){text-align:left}.lm-badge{display:inline-block;border-radius:999px;padding:3px 7px;font-weight:800;font-size:10px;background:#e2e8f0;color:#475569}
-          .lm-badge.pass{background:#dcfce7;color:#166534}.lm-badge.waiting{background:#fef3c7;color:#92400e}.lm-badge.off{background:#e2e8f0;color:#475569}.lm-badge.unavailable{background:#f1f5f9;color:#64748b}.lm-badge.blocked{background:#fee2e2;color:#991b1b}
-          .lm-replay{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.lm-replay .lm-card{background:#f8fafc}.lm-safeguard{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid #f1f5f9}.lm-safeguard:last-child{border-bottom:0}.lm-safeguard small{display:block;color:#64748b;margin-top:2px}
-          .lm-live-note{font-size:11px;color:#64748b;background:#f8fafc;border-radius:8px;padding:9px;margin-bottom:10px}.lm-control-row{display:grid;grid-template-columns:minmax(140px,1fr) 90px minmax(120px,.8fr);align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #f1f5f9;font-size:12px}
-          .lm-control-row input[type=number]{width:100%;padding:6px;border:1px solid #cbd5e1;border-radius:6px}.lm-live-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px}.lm-live-footer label{font-size:11px;font-weight:700}.lm-live-message{font-size:11px;color:#64748b}
-          .lm-readiness{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:#475569;background:#e2e8f0;border-radius:9px;padding:8px 10px}.lm-readiness strong{color:#0f172a}.lm-account-grid{display:grid;grid-template-columns:repeat(4,minmax(115px,1fr));gap:8px;margin-bottom:10px}
-          .lm-chart-head{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}.lm-intervals{display:flex;gap:5px}.lm-interval.active,.lm-interval[aria-pressed=true]{background:#0f172a;color:#fff;border-color:#0f172a}.lm-chart-host{height:340px;min-height:260px;width:100%;position:relative;margin-top:8px}.lm-chart-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:10px;color:#64748b;margin-top:6px}.lm-chart-legend i{display:inline-block;width:16px;height:2px;vertical-align:middle;margin-right:4px}.lm-account-stale{background:#fff7ed}.lm-position-side.long{color:#16a34a}.lm-position-side.short{color:#dc2626}
-          .lm-assumption-groups{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.lm-assumption-group{border:1px solid #e2e8f0;border-radius:9px;padding:10px;background:#f8fafc}.lm-assumption-group h4{margin:0 0 6px}.lm-assumption-row{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid #e2e8f0;font-size:11px}.lm-assumption-row:last-child{border-bottom:0}.lm-assumption-row span{color:#475569}.lm-assumption-row strong{text-align:right}.lm-assumption-detail{display:block;color:#64748b;font-weight:400;margin-top:2px}.lm-mandatory-note{font-size:11px;color:#7c2d12;background:#fff7ed;border-radius:8px;padding:8px;margin:6px 0}
-          @media(max-width:1000px){.lm-grid{grid-template-columns:repeat(2,minmax(130px,1fr))}.lm-columns{grid-template-columns:1fr}.lm-replay{grid-template-columns:repeat(2,1fr)}.lm-assumption-groups{grid-template-columns:1fr}}
-          @media(max-width:600px){.lighterMicroTerminal{padding:10px}.lm-grid,.lm-ladders{grid-template-columns:1fr}.lm-account-grid{grid-template-columns:repeat(2,1fr)}.lm-control-row{grid-template-columns:1fr 70px}.lm-control-row .lm-threshold{grid-column:1/-1}.lm-chart-host{height:290px}}
+          .lighterMicroTerminal{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#e4edf6;background:#0b1017;padding:18px 3vw 36px;box-sizing:border-box;font-variant-numeric:tabular-nums}
+          .lighterMicroTerminal *{box-sizing:border-box}.lm-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap;margin-bottom:14px;border-bottom:1px solid #253242;padding-bottom:15px}
+          .lm-head h2{font-size:24px;letter-spacing:-.5px;margin:0}.lm-kicker{font-size:11px;letter-spacing:1px;color:#76baff;font-weight:700;margin-bottom:4px}.lm-sub{font-size:12px;color:#9aaec2;margin:4px 0 0}.lm-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+          .lm-btn{border:1px solid #31445c;background:#162332;color:#76baff;border-radius:6px;padding:7px 11px;font-weight:700;cursor:pointer}.lm-btn:hover{color:#fff}.lm-btn:disabled{opacity:.45;cursor:not-allowed}
+          .lm-btn-primary{background:#294565;color:#fff;border-color:#5285b7}.lm-pill{font-size:11px;font-weight:800;border-radius:5px;letter-spacing:1px;padding:5px 8px;background:#123832;color:#6de6c3;border:1px solid #226354}
+          .lm-pill.editing{background:#45232e;color:#ffbd61;border-color:#84522a}.lm-source{font-size:11px;color:#9aaec2;margin-top:6px}.lm-error{font-size:12px;color:#ff8188;min-height:18px;margin:4px 0 8px}
+          .lm-grid{display:grid;grid-template-columns:repeat(5,minmax(130px,1fr));gap:10px;margin:12px 0}.lm-card,.lm-panel{background:#111923;border:1px solid #253242;border-radius:10px;padding:13px}
+          .lm-card span{display:block;font-size:10px;letter-spacing:.04em;text-transform:uppercase;color:#9aaec2}.lm-card strong{display:block;font-size:18px;margin-top:5px;color:#e4edf6}.lm-card small{color:#9aaec2;font-size:10px}
+          .lm-columns{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:14px;margin-top:14px}.lm-panel h3{font-size:15px;margin:0 0 9px;color:#e4edf6}.lm-panel h4{font-size:12px;margin:12px 0 7px;color:#b8d9ff}
+          .lm-ladders{display:grid;grid-template-columns:1fr 1fr;gap:10px}.lm-table{width:100%;border-collapse:collapse;font-size:11px;white-space:nowrap}.lm-table th,.lm-table td{padding:6px;border-bottom:1px solid #253242;text-align:right}.lm-table th:first-child,.lm-table td:first-child{text-align:left}.lm-ask{color:#ff8188}.lm-bid{color:#42d6ac}
+          .lm-unavailable{text-align:center!important;color:#9aaec2!important;padding:18px!important}.lm-condition td:nth-child(2),.lm-condition td:nth-child(3){text-align:left}.lm-badge{display:inline-block;border-radius:5px;padding:3px 7px;font-weight:800;font-size:10px;background:#162332;color:#9aaec2}
+          .lm-badge.pass{background:#123832;color:#6de6c3}.lm-badge.waiting{background:#33261b;color:#ffd79f}.lm-badge.off{background:#162332;color:#9aaec2}.lm-badge.unavailable{background:#162332;color:#9aaec2}.lm-badge.blocked{background:#45232e;color:#ff8188}
+          .lm-replay{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.lm-replay .lm-card{background:#101e2c}.lm-safeguard{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid #253242}.lm-safeguard:last-child{border-bottom:0}.lm-safeguard small{display:block;color:#9aaec2;margin-top:2px}
+          .lm-live-note{font-size:11px;color:#9aaec2;background:#101e2c;border-radius:6px;padding:9px;margin-bottom:10px}.lm-control-row{display:grid;grid-template-columns:minmax(140px,1fr) 90px minmax(120px,.8fr);align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #253242;font-size:12px}
+          .lm-control-row input[type=number]{width:100%;padding:6px;border:1px solid #31445c;border-radius:5px;background:#0b1017;color:#e4edf6}.lm-live-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px}.lm-live-footer label{font-size:11px;font-weight:700}.lm-live-message{font-size:11px;color:#9aaec2}
+          .lm-readiness{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:#9aaec2;background:#101e2c;border-radius:6px;padding:8px 10px}.lm-readiness strong{color:#e4edf6}.lm-account-grid{display:grid;grid-template-columns:repeat(4,minmax(115px,1fr));gap:8px;margin-bottom:10px}
+          .lm-chart-head{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}.lm-intervals{display:flex;gap:5px}.lm-interval.active,.lm-interval[aria-pressed=true]{background:#294565;color:#fff;border-color:#5285b7}.lm-chart-host{height:340px;min-height:260px;width:100%;position:relative;margin-top:8px}.lm-chart-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:10px;color:#9aaec2;margin-top:6px}.lm-chart-legend i{display:inline-block;width:16px;height:2px;vertical-align:middle;margin-right:4px}.lm-account-stale{background:#33261b}.lm-position-side.long{color:#42d6ac}.lm-position-side.short{color:#ff8188}
+          .lm-assumption-groups{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.lm-assumption-group{border:1px solid #253242;border-radius:6px;padding:10px;background:#101e2c}.lm-assumption-group h4{margin:0 0 6px}.lm-assumption-row{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid #253242;font-size:11px}.lm-assumption-row:last-child{border-bottom:0}.lm-assumption-row span{color:#9aaec2}.lm-assumption-row strong{text-align:right}.lm-assumption-detail{display:block;color:#9aaec2;font-weight:400;margin-top:2px}.lm-mandatory-note{font-size:11px;color:#ffd79f;background:#33261b;border-radius:6px;padding:8px;margin:6px 0}.lm-model-banner{display:grid;grid-template-columns:minmax(0,1.7fr) repeat(3,minmax(130px,1fr));gap:10px;margin:14px 0}.lm-model-banner>div{background:#111923;border:1px solid #253242;border-radius:10px;padding:12px}.lm-model-banner .lm-model-primary{background:#101e2c;border-color:#31445c}.lm-eyebrow{display:block;color:#9aaec2;font-size:10px;letter-spacing:.08em;text-transform:uppercase}.lm-model-banner strong{display:block;font-size:20px;margin-top:4px}.lm-model-banner small{display:block;color:#9aaec2;margin-top:3px}.lm-paper-stats{grid-template-columns:repeat(4,minmax(130px,1fr));margin-top:10px}.lm-ledger{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}.lm-ledger .scroll{max-height:260px;overflow:auto}.lm-positive{color:#42d6ac}.lm-negative{color:#ff8188}.lm-muted{color:#9aaec2}
+          @media(max-width:1000px){.lm-grid{grid-template-columns:repeat(2,minmax(130px,1fr))}.lm-columns,.lm-ledger{grid-template-columns:1fr}.lm-replay{grid-template-columns:repeat(2,1fr)}.lm-assumption-groups{grid-template-columns:1fr}.lm-model-banner{grid-template-columns:repeat(2,minmax(130px,1fr))}.lm-model-banner .lm-model-primary{grid-column:1/-1}}
+          @media(max-width:600px){.lighterMicroTerminal{padding:12px}.lm-grid,.lm-ladders,.lm-model-banner{grid-template-columns:1fr}.lm-account-grid,.lm-paper-stats{grid-template-columns:repeat(2,1fr)}.lm-control-row{grid-template-columns:1fr 70px}.lm-control-row .lm-threshold{grid-column:1/-1}.lm-chart-host{height:290px}}
         </style>
-        <section class="lighterMicroTerminal" data-micro-ref="terminal" aria-label="Lighter order-book microstructure terminal">
+        <section class="lighterMicroTerminal" data-micro-ref="terminal" aria-label="Real-time Lighter paper learning terminal">
           <header class="lm-head">
             <div>
-              <h2>Lighter Microstructure</h2>
-              <p class="lm-sub">Shadow/paper microstructure lab. Market and account views are read-only; authenticated controls save shared evaluator settings only.</p>
+              <div class="lm-kicker">HYPERION // LIGHTER ORDER-FLOW ENGINE</div>
+              <h2>Real-time Lighter Learning</h2>
+              <p class="lm-sub">BTC / USDC · public L2 + trade tape · paper experiment only · no exchange orders</p>
               <div class="lm-source" data-micro-ref="marketSource">MARKET · source unavailable · time unavailable</div>
             </div>
             <div class="lm-actions">
@@ -661,6 +674,36 @@
             <span>Account usable: <strong data-micro-ref="accountReadyTime">waiting</strong></span>
             <span>Chart price + MA7 + MA24 usable: <strong data-micro-ref="chartReadyTime">waiting</strong></span>
           </div>
+
+          <div class="lm-model-banner" aria-label="Real-time paper model status">
+            <div class="lm-model-primary">
+              <span class="lm-eyebrow">Learning status</span>
+              <strong data-micro-ref="modelHeadline">WAITING</strong>
+              <small data-micro-ref="modelHeadlineHelp">Waiting for the causal L2/tape model</small>
+            </div>
+            <div><span class="lm-eyebrow">Current preference</span><strong data-micro-ref="onlineAction">UNAVAILABLE</strong><small>Paper action only</small></div>
+            <div><span class="lm-eyebrow">Label horizon</span><strong data-micro-ref="modelHorizon">UNAVAILABLE</strong><small>Late labels are dropped</small></div>
+            <div><span class="lm-eyebrow">Last observation</span><strong data-micro-ref="modelObservation">UNAVAILABLE</strong><small data-micro-ref="modelObservationAge">Source time unavailable</small></div>
+          </div>
+
+          <section class="lm-panel" aria-label="Lighter paper account summary">
+            <div class="lm-chart-head"><h3>Original run · Lighter paper account</h3><span class="lm-pill">PAPER ONLY</span></div>
+            <div class="lm-grid lm-paper-stats">
+              <div class="lm-card"><span>Starting equity</span><strong data-micro-ref="paperInitial">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Current equity</span><strong data-micro-ref="paperEquity">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Net P&amp;L</span><strong data-micro-ref="paperNet">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Open P&amp;L</span><strong data-micro-ref="paperOpenPnl">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Realized P&amp;L</span><strong data-micro-ref="paperRealized">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Fees</span><strong data-micro-ref="paperFees">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Win rate</span><strong data-micro-ref="paperWinRate">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Open positions</span><strong data-micro-ref="paperOpenPositions">UNAVAILABLE</strong></div>
+            </div>
+            <div class="lm-ledger">
+              <div><h4>Paper positions</h4><div class="scroll"><table class="lm-table"><thead><tr><th>Side</th><th>Qty BTC</th><th>Entry</th><th>Mark</th><th>Unrealized</th></tr></thead><tbody data-micro-ref="paperPositionsRows"><tr><td colspan="5" class="lm-unavailable">UNAVAILABLE</td></tr></tbody></table></div></div>
+              <div><h4>Simulated fills &amp; closed trades</h4><div class="scroll"><table class="lm-table"><thead><tr><th>Time · KST</th><th>Event</th><th>Side</th><th>Price</th><th>P&amp;L</th></tr></thead><tbody data-micro-ref="paperLedgerRows"><tr><td colspan="5" class="lm-unavailable">UNAVAILABLE</td></tr></tbody></table></div></div>
+            </div>
+            <div class="lm-source" data-micro-ref="paperAccountSource">PAPER ACCOUNT · source unavailable · time unavailable</div>
+          </section>
 
           <div class="lm-columns">
             <section class="lm-panel" aria-label="Read-only Lighter BTC account">
@@ -685,7 +728,7 @@
                 <button class="lm-btn lm-interval" type="button" data-micro-interval="15m" aria-pressed="false">15m</button>
               </div></div>
               <div id="lighterMicro_chartHost" class="lm-chart-host" data-micro-ref="chartHost" aria-label="BTC price with MA7 and MA24 and replay entry-signal markers"></div>
-              <div class="lm-chart-legend"><span><i style="background:#0f172a"></i>BTC price</span><span><i style="background:#00a6c7"></i>MA7</span><span><i style="background:#f59e0b"></i>MA24</span></div>
+              <div class="lm-chart-legend"><span><i style="background:#e4edf6"></i>BTC price</span><span><i style="background:#42d6ac"></i>MA7</span><span><i style="background:#ffbd61"></i>MA24</span></div>
               <div class="lm-source" data-micro-ref="chartSource">CHART · source unavailable · time unavailable</div>
               <div class="lm-error" data-micro-ref="chartError"></div>
             </section>
@@ -720,8 +763,8 @@
             </section>
           </div>
 
-          <section class="lm-panel" style="margin-top:12px" aria-label="Online quote overturn model">
-            <h3>Online quote-overturn model · paper only</h3>
+          <section class="lm-panel" style="margin-top:14px" aria-label="Online quote overturn model">
+            <h3>Learning across the 5s quote horizon</h3>
             <div class="lm-live-note">The model predicts down / flat / up from the current Lighter book and trade tape, then learns only after a quote arrives inside the 5 second horizon window. A later quote is dropped and does not train. No exchange orders are submitted. Live numbers are the running paper model. A replay backtest is a separate walk-forward of the tape.</div>
             <div class="lm-replay">
               <div class="lm-card"><span>Recorded events</span><strong data-micro-ref="onlineRecorded">UNAVAILABLE</strong></div>
@@ -732,7 +775,6 @@
               <div class="lm-card"><span>Frozen net P&amp;L</span><strong data-micro-ref="onlineFrozenNet">UNAVAILABLE</strong></div>
               <div class="lm-card"><span>Adaptive net P&amp;L</span><strong data-micro-ref="onlineAdaptiveNet">UNAVAILABLE</strong></div>
               <div class="lm-card"><span>Net improvement</span><strong data-micro-ref="onlineNetDelta">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Current model signal</span><strong data-micro-ref="onlineAction">UNAVAILABLE</strong></div>
             </div>
             <div class="lm-safeguard" aria-label="Online learning status">
               <div><strong data-micro-ref="onlineLearningState">WAITING</strong><small data-micro-ref="onlineLearningStateHelp">No causal labels have been scored yet</small></div>
@@ -1030,10 +1072,10 @@
         this.chart = library.createChart(host, {
           width,
           height,
-          layout: {background: {color: "#ffffff"}, textColor: "#475569"},
-          grid: {vertLines: {color: "#f1f5f9"}, horzLines: {color: "#f1f5f9"}},
-          rightPriceScale: {borderColor: "#e2e8f0"},
-          timeScale: {borderColor: "#e2e8f0", timeVisible: true, secondsVisible: false},
+          layout: {background: {color: "#111923"}, textColor: "#9aaec2"},
+          grid: {vertLines: {color: "#253242"}, horzLines: {color: "#253242"}},
+          rightPriceScale: {borderColor: "#31445c"},
+          timeScale: {borderColor: "#31445c", timeVisible: true, secondsVisible: false},
           localization: {timeFormatter: (time) => formatKstDateTime(Number(time) * 1000)},
         });
         const addLine = (options) => {
@@ -1041,9 +1083,9 @@
           if (typeof this.chart.addSeries === "function" && library.LineSeries) return this.chart.addSeries(library.LineSeries, options);
           return null;
         };
-        this.priceSeries = addLine({color: "#0f172a", lineWidth: 2, title: "BTC"});
-        this.ma7Series = addLine({color: "#00a6c7", lineWidth: 2, title: "MA7"});
-        this.ma24Series = addLine({color: "#f59e0b", lineWidth: 2, title: "MA24"});
+        this.priceSeries = addLine({color: "#e4edf6", lineWidth: 2, title: "BTC"});
+        this.ma7Series = addLine({color: "#42d6ac", lineWidth: 2, title: "MA7"});
+        this.ma24Series = addLine({color: "#ffbd61", lineWidth: 2, title: "MA24"});
         if (!this.priceSeries || !this.ma7Series || !this.ma24Series) throw new Error("Line-series API unavailable");
         this.chart.timeScale?.().subscribeVisibleLogicalRangeChange?.((range) => {
           if (!range || finiteNumber(range.from) === null || finiteNumber(range.to) === null) return;
@@ -1770,6 +1812,7 @@
       this.renderEntrySignalMarkers();
       this.renderMarket();
       this.renderReplay();
+      this.renderPaperAccount();
       this.renderOnlineModel();
       this.renderMandatoryPrerequisites();
       this.renderConditions();
@@ -1858,6 +1901,99 @@
       );
     }
 
+    renderPaperAccount() {
+      const stale = this.replayIsStale();
+      const account = stale ? null : this.replay?.paper_account;
+      const refs = [
+        "paperInitial", "paperEquity", "paperNet", "paperOpenPnl", "paperRealized",
+        "paperFees", "paperWinRate", "paperOpenPositions",
+      ];
+      if (!account || typeof account !== "object") {
+        refs.forEach((ref) => this.setText(ref, "UNAVAILABLE"));
+        if (this.refs.paperPositionsRows) {
+          this.refs.paperPositionsRows.innerHTML = '<tr><td colspan="5" class="lm-unavailable">PAPER REPLAY UNAVAILABLE</td></tr>';
+        }
+        if (this.refs.paperLedgerRows) {
+          this.refs.paperLedgerRows.innerHTML = '<tr><td colspan="5" class="lm-unavailable">PAPER REPLAY UNAVAILABLE</td></tr>';
+        }
+        this.setText(
+          "paperAccountSource",
+          `${sourceLine("PAPER ACCOUNT", this.replay || {}, {stale: true})} · retained values withheld until a completed replay is available`,
+        );
+        return;
+      }
+
+      const initial = finiteNumber(account.initial_equity_usd);
+      const equity = finiteNumber(account.equity_usd);
+      const realized = finiteNumber(account.realized_pnl_usd);
+      const unrealized = finiteNumber(account.unrealized_pnl_usd);
+      const fees = finiteNumber(account.fees_paid_usd);
+      const net = initial !== null && equity !== null ? equity - initial : null;
+      const wins = finiteNumber(account.wins);
+      const losses = finiteNumber(account.losses);
+      const closed = wins !== null && losses !== null ? wins + losses : null;
+      const winRate = closed > 0 && wins !== null ? `${(wins / closed * 100).toFixed(1)}%` : (closed === 0 ? "0.0%" : "UNAVAILABLE");
+      this.setText("paperInitial", usdDisplay(initial));
+      this.setText("paperEquity", usdDisplay(equity));
+      this.setText("paperNet", signedUsdDisplay(net));
+      this.setText("paperOpenPnl", signedUsdDisplay(unrealized));
+      this.setText("paperRealized", signedUsdDisplay(realized));
+      this.setText("paperFees", usdDisplay(fees));
+      this.setText("paperWinRate", winRate);
+      this.setText("paperOpenPositions", displayValue(account.open_positions));
+
+      const positions = Array.isArray(this.replay?.paper_positions) ? this.replay.paper_positions : [];
+      if (this.refs.paperPositionsRows) {
+        this.refs.paperPositionsRows.innerHTML = positions.length
+          ? positions.slice(-12).reverse().map((position) => `<tr>
+              <td class="${Number(position?.side) > 0 ? "lm-positive" : "lm-negative"}">${escapeHtml(paperSideLabel(position?.side))}</td>
+              <td>${escapeHtml(displayValue(position?.quantity, {digits: 8}))}</td>
+              <td>${escapeHtml(displayValue(position?.entry_price, {digits: 2}))}</td>
+              <td>${escapeHtml(displayValue(account.mark_price, {digits: 2}))}</td>
+              <td class="lm-muted">aggregate</td>
+            </tr>`).join("")
+          : '<tr><td colspan="5" class="lm-muted">No open paper positions</td></tr>';
+      }
+
+      const fills = Array.isArray(this.replay?.fills)
+        ? this.replay.fills
+        : (Array.isArray(this.replay?.paper_fills) ? this.replay.paper_fills : []);
+      const trades = Array.isArray(this.replay?.trades)
+        ? this.replay.trades
+        : (Array.isArray(this.replay?.paper_trades) ? this.replay.paper_trades : []);
+      const ledger = [
+        ...fills.map((fill) => ({
+          timestamp_ms: fill?.timestamp_ms ?? fill?.time,
+          event: fill?.action || "FILL",
+          side: paperSideLabel(fill?.side),
+          price: fill?.average_price,
+          pnl: null,
+        })),
+        ...trades.map((trade) => ({
+          timestamp_ms: trade?.exit_timestamp_ms ?? trade?.timestamp_ms ?? trade?.time,
+          event: "TRADE",
+          side: paperSideLabel(trade?.side),
+          price: trade?.exit_price,
+          pnl: trade?.net_pnl_usd,
+        })),
+      ].filter((row) => timestampMilliseconds(row.timestamp_ms) !== null)
+        .sort((left, right) => timestampMilliseconds(right.timestamp_ms) - timestampMilliseconds(left.timestamp_ms))
+        .slice(0, 16);
+      if (this.refs.paperLedgerRows) {
+        this.refs.paperLedgerRows.innerHTML = ledger.length
+          ? ledger.map((row) => `<tr>
+              <td>${escapeHtml(formatKstDateTime(row.timestamp_ms))}</td>
+              <td>${escapeHtml(row.event)}</td>
+              <td class="${row.side === "LONG" ? "lm-positive" : "lm-negative"}">${escapeHtml(row.side)}</td>
+              <td>${escapeHtml(displayValue(row.price, {digits: 2}))}</td>
+              <td class="${finiteNumber(row.pnl) === null ? "lm-muted" : (Number(row.pnl) >= 0 ? "lm-positive" : "lm-negative")}">${escapeHtml(row.pnl === null ? "—" : signedUsdDisplay(row.pnl))}</td>
+            </tr>`).join("")
+          : '<tr><td colspan="5" class="lm-muted">No simulated fills or closed trades yet</td></tr>';
+      }
+      const sourcePayload = this.replay || {};
+      this.setText("paperAccountSource", `${sourceLine("PAPER ACCOUNT", sourcePayload)} · replay-only accounting · no exchange orders`);
+    }
+
     renderOnlineModel() {
       const statusModel = this.status?.online_model || this.replay?.online_model || null;
       const backtest = this.replay?.online_model_backtest || null;
@@ -1866,6 +2002,11 @@
         ["onlineRecorded", "onlineLabels", "onlineFrozenAccuracy", "onlineAdaptiveAccuracy",
           "onlineAccuracyDelta", "onlineFrozenNet", "onlineAdaptiveNet", "onlineNetDelta", "onlineAction"]
           .forEach((ref) => this.setText(ref, "UNAVAILABLE"));
+        this.setText("modelHeadline", "WAITING");
+        this.setText("modelHeadlineHelp", "Waiting for the causal L2/tape model");
+        this.setText("modelHorizon", "UNAVAILABLE");
+        this.setText("modelObservation", "UNAVAILABLE");
+        this.setText("modelObservationAge", "Source time unavailable");
         this.setText("onlineLearningState", "WAITING");
         this.setText("onlineLearningStateHelp", "No causal labels have been scored yet");
         this.setText("onlineLearningBadge", "WAITING");
@@ -1914,7 +2055,13 @@
         ? ` · ${lateLabels} late labels dropped`
         : "";
       this.setText("onlineLearningState", learningState);
-      this.setText("onlineLearningStateHelp", `${displayValue(labels)} labels scored · ${displayValue(pending)} pending · ${displayValue(recorded)} events persisted${lateText}${feedStale ? " · quote feed stale" : ""}`);
+      const learningHelp = `${displayValue(labels)} labels scored · ${displayValue(pending)} pending · ${displayValue(recorded)} events persisted${lateText}${feedStale ? " · quote feed stale" : ""}`;
+      this.setText("onlineLearningStateHelp", learningHelp);
+      this.setText("modelHeadline", learningState);
+      this.setText("modelHeadlineHelp", learningHelp);
+      this.setText("modelHorizon", horizon ? `${Math.round(Number(horizon) / 1000)}s` : "UNAVAILABLE");
+      this.setText("modelObservation", Number.isFinite(observedAt) ? formatKstDateTime(observedAt) : "UNAVAILABLE");
+      this.setText("modelObservationAge", observationAge === null ? "Source time unavailable" : `age ${Math.max(0, Math.round(observationAge))} ms`);
       this.setText("onlineLearningBadge", learningState);
       if (this.refs.onlineLearningBadge?.classList) {
         this.refs.onlineLearningBadge.className = `lm-badge ${feedStale || warmup ? "waiting" : "pass"}`;
