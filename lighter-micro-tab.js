@@ -25,6 +25,13 @@
   const CONFIG_STATUS_FRESHNESS_MS = 30000;
   const FUTURE_TIMESTAMP_TOLERANCE_MS = 2000;
   const DEFAULT_RETRY_DELAY_MS = 1000;
+  // A slow exchange read must resolve to a visible stale/error state within
+  // one polling cycle.  The next poll is the retry; stacking two 30–35s
+  // attempts made the terminal look permanently stuck while upstream was
+  // degraded.
+  const DEFAULT_CRITICAL_RETRY_ATTEMPTS = 1;
+  const DEFAULT_ACCOUNT_REQUEST_TIMEOUT_MS = 15000;
+  const DEFAULT_CHART_REQUEST_TIMEOUT_MS = 15000;
   const DEFAULT_ENDPOINTS = Object.freeze({
     snapshot: "/api/lighter-micro/snapshot",
     status: "/api/lighter-micro/status",
@@ -545,9 +552,9 @@
       ));
       this.freshnessIntervalMs = Math.max(100, finiteNumber(options.freshnessIntervalMs) ?? FRESHNESS_RENDER_INTERVAL_MS);
       this.retryDelayMs = Math.max(0, finiteNumber(options.retryDelayMs) ?? DEFAULT_RETRY_DELAY_MS);
-      this.criticalRetryAttempts = Math.max(1, Math.min(3, Math.floor(finiteNumber(options.criticalRetryAttempts) ?? 2)));
-      this.accountRequestTimeoutMs = Math.max(5000, finiteNumber(options.accountRequestTimeoutMs) ?? 35000);
-      this.chartRequestTimeoutMs = Math.max(5000, finiteNumber(options.chartRequestTimeoutMs) ?? 30000);
+      this.criticalRetryAttempts = Math.max(1, Math.min(3, Math.floor(finiteNumber(options.criticalRetryAttempts) ?? DEFAULT_CRITICAL_RETRY_ATTEMPTS)));
+      this.accountRequestTimeoutMs = Math.max(5000, finiteNumber(options.accountRequestTimeoutMs) ?? DEFAULT_ACCOUNT_REQUEST_TIMEOUT_MS);
+      this.chartRequestTimeoutMs = Math.max(5000, finiteNumber(options.chartRequestTimeoutMs) ?? DEFAULT_CHART_REQUEST_TIMEOUT_MS);
       this.delayImpl = options.delayImpl || ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
       this.depth = Math.max(1, Math.min(SNAPSHOT_DEPTH_LIMIT, Math.floor(finiteNumber(options.depth) ?? 10)));
       this.interval = validChartInterval(options.interval)

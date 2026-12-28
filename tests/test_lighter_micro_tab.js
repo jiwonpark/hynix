@@ -267,6 +267,7 @@ async function run() {
     wallNowProvider: () => wallNow,
     elapsedNowProvider: () => { elapsed += 11; return elapsed; },
     retryDelayMs: 0,
+    criticalRetryAttempts: 2,
     tokenProvider: () => null,
     confirmImpl: () => true,
   });
