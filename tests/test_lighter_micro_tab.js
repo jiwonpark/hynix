@@ -172,6 +172,16 @@ const fetchImpl = async (url, options = {}) => {
           label: "Directional edge available", source: "lighter bot", source_timestamp_ms: wallNow},
       },
     },
+    online_model: {
+      mode: "PAPER_ONLY",
+      recorded_events: 42,
+      labeled_samples: 36,
+      pending_labels: 2,
+      warmup: false,
+      last_update_timestamp_ms: wallNow - 250,
+      features: ["depth_imbalance", "microprice_displacement"],
+      last_prediction: {class: "up", action: 1, probabilities: {down: 0.1, flat: 0.2, up: 0.7}},
+    },
     config: {strategy_enabled_editable: false, conditions: [], fixed_assumptions: fixedAssumptions, raw: {entry: {depth_levels: 5}}},
     safeguards: [],
   });
@@ -188,6 +198,24 @@ const fetchImpl = async (url, options = {}) => {
     ],
     fills: [{time: 2}],
     trades: [],
+    online_model: {
+      mode: "PAPER_ONLY",
+      recorded_events: 42,
+      labeled_samples: 36,
+      pending_labels: 2,
+      warmup: false,
+      last_update_timestamp_ms: wallNow - 250,
+      features: ["depth_imbalance", "microprice_displacement"],
+      last_prediction: {class: "up", action: 1, probabilities: {down: 0.1, flat: 0.2, up: 0.7}},
+    },
+    online_model_backtest: {
+      samples: 36,
+      warmup: false,
+      frozen: {samples: 36, accuracy: 0.52, brier: 0.66, net_bps: 0, trades: 0, win_rate: null},
+      adaptive: {samples: 36, accuracy: 0.57, brier: 0.64, net_bps: 1.25, trades: 2, win_rate: 0.5},
+      improvement: {accuracy_delta_pp: 5, brier_delta: 0.02, net_bps_delta: 1.25},
+      source: {type: "PERSISTED_COMPACT_L2_TRADE_TAPE", persisted: true, event_count: 42, horizon_ms: 5000},
+    },
     paper_prerequisites: {
       entry_direction: {enabled: true, pass: true, status: "PASS", mandatory: true, editable: false,
         label: "Directional edge available", source: "micro replay", source_timestamp_ms: wallNow},
@@ -249,6 +277,7 @@ async function run() {
   assert.match(host.innerHTML, /Execution safeguards · not optional strategy conditions/);
   assert.match(host.innerHTML, /Read-only Lighter BTC account/);
   assert.match(host.innerHTML, /BTC price · Lighter candles/);
+  assert.match(host.innerHTML, /Frozen versus adaptive learning results/);
   assert.match(host.innerHTML, /id="lighterMicro_chartHost"/);
   assert.match(host.innerHTML, /READ-ONLY/);
   assert.match(host.innerHTML, /Save evaluator settings/);
@@ -277,6 +306,13 @@ async function run() {
   assert.equal(tab.refs.exitSignals.textContent, "UNAVAILABLE");
   assert.equal(tab.refs.fills.textContent, "1");
   assert.equal(tab.refs.trades.textContent, "0");
+  assert.equal(tab.refs.onlineLearningState.textContent, "LEARNING");
+  assert.match(tab.refs.onlineLearningStateHelp.textContent, /36 labels scored · 2 pending · 42 events persisted/);
+  assert.equal(tab.refs.onlineLearningBadge.textContent, "LEARNING");
+  assert.match(tab.refs.onlineLearningRows.innerHTML, /Frozen baseline/);
+  assert.match(tab.refs.onlineLearningRows.innerHTML, /Adaptive online/);
+  assert.match(tab.refs.onlineLearningRows.innerHTML, /57\.00%/);
+  assert.match(tab.refs.onlineFeatureSource.textContent, /depth_imbalance · microprice_displacement/);
   assert.match(tab.refs.replaySource.textContent, /PAPER · micro replay · .* KST/);
   assert.equal(tab.refs.accessBadge.textContent, "READ-ONLY · NOT AUTHENTICATED");
   assert.equal(tab.refs.accountCollateral.textContent, "$250.50 USD");

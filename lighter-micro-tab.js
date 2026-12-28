@@ -720,6 +720,16 @@
               <div class="lm-card"><span>Net improvement</span><strong data-micro-ref="onlineNetDelta">UNAVAILABLE</strong></div>
               <div class="lm-card"><span>Current model signal</span><strong data-micro-ref="onlineAction">UNAVAILABLE</strong></div>
             </div>
+            <div class="lm-safeguard" aria-label="Online learning status">
+              <div><strong data-micro-ref="onlineLearningState">WAITING</strong><small data-micro-ref="onlineLearningStateHelp">No causal labels have been scored yet</small></div>
+              <span class="lm-badge waiting" data-micro-ref="onlineLearningBadge">WAITING</span>
+            </div>
+            <div class="scroll" style="margin-top:10px">
+              <table class="lm-table" aria-label="Frozen versus adaptive learning results">
+                <thead><tr><th>Model</th><th>Samples</th><th>Accuracy</th><th>Brier ↓</th><th>Net P&amp;L</th><th>Trades</th><th>Win rate</th></tr></thead>
+                <tbody data-micro-ref="onlineLearningRows"><tr><td colspan="7" class="lm-unavailable">Learning results unavailable</td></tr></tbody>
+              </table>
+            </div>
             <div class="lm-source" data-micro-ref="onlineSource">MODEL · source unavailable · time unavailable</div>
             <div class="lm-source" data-micro-ref="onlineFeatureSource">MODEL FEATURES · unavailable</div>
           </section>
@@ -1803,6 +1813,15 @@
         ["onlineRecorded", "onlineLabels", "onlineFrozenAccuracy", "onlineAdaptiveAccuracy",
           "onlineAccuracyDelta", "onlineFrozenNet", "onlineAdaptiveNet", "onlineNetDelta", "onlineAction"]
           .forEach((ref) => this.setText(ref, "UNAVAILABLE"));
+        this.setText("onlineLearningState", "WAITING");
+        this.setText("onlineLearningStateHelp", "No causal labels have been scored yet");
+        this.setText("onlineLearningBadge", "WAITING");
+        if (this.refs.onlineLearningBadge?.classList) {
+          this.refs.onlineLearningBadge.className = "lm-badge waiting";
+        }
+        if (this.refs.onlineLearningRows) {
+          this.refs.onlineLearningRows.innerHTML = '<tr><td colspan="7" class="lm-unavailable">Learning results unavailable</td></tr>';
+        }
         this.setText("onlineSource", "MODEL · no persisted tape or completed labels available");
         this.setText("onlineFeatureSource", "MODEL FEATURES · unavailable");
         return;
@@ -1812,7 +1831,9 @@
       const improvement = model.improvement || {};
       const recorded = statusModel?.recorded_events ?? backtest?.source?.event_count;
       const labels = backtest?.samples ?? statusModel?.labeled_samples;
+      const pending = statusModel?.pending_labels;
       const pct = (value) => value === null || value === undefined ? "WARMING" : `${(Number(value) * 100).toFixed(2)}%`;
+      const metric = (value, suffix = "") => value === null || value === undefined ? "WARMING" : `${Number(value).toFixed(2)}${suffix}`;
       const deltaPp = improvement.accuracy_delta_pp;
       const deltaNet = improvement.net_bps_delta;
       this.setText("onlineRecorded", displayValue(recorded));
@@ -1831,6 +1852,25 @@
       const source = backtest?.source || statusModel?.tape || statusModel;
       const horizon = statusModel?.horizon_ms ?? backtest?.source?.horizon_ms;
       const warmup = backtest?.warmup ?? statusModel?.warmup;
+      const learningState = warmup ? "WARMING" : "LEARNING";
+      this.setText("onlineLearningState", learningState);
+      this.setText("onlineLearningStateHelp", `${displayValue(labels)} labels scored · ${displayValue(pending)} pending · ${displayValue(recorded)} events persisted`);
+      this.setText("onlineLearningBadge", learningState);
+      if (this.refs.onlineLearningBadge?.classList) {
+        this.refs.onlineLearningBadge.className = `lm-badge ${warmup ? "waiting" : "pass"}`;
+      }
+      if (this.refs.onlineLearningRows) {
+        const rows = [["Frozen baseline", frozen], ["Adaptive online", adaptive]];
+        this.refs.onlineLearningRows.innerHTML = rows.map(([name, metrics]) => `<tr>
+          <td>${escapeHtml(name)}</td>
+          <td>${escapeHtml(displayValue(metrics.samples))}</td>
+          <td>${escapeHtml(pct(metrics.accuracy))}</td>
+          <td>${escapeHtml(metric(metrics.brier))}</td>
+          <td>${escapeHtml(metric(metrics.net_bps, " bps"))}</td>
+          <td>${escapeHtml(displayValue(metrics.trades))}</td>
+          <td>${escapeHtml(pct(metrics.win_rate))}</td>
+        </tr>`).join("");
+      }
       const sourceName = source?.type || source?.name || source || "persisted compact tape";
       this.setText("onlineSource", `${sourceLine("MODEL", {source: sourceName, timestamp_ms: statusModel?.last_update_timestamp_ms}, {stale: false})} · ${horizon ? `${Math.round(Number(horizon) / 1000)}s label horizon` : "horizon unavailable"}${warmup ? " · WARMING" : " · adaptive labels scored"}`);
       this.setText("onlineFeatureSource", `MODEL FEATURES · ${(statusModel?.features || []).join(" · ") || "unavailable"} · fee 0 bps · spread included`);
