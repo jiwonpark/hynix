@@ -1474,7 +1474,7 @@
       window.TerminalCommon?.groupConditionControls?.("crypto_", detailSec, mode);
       if (mode === "ma_proximity" && this.botState) this.renderLiveConditionStatus(this.botState);
 
-      this.runBacktest();
+      if ($("tabContentCrypto")?.style.display !== "none") this.runBacktest();
       this.updateRulesMatchStatus();
       this.updateDeployButtonState();
       this.applyExecutionLock();
@@ -2604,7 +2604,7 @@
       this.initialized = true;
       this.renderVirtualState();
       TerminalCommon.setTerminalLoading("crypto_");
-      this.syncBotStatus();
+      if ($("tabContentCrypto")?.style.display !== "none") this.syncBotStatus();
     },
 
     async syncBotStatus() {

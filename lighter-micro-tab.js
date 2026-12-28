@@ -2334,6 +2334,7 @@
     cancelRefresh() {
       this.refreshController?.abort?.();
       this.intervalChartController?.abort?.();
+      this.replayController?.abort?.();
       this.cancelMarketRefresh();
       this.chartRequest += 1;
     }
@@ -2356,14 +2357,46 @@
       root.TerminalCommon?.revealChartSection?.(this.refs.terminal);
       this.ensureChart();
       this.resizeChart();
-      const result = await this.refresh({includeReplay, includeChart: true, includeAccount: true, includeMarket: true});
+      // Paint the account, candles, and book before the paper replay. The
+      // replay holds the single API worker long enough that a parallel
+      // snapshot or account read misses its freshness limit and the cards
+      // stay blank.
+      const result = await this.refresh({
+        includeReplay: false,
+        includeChart: true,
+        includeAccount: true,
+        includeMarket: true,
+      });
       if (this.active && activation === this.activationSequence) {
         if (this.options.autoPoll !== false) this.startPolling();
         const marketPollingEnabled = this.options.autoMarketPoll === true
           || (this.options.autoMarketPoll !== false && this.options.autoPoll !== false);
         if (marketPollingEnabled) this.startMarketPolling();
       }
-      return result;
+      if (!includeReplay || !this.active || activation !== this.activationSequence) return result;
+      const replayController = typeof AbortController !== "undefined" ? new AbortController() : null;
+      this.replayController = replayController;
+      let replayOk = false;
+      try {
+        const payload = await this.replayRequest({signal: replayController?.signal || null});
+        if (replayController?.signal?.aborted || !this.active || activation !== this.activationSequence) return result;
+        if (!this.completedReplayAvailable(payload)) {
+          throw new Error("Replay response did not contain a completed replay");
+        }
+        this.replay = payload;
+        this.replayRecoveryPending = false;
+        this.replayInvalidatedByConfig = false;
+        this.errors.replay = null;
+        replayOk = true;
+      } catch (error) {
+        if (replayController?.signal?.aborted || !this.active) return result;
+        this.errors.replay = error?.message || String(error || "Unavailable");
+      } finally {
+        if (this.replayController === replayController) this.replayController = null;
+        this.replayLoading = false;
+        this.renderAll();
+      }
+      return result && replayOk;
     }
 
     onTabDeactivated() {

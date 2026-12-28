@@ -1161,7 +1161,7 @@
         }
       }
 
-      this.runBacktest();
+      if ($("tabContentLighter")?.style.display !== "none") this.runBacktest();
       this.updateRulesMatchStatus();
       this.updateDeployButtonState();
       this.applyExecutionLock();
@@ -1922,7 +1922,7 @@
       this.initialized = true;
       this.renderVirtualState();
       TerminalCommon.setTerminalLoading("lighter_");
-      this.syncBotStatus();
+      if ($("tabContentLighter")?.style.display !== "none") this.syncBotStatus();
       this.startLivePolling();
     },
 
@@ -2213,6 +2213,9 @@
         }
       }
       await this.refresh();
+      if ($("tabContentLighter")?.style.display !== "none") {
+        this.runBacktestIfChanged()?.catch?.((error) => console.warn("Background backtest error:", error));
+      }
     },
 
     resize() {

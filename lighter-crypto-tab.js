@@ -1634,7 +1634,7 @@
       window.TerminalCommon?.groupConditionControls?.("lighterCrypto_", detailSec, mode);
       if (mode === "ma_proximity" && this.botState) this.renderLiveConditionStatus(this.botState);
 
-      this.runBacktest();
+      if ($("tabContentLighterCrypto")?.style.display !== "none") this.runBacktest();
       this.updateRulesMatchStatus();
       this.updateDeployButtonState();
       this.applyExecutionLock();
@@ -2823,7 +2823,7 @@
       this.initialized = true;
       this.renderVirtualState();
       TerminalCommon.setTerminalLoading("lighterCrypto_");
-      this.syncBotStatus();
+      if ($("tabContentLighterCrypto")?.style.display !== "none") this.syncBotStatus();
     },
 
     scheduleBotStatusRetry(delayMs = 5000) {
