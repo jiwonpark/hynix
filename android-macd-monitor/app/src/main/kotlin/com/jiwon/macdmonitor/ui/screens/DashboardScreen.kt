@@ -42,9 +42,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jiwon.macdmonitor.engine.ActionDecision
 import com.jiwon.macdmonitor.engine.AlignmentStatus
+import com.jiwon.macdmonitor.engine.EmaTrendGateConfig
+import com.jiwon.macdmonitor.engine.EmaTrendSnapshot
 import com.jiwon.macdmonitor.engine.EngineMode
 import com.jiwon.macdmonitor.engine.MacdState
 import com.jiwon.macdmonitor.engine.MacdEngine
+import com.jiwon.macdmonitor.engine.MacroEmaBias
 import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.PositionSide
 import com.jiwon.macdmonitor.engine.MacroRegime
@@ -292,7 +295,7 @@ fun DashboardScreen(
                     ParabolicForecastPanel(uiState)
                 }
 
-                // 4. HTML .verdict bar (REGIME + action verdict + 4-TF alignment + live price)
+                // 4. HTML .verdict bar (REGIME + action verdict + 4-TF alignment + 4H EMA gate + live price)
                 HtmlVerdictBar(
                     symbol = uiState.config.symbol,
                     livePrice = uiState.bundle?.livePrice,
@@ -300,6 +303,8 @@ fun DashboardScreen(
                     formingDecision = uiState.formingDecision,
                     closedAlignment = uiState.closedAlignment,
                     formingAlignment = uiState.formingAlignment,
+                    emaGate = uiState.config.emaTrendGate,
+                    closedEmaTrend = uiState.closedEmaTrend,
                     isLoading = uiState.isLoading,
                 )
 
@@ -550,6 +555,8 @@ private fun HtmlVerdictBar(
     formingDecision: ActionDecision?,
     closedAlignment: AlignmentStatus?,
     formingAlignment: AlignmentStatus?,
+    emaGate: EmaTrendGateConfig,
+    closedEmaTrend: EmaTrendSnapshot?,
     isLoading: Boolean,
 ) {
     val baseSym = symbol.removeSuffix("USDT")
@@ -580,6 +587,7 @@ private fun HtmlVerdictBar(
     val actionAccent = when {
         closedAlignment?.alignment == UnanimousAlignment.ALL_BUY -> BullBright
         closedAlignment?.alignment == UnanimousAlignment.ALL_SELL -> BearBright
+        closedAlignment?.blockedByEmaGate == true -> WarnGold
         closedDecision.action in setOf(TradeAction.LONG_ENTER, TradeAction.LONG_INCREASE) -> BullBright
         closedDecision.action in setOf(
             TradeAction.SHORT_EXIT, TradeAction.LONG_EXIT,
@@ -634,16 +642,42 @@ private fun HtmlVerdictBar(
             fontSize = 11.5.sp,
             color = TerminalMuted,
         )
+        if (closedEmaTrend != null) {
+            Spacer(Modifier.height(3.dp))
+            val emaBiasColor = when (closedEmaTrend.bias) {
+                MacroEmaBias.BULLISH -> BullBright
+                MacroEmaBias.BEARISH -> BearBright
+                MacroEmaBias.UNAVAILABLE -> WarnGold
+            }
+            val gateMode = if (emaGate.enabled) "GATE ON" else "GATE OFF"
+            val spreadStr = PlaybookRouter.formatSigned(closedEmaTrend.spreadPct, decimals = 2)
+            Text(
+                text = "${emaGate.label}: ${closedEmaTrend.bias.label} ($spreadStr% · ${PlaybookRouter.formatPrice(closedEmaTrend.emaFast)} vs ${PlaybookRouter.formatPrice(closedEmaTrend.emaSlow)}) [$gateMode]",
+                fontFamily = HtmlSansFont,
+                fontSize = 11.sp,
+                fontWeight = if (emaGate.enabled) FontWeight.Bold else FontWeight.Medium,
+                color = if (emaGate.enabled) emaBiasColor else TerminalMuted,
+            )
+        }
         if (closedAlignment != null) {
             Spacer(Modifier.height(3.dp))
             val n = closedAlignment.totalCount
-            val alignText = when (closedAlignment.alignment) {
-                UnanimousAlignment.ALL_BUY -> "${n}-TF ALIGNMENT: ${closedAlignment.alignmentHeadline} (${closedAlignment.summaryLine})"
-                UnanimousAlignment.ALL_SELL -> "${n}-TF ALIGNMENT: ${closedAlignment.alignmentHeadline} (${closedAlignment.summaryLine})"
-                UnanimousAlignment.NONE -> {
-                    val formingNote = when (formingAlignment?.alignment) {
-                        UnanimousAlignment.ALL_BUY -> " · Forming ${formingAlignment.alignmentHeadline}!"
-                        UnanimousAlignment.ALL_SELL -> " · Forming ${formingAlignment.alignmentHeadline}!"
+            val alignText = when {
+                closedAlignment.alignment == UnanimousAlignment.ALL_BUY ->
+                    "${n}-TF ALIGNMENT: ${closedAlignment.alignmentHeadline} (${closedAlignment.summaryLine})" +
+                        if (closedAlignment.emaGateEnabled) " · ${emaGate.label} PASS ✓" else ""
+                closedAlignment.alignment == UnanimousAlignment.ALL_SELL ->
+                    "${n}-TF ALIGNMENT: ${closedAlignment.alignmentHeadline} (${closedAlignment.summaryLine})" +
+                        if (closedAlignment.emaGateEnabled) " · ${emaGate.label} PASS ✓" else ""
+                closedAlignment.blockedByEmaGate -> {
+                    val biasLbl = closedEmaTrend?.bias?.label ?: MacroEmaBias.UNAVAILABLE.label
+                    "${n}-TF ALIGNMENT: ${closedAlignment.rawAlignmentHeadline} BLOCKED by ${emaGate.label} $biasLbl (${closedAlignment.summaryLine})"
+                }
+                else -> {
+                    val formingNote = when {
+                        formingAlignment?.blockedByEmaGate == true -> " · Forming ${formingAlignment.rawAlignmentHeadline} (blocked)"
+                        formingAlignment?.alignment == UnanimousAlignment.ALL_BUY -> " · Forming ${formingAlignment.alignmentHeadline}!"
+                        formingAlignment?.alignment == UnanimousAlignment.ALL_SELL -> " · Forming ${formingAlignment.alignmentHeadline}!"
                         else -> ""
                     }
                     "${n}-TF Alignment: ${closedAlignment.buyCount}/$n BUY · ${closedAlignment.sellCount}/$n SELL (${closedAlignment.summaryLine})$formingNote"
@@ -652,6 +686,7 @@ private fun HtmlVerdictBar(
             val alignColor = when {
                 closedAlignment.alignment == UnanimousAlignment.ALL_BUY -> BullBright
                 closedAlignment.alignment == UnanimousAlignment.ALL_SELL -> BearBright
+                closedAlignment.blockedByEmaGate -> WarnGold
                 formingAlignment?.alignment == UnanimousAlignment.ALL_BUY -> BullBright
                 formingAlignment?.alignment == UnanimousAlignment.ALL_SELL -> BearBright
                 else -> TerminalMuted
@@ -660,7 +695,10 @@ private fun HtmlVerdictBar(
                 text = alignText,
                 fontFamily = HtmlSansFont,
                 fontSize = 11.sp,
-                fontWeight = if (closedAlignment.alignment != UnanimousAlignment.NONE || formingAlignment?.alignment != UnanimousAlignment.NONE) {
+                fontWeight = if (closedAlignment.alignment != UnanimousAlignment.NONE ||
+                    closedAlignment.blockedByEmaGate ||
+                    formingAlignment?.alignment != UnanimousAlignment.NONE
+                ) {
                     FontWeight.Bold
                 } else {
                     FontWeight.Medium

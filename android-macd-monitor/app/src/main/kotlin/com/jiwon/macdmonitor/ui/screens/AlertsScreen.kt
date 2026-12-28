@@ -47,7 +47,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.jiwon.macdmonitor.BuildConfig
+import com.jiwon.macdmonitor.engine.EmaTrendGateConfig
 import com.jiwon.macdmonitor.engine.MacdState
+import com.jiwon.macdmonitor.engine.MacroEmaBias
 import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.UnanimousAlignment
@@ -74,6 +76,7 @@ import com.jiwon.macdmonitor.ui.theme.WarnGold
 
 private const val PRIVACY_POLICY_URL = "https://control.jiwonova.com/macd-8-state/privacy.html"
 private val ALIGNMENT_SYMBOLS = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT")
+private val EMA_GATE_PRESETS = listOf(Pair(20, 50), Pair(50, 100), Pair(50, 200))
 
 @Composable
 fun AlertsScreen(
@@ -85,6 +88,8 @@ fun AlertsScreen(
     onToggleAlignmentTimeframe: (Timeframe) -> Unit,
     onToggleAlignmentBuyState: (MacdState) -> Unit,
     onToggleAlignmentSellState: (MacdState) -> Unit,
+    onToggleEmaTrendGate: (Boolean) -> Unit,
+    onUpdateEmaTrendPeriods: (Int, Int) -> Unit,
     onResetAlignmentCandidates: () -> Unit,
     onTestAlignmentTone: (Boolean) -> Unit,
     onToggleBackground: (Boolean) -> Unit,
@@ -104,6 +109,13 @@ fun AlertsScreen(
     var supInput by remember(uiState.config.supportLow) {
         mutableStateOf(uiState.config.supportLow?.toString() ?: "")
     }
+    var emaFastInput by remember(uiState.config.emaTrendFastPeriod) {
+        mutableStateOf(uiState.config.emaTrendFastPeriod.toString())
+    }
+    var emaSlowInput by remember(uiState.config.emaTrendSlowPeriod) {
+        mutableStateOf(uiState.config.emaTrendSlowPeriod.toString())
+    }
+    var emaErrorText by remember { mutableStateOf<String?>(null) }
     var savedBanner by remember { mutableStateOf<String?>(null) }
     var pendingPermAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -149,18 +161,35 @@ fun AlertsScreen(
     }
     val candidates = uiState.config.alignmentCandidates
     val requiredSpans = uiState.config.requiredAlignmentSpans
+    val emaGate = uiState.config.emaTrendGate
+    val closedEma = uiState.closedEmaTrend
     val missingRequiredWeek = Timeframe.W1 in requiredSpans &&
         uiState.bundle?.snapshots?.containsKey(Timeframe.W1) == false
     val closedAlign = uiState.bundle?.snapshots?.let { snapshots ->
-        PlaybookRouter.evaluateNarrowestAlignment(snapshots.mapValues { it.value.closed.state }, candidates, requiredSpans.size)
+        PlaybookRouter.evaluateNarrowestAlignment(
+            statesByTf = snapshots.mapValues { it.value.closed.state },
+            candidates = candidates,
+            minimumMatches = requiredSpans.size,
+            emaGate = emaGate,
+            emaTrend = closedEma,
+        )
     }
     val formingAlign = uiState.bundle?.snapshots?.let { snapshots ->
-        PlaybookRouter.evaluateNarrowestAlignment(snapshots.mapValues { it.value.forming.state }, candidates, requiredSpans.size)
+        PlaybookRouter.evaluateNarrowestAlignment(
+            statesByTf = snapshots.mapValues { it.value.forming.state },
+            candidates = candidates,
+            minimumMatches = requiredSpans.size,
+            emaGate = emaGate,
+            emaTrend = closedEma ?: uiState.formingEmaTrend,
+        )
     }
     val isDefaultCandidates = uiState.config.minimumAlignmentSpan == Timeframe.M5 &&
         uiState.config.alignmentTimeframes == PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES &&
         uiState.config.alignmentBuyStates == PlaybookRouter.BUY_STATES &&
-        uiState.config.alignmentSellStates == PlaybookRouter.SELL_STATES
+        uiState.config.alignmentSellStates == PlaybookRouter.SELL_STATES &&
+        !uiState.config.emaTrendGateEnabled &&
+        uiState.config.emaTrendFastPeriod == EmaTrendGateConfig.DEFAULT_FAST_PERIOD &&
+        uiState.config.emaTrendSlowPeriod == EmaTrendGateConfig.DEFAULT_SLOW_PERIOD
 
     LazyColumn(
         modifier = Modifier
@@ -566,21 +595,204 @@ fun AlertsScreen(
                         )
                     }
 
+                    Spacer(Modifier.height(10.dp))
+
+                    // Optional 4H EMA Macro Trend Gate (blocks counter-trend BUY/SELL chimes)
+                    val gateBias = closedEma?.bias ?: MacroEmaBias.UNAVAILABLE
+                    val gateBorderColor = when {
+                        !emaGate.enabled -> TerminalBorder
+                        gateBias == MacroEmaBias.BULLISH -> BullGreen
+                        gateBias == MacroEmaBias.BEARISH -> BearRed
+                        else -> WarnAmber
+                    }
+                    val gateBadgeColor = when {
+                        !emaGate.enabled -> TerminalMuted
+                        closedAlign?.blockedByEmaGate == true -> WarnGold
+                        gateBias == MacroEmaBias.BULLISH -> BullBright
+                        gateBias == MacroEmaBias.BEARISH -> BearBright
+                        else -> WarnGold
+                    }
+                    val gateBadgeLabel = when {
+                        !emaGate.enabled -> "OFF · INFO"
+                        closedAlign?.blockedByEmaGate == true -> "BLOCKED"
+                        closedAlign?.alignment != null && closedAlign.alignment != UnanimousAlignment.NONE -> "PASS · ${gateBias.label}"
+                        gateBias == MacroEmaBias.UNAVAILABLE -> "WAITING DATA"
+                        else -> "ACTIVE · ${gateBias.label}"
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(TerminalCard)
+                            .border(1.dp, gateBorderColor, RoundedCornerShape(9.dp))
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${emaGate.label} Macro Trend Gate",
+                                    fontFamily = HtmlSansFont,
+                                    color = TerminalText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "Optional filter: BUY chimes only if 4H EMA(${emaGate.sanitizedFast}) > EMA(${emaGate.sanitizedSlow}); SELL chimes only if <.",
+                                    fontFamily = HtmlSansFont,
+                                    color = TerminalMuted,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 14.sp,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = emaGate.enabled,
+                                onCheckedChange = onToggleEmaTrendGate,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = BullGreen,
+                                    uncheckedTrackColor = TerminalSurface,
+                                ),
+                            )
+                        }
+
+                        // Live closed 4H EMA telemetry + condition state
+                        val emaTelemetry = if (closedEma != null) {
+                            val closedTime = SignalCheckWorker.formatEpochLocal(closedEma.candleCloseTimeMs + 1L)
+                            val spreadStr = PlaybookRouter.formatSigned(closedEma.spreadPct, decimals = 2)
+                            val fastStr = PlaybookRouter.formatPrice(closedEma.emaFast)
+                            val slowStr = PlaybookRouter.formatPrice(closedEma.emaSlow)
+                            "$gateBadgeLabel · EMA(${closedEma.fastPeriod}) $fastStr vs EMA(${closedEma.slowPeriod}) $slowStr ($spreadStr%) · 4H closed $closedTime"
+                        } else {
+                            "$gateBadgeLabel · Waiting for ${emaGate.sanitizedSlow}+ closed 4H candles"
+                        }
+                        Text(
+                            text = emaTelemetry,
+                            fontFamily = HtmlMonoFont,
+                            color = gateBadgeColor,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+
+                        // Quick EMA period presets
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Presets",
+                                fontFamily = HtmlSansFont,
+                                color = TerminalMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            HtmlToggleGroup(
+                                options = EMA_GATE_PRESETS,
+                                selected = Pair(emaGate.sanitizedFast, emaGate.sanitizedSlow),
+                                labelOf = { "${it.first}/${it.second}" },
+                                onSelect = { (f, s) ->
+                                    emaFastInput = f.toString()
+                                    emaSlowInput = s.toString()
+                                    emaErrorText = null
+                                    onUpdateEmaTrendPeriods(f, s)
+                                },
+                            )
+                        }
+
+                        // Custom Fast / Slow EMA thresholds
+                        val emaFieldColors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = TerminalAccent,
+                            unfocusedBorderColor = TerminalBorder,
+                            focusedTextColor = TerminalText,
+                            unfocusedTextColor = TerminalText,
+                            focusedLabelColor = TerminalAccent,
+                            unfocusedLabelColor = TerminalMuted,
+                            focusedContainerColor = TerminalSurface,
+                            unfocusedContainerColor = TerminalSurface,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = emaFastInput,
+                                onValueChange = { emaFastInput = it.filter(Char::isDigit); emaErrorText = null },
+                                label = { Text("Fast", fontFamily = HtmlSansFont, fontSize = 10.5.sp) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                colors = emaFieldColors,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = emaSlowInput,
+                                onValueChange = { emaSlowInput = it.filter(Char::isDigit); emaErrorText = null },
+                                label = { Text("Slow", fontFamily = HtmlSansFont, fontSize = 10.5.sp) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                colors = emaFieldColors,
+                                modifier = Modifier.weight(1f),
+                            )
+                            HtmlButton(
+                                label = "Apply",
+                                backgroundColor = TerminalAccent,
+                                textColor = TerminalCard,
+                                onClick = {
+                                    val f = emaFastInput.toIntOrNull()
+                                    val s = emaSlowInput.toIntOrNull()
+                                    when {
+                                        f == null || s == null -> emaErrorText = "Enter integer periods (e.g. 50 / 200)"
+                                        f < EmaTrendGateConfig.MIN_FAST_PERIOD || s > EmaTrendGateConfig.MAX_SLOW_PERIOD ->
+                                            emaErrorText = "Allowed range: ${EmaTrendGateConfig.MIN_FAST_PERIOD}..${EmaTrendGateConfig.MAX_SLOW_PERIOD}"
+                                        f >= s -> emaErrorText = "Fast period must be less than Slow period"
+                                        else -> {
+                                            emaErrorText = null
+                                            onUpdateEmaTrendPeriods(f, s)
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        if (emaErrorText != null) {
+                            Text(
+                                text = emaErrorText!!,
+                                fontFamily = HtmlSansFont,
+                                color = BearBright,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
                     if (closedAlign != null) {
                         Spacer(Modifier.height(7.dp))
                         val n = closedAlign.totalCount
-                        val statusText = when (closedAlign.alignment) {
-                            UnanimousAlignment.ALL_BUY -> "CLOSED: Narrowest $n ${if (closedAlign.alignment == UnanimousAlignment.ALL_BUY) "BUY" else "SELL"} · ${n + 1} notes · ${closedAlign.summaryLine}"
-                            UnanimousAlignment.ALL_SELL -> "CLOSED: Narrowest $n ${if (closedAlign.alignment == UnanimousAlignment.ALL_BUY) "BUY" else "SELL"} · ${n + 1} notes · ${closedAlign.summaryLine}"
-                            UnanimousAlignment.NONE -> {
-                                if (missingRequiredWeek) "CLOSED: Waiting · 1W data unavailable"
-                                else "CLOSED: Waiting · $n/${requiredSpans.size} required spans match"
+                        val statusText = when {
+                            closedAlign.alignment == UnanimousAlignment.ALL_BUY ->
+                                "CLOSED: Narrowest $n BUY · ${n + 1} notes · ${closedAlign.summaryLine}" +
+                                    if (closedAlign.emaGateEnabled) " · ${emaGate.label} PASS ✓" else ""
+                            closedAlign.alignment == UnanimousAlignment.ALL_SELL ->
+                                "CLOSED: Narrowest $n SELL · ${n + 1} notes · ${closedAlign.summaryLine}" +
+                                    if (closedAlign.emaGateEnabled) " · ${emaGate.label} PASS ✓" else ""
+                            closedAlign.blockedByEmaGate -> {
+                                val rawDir = if (closedAlign.rawAlignment == UnanimousAlignment.ALL_BUY) "BUY" else "SELL"
+                                "CLOSED: BLOCKED · Narrowest $n $rawDir suppressed by ${emaGate.label} ${gateBias.label} (${closedAlign.summaryLine})"
                             }
+                            missingRequiredWeek -> "CLOSED: Waiting · 1W data unavailable"
+                            else -> "CLOSED: Waiting · $n/${requiredSpans.size} required spans match"
                         }
-                        val statusColor = when (closedAlign.alignment) {
-                            UnanimousAlignment.ALL_BUY -> BullBright
-                            UnanimousAlignment.ALL_SELL -> BearBright
-                            UnanimousAlignment.NONE -> TerminalAccent
+                        val statusColor = when {
+                            closedAlign.alignment == UnanimousAlignment.ALL_BUY -> BullBright
+                            closedAlign.alignment == UnanimousAlignment.ALL_SELL -> BearBright
+                            closedAlign.blockedByEmaGate -> WarnGold
+                            else -> TerminalAccent
                         }
                         Text(
                             text = statusText,
@@ -589,11 +801,21 @@ fun AlertsScreen(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        if (formingAlign != null && formingAlign.alignment != UnanimousAlignment.NONE) {
+                        if (formingAlign != null && (formingAlign.alignment != UnanimousAlignment.NONE || formingAlign.blockedByEmaGate)) {
+                            val formText = if (formingAlign.blockedByEmaGate) {
+                                "Forming: ${formingAlign.rawAlignmentHeadline} BLOCKED by ${emaGate.label} ${gateBias.label} (${formingAlign.summaryLine})"
+                            } else {
+                                "Forming: ${formingAlign.alignmentHeadline} (${formingAlign.summaryLine})"
+                            }
+                            val formColor = when {
+                                formingAlign.blockedByEmaGate -> WarnGold
+                                formingAlign.alignment == UnanimousAlignment.ALL_BUY -> BullBright
+                                else -> BearBright
+                            }
                             Text(
-                                text = "Forming: ${formingAlign.alignmentHeadline} (${formingAlign.summaryLine})",
+                                text = formText,
                                 fontFamily = HtmlMonoFont,
-                                color = if (formingAlign.alignment == UnanimousAlignment.ALL_BUY) BullBright else BearBright,
+                                color = formColor,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )

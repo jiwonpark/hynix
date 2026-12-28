@@ -9,6 +9,8 @@ import com.jiwon.macdmonitor.data.MonitorConfig
 import com.jiwon.macdmonitor.data.MonitorPrefs
 import com.jiwon.macdmonitor.engine.ActionDecision
 import com.jiwon.macdmonitor.engine.AlignmentStatus
+import com.jiwon.macdmonitor.engine.EmaTrendGateConfig
+import com.jiwon.macdmonitor.engine.EmaTrendSnapshot
 import com.jiwon.macdmonitor.engine.EngineMode
 import com.jiwon.macdmonitor.engine.MacdEngine
 import com.jiwon.macdmonitor.engine.MacdState
@@ -37,6 +39,8 @@ data class MacdUiState(
     val formingDecision: ActionDecision? = null,
     val closedAlignment: AlignmentStatus? = null,
     val formingAlignment: AlignmentStatus? = null,
+    val closedEmaTrend: EmaTrendSnapshot? = null,
+    val formingEmaTrend: EmaTrendSnapshot? = null,
     val historyRows: List<TurnHistoryRow> = emptyList(),
     val selectedState: MacdState = MacdState.S2,
     val sortOrder: SortOrder = SortOrder.CYCLE,
@@ -119,7 +123,7 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
             val app = getApplication<Application>()
             val cfg = prefs.load()
             try {
-                val bundle = repo.fetchAllTimeframes(cfg.symbol, limit = 250)
+                val bundle = repo.fetchAllTimeframes(cfg.symbol, limit = 250, h4Limit = cfg.requiredH4Limit)
                 val elapsed = System.currentTimeMillis() - startMs
                 val updatedCfg = SignalCheckWorker.evaluateAndNotifyUnanimous(
                     context = app,
@@ -319,6 +323,36 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setEmaTrendGateEnabled(enabled: Boolean) {
+        applyAlignmentCandidates { cur ->
+            cur.copy(emaTrendGateEnabled = enabled)
+        }
+        val cur = prefs.load()
+        val existingH4 = _uiState.value.bundle?.h4Candles?.size ?: 0
+        if (enabled && existingH4 < cur.requiredH4Limit) {
+            refresh(silent = true)
+        }
+    }
+
+    fun setEmaTrendPeriods(fastPeriod: Int, slowPeriod: Int) {
+        val sanitized = EmaTrendGateConfig(
+            enabled = true,
+            fastPeriod = fastPeriod,
+            slowPeriod = slowPeriod,
+        )
+        applyAlignmentCandidates { cur ->
+            cur.copy(
+                emaTrendFastPeriod = sanitized.sanitizedFast,
+                emaTrendSlowPeriod = sanitized.sanitizedSlow,
+            )
+        }
+        val cur = prefs.load()
+        val existingH4 = _uiState.value.bundle?.h4Candles?.size ?: 0
+        if (existingH4 < cur.requiredH4Limit) {
+            refresh(silent = true)
+        }
+    }
+
     fun resetAlignmentCandidates() {
         setMinimumAlignmentSpan(Timeframe.M5)
         applyAlignmentCandidates { cur ->
@@ -326,6 +360,9 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
                 alignmentTimeframes = PlaybookRouter.DEFAULT_ALIGNMENT_TIMEFRAMES,
                 alignmentBuyStates = PlaybookRouter.BUY_STATES,
                 alignmentSellStates = PlaybookRouter.SELL_STATES,
+                emaTrendGateEnabled = false,
+                emaTrendFastPeriod = EmaTrendGateConfig.DEFAULT_FAST_PERIOD,
+                emaTrendSlowPeriod = EmaTrendGateConfig.DEFAULT_SLOW_PERIOD,
             )
         }
     }
@@ -454,16 +491,40 @@ class MacdViewModel(application: Application) : AndroidViewModel(application) {
             invalidationHigh = cfg.invalidationHigh,
             supportLow = cfg.supportLow,
         )
+        val closedBoundaryMs = m5c.candle.closeTimeMs + 1L
+        val (closedEma, formingEma) = MacdEngine.evaluateEmaTrend(
+            candles = bundle.h4Candles,
+            emaGate = cfg.emaTrendGate,
+            closedBoundaryMs = closedBoundaryMs,
+        )
         val closedStatesMap = bundle.snapshots.mapValues { (_, snap) -> snap.closed.state }
         val formingStatesMap = bundle.snapshots.mapValues { (_, snap) -> snap.forming.state }
-        val closedAlignment = PlaybookRouter.evaluateAlignment(closedStatesMap, cfg.alignmentCandidates)
-        val formingAlignment = PlaybookRouter.evaluateAlignment(formingStatesMap, cfg.alignmentCandidates)
-        val history = MacdEngine.buildCausal5mHistory(bundle.seriesByTf, cfg.engineMode, maxRows = 24)
+        val closedAlignment = PlaybookRouter.evaluateAlignment(
+            statesByTf = closedStatesMap,
+            candidates = cfg.alignmentCandidates,
+            emaGate = cfg.emaTrendGate,
+            emaTrend = closedEma,
+        )
+        val formingAlignment = PlaybookRouter.evaluateAlignment(
+            statesByTf = formingStatesMap,
+            candidates = cfg.alignmentCandidates,
+            emaGate = cfg.emaTrendGate,
+            emaTrend = closedEma ?: formingEma,
+        )
+        val history = MacdEngine.buildCausal5mHistory(
+            seriesByTf = bundle.seriesByTf,
+            engineMode = cfg.engineMode,
+            maxRows = 24,
+            h4Candles = bundle.h4Candles,
+            emaGate = cfg.emaTrendGate,
+        )
         return state.copy(
             closedDecision = closedDecision,
             formingDecision = formingDecision,
             closedAlignment = closedAlignment,
             formingAlignment = formingAlignment,
+            closedEmaTrend = closedEma,
+            formingEmaTrend = formingEma,
             historyRows = history,
         )
     }

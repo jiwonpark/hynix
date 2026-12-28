@@ -24,6 +24,7 @@ data class MarketBundle(
     val livePrice: Double,
     val snapshots: Map<Timeframe, TimeframeSnapshot>,
     val seriesByTf: Map<Timeframe, List<MacdPoint>>,
+    val h4Candles: List<Candle> = emptyList(),
 )
 
 class BinanceRepository {
@@ -32,15 +33,21 @@ class BinanceRepository {
         "https://api.binance.com",
     )
 
-    suspend fun fetchAllTimeframes(symbol: String, limit: Int = 250): MarketBundle = coroutineScope {
+    suspend fun fetchAllTimeframes(
+        symbol: String,
+        limit: Int = 250,
+        h4Limit: Int = 500,
+    ): MarketBundle = coroutineScope {
         val cleanSymbol = symbol.trim().uppercase()
+        val effectiveH4Limit = h4Limit.coerceIn(limit, 1000)
         val deferreds = Timeframe.entries.map { tf ->
             async(Dispatchers.IO) {
                 try {
-                    val (candles, host) = fetchKlines(cleanSymbol, tf.binanceInterval, limit)
+                    val tfLimit = if (tf == Timeframe.H4) effectiveH4Limit else limit
+                    val (candles, host) = fetchKlines(cleanSymbol, tf.binanceInterval, tfLimit)
                     val series = MacdEngine.computeSeries(candles)
                     require(series.size >= 2) { "Insufficient MACD points for $cleanSymbol ${tf.label}" }
-                    Triple(tf, series, host)
+                    Triple(tf, Pair(candles, series), host)
                 } catch (e: Exception) {
                     if (e is CancellationException || tf != Timeframe.W1) throw e
                     // A short listing history or weekly feed error can leave the weekly span unavailable.
@@ -50,9 +57,14 @@ class BinanceRepository {
         }
         val results = deferreds.awaitAll().filterNotNull()
         val seriesByTf = LinkedHashMap<Timeframe, List<MacdPoint>>()
+        var h4Candles: List<Candle> = emptyList()
         var hostUsed = hosts.first()
-        for ((tf, series, host) in results) {
+        for ((tf, pair, host) in results) {
+            val (candles, series) = pair
             seriesByTf[tf] = series
+            if (tf == Timeframe.H4) {
+                h4Candles = candles
+            }
             hostUsed = host
         }
 
@@ -85,6 +97,7 @@ class BinanceRepository {
             livePrice = livePrice,
             snapshots = snapshots,
             seriesByTf = seriesByTf,
+            h4Candles = h4Candles,
         )
     }
 

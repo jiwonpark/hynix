@@ -484,4 +484,164 @@ class MacdEngineTest {
             com.jiwon.macdmonitor.monitor.SignalCheckWorker.nextFiveMinuteTriggerMs(base + m5 + 5_000L),
         )
     }
+
+    private fun linearCandles(
+        count: Int,
+        startPrice: Double,
+        stepPerBar: Double,
+        startMs: Long = 0L,
+        durationMs: Long = 4 * 3_600_000L,
+    ): List<Candle> = List(count) { i ->
+        val px = startPrice + i * stepPerBar
+        Candle(
+            openTimeMs = startMs + i * durationMs,
+            closeTimeMs = startMs + (i + 1) * durationMs - 1L,
+            open = px,
+            high = px + 10.0,
+            low = px - 10.0,
+            close = px,
+            volume = 100.0,
+        )
+    }
+
+    @Test
+    fun emaTrendGateBlocksCounterTrendAndAllowsWithTrend() {
+        val bullCandles = linearCandles(count = 260, startPrice = 40000.0, stepPerBar = 50.0)
+        val bearCandles = linearCandles(count = 260, startPrice = 80000.0, stepPerBar = -50.0)
+        val gateOn = EmaTrendGateConfig(enabled = true, fastPeriod = 50, slowPeriod = 200)
+        val gateOff = EmaTrendGateConfig(enabled = false, fastPeriod = 50, slowPeriod = 200)
+
+        val (bullClosed, _) = MacdEngine.evaluateEmaTrend(bullCandles, gateOn)
+        val (bearClosed, _) = MacdEngine.evaluateEmaTrend(bearCandles, gateOn)
+        assertTrue(bullClosed != null && bullClosed.bias == MacroEmaBias.BULLISH && bullClosed.emaFast > bullClosed.emaSlow)
+        assertTrue(bearClosed != null && bearClosed.bias == MacroEmaBias.BEARISH && bearClosed.emaFast < bearClosed.emaSlow)
+
+        val allBuyStates = mapOf(
+            Timeframe.H4 to MacdState.S3,
+            Timeframe.H1 to MacdState.S2,
+            Timeframe.M15 to MacdState.S6,
+            Timeframe.M5 to MacdState.S3,
+        )
+        val allSellStates = allBuyStates.mapValues { MacdState.S7 }
+
+        // Gate ON + Bullish 4H EMA(50/200): BUY passes, SELL blocked
+        val buyPass = PlaybookRouter.evaluateAlignment(allBuyStates, emaGate = gateOn, emaTrend = bullClosed)
+        assertEquals(UnanimousAlignment.ALL_BUY, buyPass.alignment)
+        assertFalse(buyPass.blockedByEmaGate)
+
+        val sellBlocked = PlaybookRouter.evaluateAlignment(allSellStates, emaGate = gateOn, emaTrend = bullClosed)
+        assertEquals(UnanimousAlignment.NONE, sellBlocked.alignment)
+        assertEquals(UnanimousAlignment.ALL_SELL, sellBlocked.rawAlignment)
+        assertTrue(sellBlocked.blockedByEmaGate)
+
+        // Gate ON + Bearish 4H EMA(50/200): SELL passes, BUY blocked
+        val sellPass = PlaybookRouter.evaluateAlignment(allSellStates, emaGate = gateOn, emaTrend = bearClosed)
+        assertEquals(UnanimousAlignment.ALL_SELL, sellPass.alignment)
+        assertFalse(sellPass.blockedByEmaGate)
+
+        val buyBlocked = PlaybookRouter.evaluateAlignment(allBuyStates, emaGate = gateOn, emaTrend = bearClosed)
+        assertEquals(UnanimousAlignment.NONE, buyBlocked.alignment)
+        assertEquals(UnanimousAlignment.ALL_BUY, buyBlocked.rawAlignment)
+        assertTrue(buyBlocked.blockedByEmaGate)
+
+        // Gate ON + unavailable EMA data: fail-safe block
+        val noDataBlocked = PlaybookRouter.evaluateAlignment(allBuyStates, emaGate = gateOn, emaTrend = null)
+        assertEquals(UnanimousAlignment.NONE, noDataBlocked.alignment)
+        assertTrue(noDataBlocked.blockedByEmaGate)
+
+        // Gate OFF: counter-trend still passes while preserving EMA telemetry
+        val offPass = PlaybookRouter.evaluateAlignment(allBuyStates, emaGate = gateOff, emaTrend = bearClosed)
+        assertEquals(UnanimousAlignment.ALL_BUY, offPass.alignment)
+        assertFalse(offPass.blockedByEmaGate)
+        assertEquals(MacroEmaBias.BEARISH, offPass.emaTrend?.bias)
+    }
+
+    @Test
+    fun emaTrendGateInCatchUpRespectsClosed4hBoundaryAndIgnoresForming4hBar() {
+        val h4Ms = 4 * 3_600_000L
+        val m5Ms = 300_000L
+        // 240 declining closed 4H candles (EMA50 < EMA200 -> BEARISH), plus a huge forming 4H spike
+        val closedBear = linearCandles(count = 240, startPrice = 80000.0, stepPerBar = -40.0, startMs = 0L, durationMs = h4Ms)
+        val lastClosedCloseMs = closedBear.last().closeTimeMs
+        val formingStartMs = lastClosedCloseMs + 1L
+        val formingHugeSpike = Candle(
+            openTimeMs = formingStartMs,
+            closeTimeMs = formingStartMs + h4Ms - 1L,
+            open = 70000.0,
+            high = 500000.0,
+            low = 70000.0,
+            close = 500000.0,
+            volume = 100.0,
+        )
+        val h4Candles = closedBear + formingHugeSpike
+
+        val series = mapOf(
+            Timeframe.H4 to listOf(makeTimedPoint(MacdState.S3, lastClosedCloseMs - h4Ms + 1L, h4Ms), makeTimedPoint(MacdState.S3, formingStartMs, h4Ms)),
+            Timeframe.H1 to listOf(makeTimedPoint(MacdState.S3, formingStartMs - 3_600_000L, 3_600_000L), makeTimedPoint(MacdState.S3, formingStartMs, 3_600_000L)),
+            Timeframe.M15 to listOf(makeTimedPoint(MacdState.S3, formingStartMs - 900_000L, 900_000L), makeTimedPoint(MacdState.S3, formingStartMs, 900_000L)),
+            Timeframe.M5 to listOf(
+                makeTimedPoint(MacdState.S1, formingStartMs, m5Ms),
+                makeTimedPoint(MacdState.S3, formingStartMs + m5Ms, m5Ms),
+                makeTimedPoint(MacdState.S3, formingStartMs + 2 * m5Ms, m5Ms), // forming 5m
+            ),
+        )
+
+        val gateOn = EmaTrendGateConfig(enabled = true, fastPeriod = 50, slowPeriod = 200)
+        // Even though forming 4H spiked to 500k, the CLOSED 4H EMA(50/200) is still BEARISH -> BUY MUST be blocked!
+        val resBlocked = PlaybookRouter.evaluateAlignmentWithCatchUp(
+            seriesByTf = series,
+            lastChecked5mCloseMs = formingStartMs + m5Ms - 1L,
+            lastUnanimousAlignment = UnanimousAlignment.NONE,
+            lastAlertedCandleMs = 0L,
+            progressive = true,
+            minimumMatches = 4,
+            h4Candles = h4Candles,
+            emaGate = gateOn,
+        )!!
+        assertEquals(UnanimousAlignment.NONE, resBlocked.latest.alignment)
+        assertTrue(resBlocked.latest.blockedByEmaGate)
+        assertEquals(null, resBlocked.triggeredStatus)
+
+        // When SELL aligns under BEARISH closed 4H EMA(50/200), catch-up triggers normally
+        val sellSeries = series.mapValues { (tf, pts) ->
+            if (tf == Timeframe.M5) {
+                listOf(
+                    makeTimedPoint(MacdState.S1, formingStartMs, m5Ms),
+                    makeTimedPoint(MacdState.S7, formingStartMs + m5Ms, m5Ms),
+                    makeTimedPoint(MacdState.S7, formingStartMs + 2 * m5Ms, m5Ms),
+                )
+            } else {
+                pts.map { it.copy(state = MacdState.S7) }
+            }
+        }
+        val resAllowed = PlaybookRouter.evaluateAlignmentWithCatchUp(
+            seriesByTf = sellSeries,
+            lastChecked5mCloseMs = formingStartMs + m5Ms - 1L,
+            lastUnanimousAlignment = UnanimousAlignment.NONE,
+            lastAlertedCandleMs = 0L,
+            progressive = true,
+            minimumMatches = 4,
+            h4Candles = h4Candles,
+            emaGate = gateOn,
+        )!!
+        assertEquals(UnanimousAlignment.ALL_SELL, resAllowed.triggeredStatus?.alignment)
+        assertFalse(resAllowed.latest.blockedByEmaGate)
+        assertEquals(MacroEmaBias.BEARISH, resAllowed.latest.emaTrend?.bias)
+    }
+
+    @Test
+    fun emaGateSupportsCustomPeriodsAndSanitizesBounds() {
+        val cfg = EmaTrendGateConfig(enabled = true, fastPeriod = 100, slowPeriod = 50)
+        assertEquals(100, cfg.sanitizedFast)
+        assertEquals(101, cfg.sanitizedSlow)
+
+        val candles = linearCandles(count = 80, startPrice = 100.0, stepPerBar = 1.0)
+        val (closed20_50, _) = MacdEngine.evaluateEmaTrend(
+            candles = candles,
+            emaGate = EmaTrendGateConfig(enabled = true, fastPeriod = 20, slowPeriod = 50),
+        )
+        assertTrue(closed20_50 != null && closed20_50.bias == MacroEmaBias.BULLISH)
+        assertEquals(20, closed20_50!!.fastPeriod)
+        assertEquals(50, closed20_50.slowPeriod)
+    }
 }

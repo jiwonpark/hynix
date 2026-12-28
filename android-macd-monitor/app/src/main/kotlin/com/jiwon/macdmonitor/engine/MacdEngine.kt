@@ -164,6 +164,56 @@ data class MacdForecast(
     val state: MacdState,
 )
 
+enum class MacroEmaBias(val label: String) {
+    BULLISH("LONG-ONLY"),
+    BEARISH("SHORT-ONLY"),
+    UNAVAILABLE("UNAVAILABLE"),
+}
+
+data class EmaTrendGateConfig(
+    val enabled: Boolean = false,
+    val fastPeriod: Int = DEFAULT_FAST_PERIOD,
+    val slowPeriod: Int = DEFAULT_SLOW_PERIOD,
+) {
+    val sanitizedFast: Int get() = fastPeriod.coerceIn(MIN_FAST_PERIOD, MAX_FAST_PERIOD)
+    val sanitizedSlow: Int get() = slowPeriod.coerceIn(sanitizedFast + 1, MAX_SLOW_PERIOD)
+
+    val label: String get() = "4H EMA($sanitizedFast/$sanitizedSlow)"
+
+    companion object {
+        const val DEFAULT_FAST_PERIOD = 50
+        const val DEFAULT_SLOW_PERIOD = 200
+        const val MIN_FAST_PERIOD = 5
+        const val MAX_FAST_PERIOD = 399
+        const val MAX_SLOW_PERIOD = 400
+    }
+}
+
+data class EmaTrendSnapshot(
+    val fastPeriod: Int,
+    val slowPeriod: Int,
+    val emaFast: Double,
+    val emaSlow: Double,
+    val closePrice: Double,
+    val candleCloseTimeMs: Long,
+    val isForming: Boolean = false,
+) {
+    val bias: MacroEmaBias
+        get() = when {
+            !emaFast.isFinite() || !emaSlow.isFinite() -> MacroEmaBias.UNAVAILABLE
+            emaFast > emaSlow -> MacroEmaBias.BULLISH
+            emaFast < emaSlow -> MacroEmaBias.BEARISH
+            else -> MacroEmaBias.UNAVAILABLE
+        }
+
+    val spreadPct: Double
+        get() = if (emaSlow != 0.0 && emaFast.isFinite() && emaSlow.isFinite()) {
+            ((emaFast - emaSlow) / emaSlow) * 100.0
+        } else {
+            0.0
+        }
+}
+
 data class TimeframeSnapshot(
     val tf: Timeframe,
     val closed: MacdPoint,
@@ -184,6 +234,7 @@ data class TurnHistoryRow(
     val ifShortAction: String,
     val ifLongAction: String,
     val w1: MacdPoint? = null,
+    val h4EmaTrend: EmaTrendSnapshot? = null,
 )
 
 object MacdEngine {
@@ -321,10 +372,82 @@ object MacdEngine {
         return latest
     }
 
+    /**
+     * Computes EMA(fast) vs EMA(slow) across [candles] (typically 4H candles).
+     * The final candle is marked [EmaTrendSnapshot.isForming] = true.
+     */
+    fun computeEmaTrendSeries(
+        candles: List<Candle>,
+        fastPeriod: Int = EmaTrendGateConfig.DEFAULT_FAST_PERIOD,
+        slowPeriod: Int = EmaTrendGateConfig.DEFAULT_SLOW_PERIOD,
+    ): List<EmaTrendSnapshot> {
+        val gate = EmaTrendGateConfig(enabled = true, fastPeriod = fastPeriod, slowPeriod = slowPeriod)
+        val fastP = gate.sanitizedFast
+        val slowP = gate.sanitizedSlow
+        if (candles.size < slowP) return emptyList()
+        val closes = candles.map { it.close }
+        val fastSeries = emaSeries(closes, fastP)
+        val slowSeries = emaSeries(closes, slowP)
+        val out = ArrayList<EmaTrendSnapshot>(candles.size)
+        val lastIdx = candles.lastIndex
+        for (i in candles.indices) {
+            val f = fastSeries[i] ?: continue
+            val s = slowSeries[i] ?: continue
+            val c = candles[i]
+            out.add(
+                EmaTrendSnapshot(
+                    fastPeriod = fastP,
+                    slowPeriod = slowP,
+                    emaFast = f,
+                    emaSlow = s,
+                    closePrice = c.close,
+                    candleCloseTimeMs = c.closeTimeMs,
+                    isForming = (i == lastIdx),
+                ),
+            )
+        }
+        return out
+    }
+
+    fun latestEmaTrendAt(series: List<EmaTrendSnapshot>, closeBoundaryMs: Long): EmaTrendSnapshot? {
+        var latest: EmaTrendSnapshot? = null
+        for (p in series) {
+            if (p.candleCloseTimeMs + 1L <= closeBoundaryMs) {
+                latest = p
+            } else {
+                break
+            }
+        }
+        return latest
+    }
+
+    /**
+     * Returns `(closedSnapshot, formingSnapshot)` for the configured EMA periods.
+     * When [closedBoundaryMs] is supplied, the closed snapshot is causally anchored to that boundary.
+     */
+    fun evaluateEmaTrend(
+        candles: List<Candle>,
+        emaGate: EmaTrendGateConfig = EmaTrendGateConfig(),
+        closedBoundaryMs: Long? = null,
+    ): Pair<EmaTrendSnapshot?, EmaTrendSnapshot?> {
+        val series = computeEmaTrendSeries(candles, emaGate.sanitizedFast, emaGate.sanitizedSlow)
+        if (series.isEmpty()) return Pair(null, null)
+        val forming = series.last()
+        val completed = series.dropLast(1)
+        val closed = when {
+            completed.isEmpty() -> null
+            closedBoundaryMs != null -> latestEmaTrendAt(completed, closedBoundaryMs)
+            else -> completed.last()
+        }
+        return Pair(closed, forming)
+    }
+
     fun buildCausal5mHistory(
         seriesByTf: Map<Timeframe, List<MacdPoint>>,
         engineMode: EngineMode,
         maxRows: Int = 24,
+        h4Candles: List<Candle> = emptyList(),
+        emaGate: EmaTrendGateConfig = EmaTrendGateConfig(),
     ): List<TurnHistoryRow> {
         val s1d = seriesByTf[Timeframe.D1] ?: return emptyList()
         val s4h = seriesByTf[Timeframe.H4] ?: return emptyList()
@@ -333,6 +456,12 @@ object MacdEngine {
         val s5 = seriesByTf[Timeframe.M5] ?: return emptyList()
         val sw = seriesByTf[Timeframe.W1].orEmpty()
         if (s5.size < 2) return emptyList()
+
+        val h4EmaSeries = if (h4Candles.isNotEmpty()) {
+            computeEmaTrendSeries(h4Candles, emaGate.sanitizedFast, emaGate.sanitizedSlow).dropLast(1)
+        } else {
+            emptyList()
+        }
 
         // Completed 5m candles only (exclude forming last bar)
         val completed5m = s5.dropLast(1).takeLast(maxRows)
@@ -378,6 +507,7 @@ object MacdEngine {
                     ifShortAction = ifShort,
                     ifLongAction = ifLong,
                     w1 = latestClosedAt(sw, tMs),
+                    h4EmaTrend = latestEmaTrendAt(h4EmaSeries, tMs),
                 ),
             )
         }

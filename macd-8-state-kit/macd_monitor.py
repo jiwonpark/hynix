@@ -303,20 +303,71 @@ def latest_closed_at(series, boundary_ms):
     return best
 
 
-def eval_alignment(states_by_tf, selected_tfs, buy_states, sell_states):
+def sanitize_ema_periods(fast_p: int, slow_p: int):
+    f = max(5, min(399, int(fast_p)))
+    s = max(f + 1, min(400, int(slow_p)))
+    return f, s
+
+
+def compute_ema_trend_series(klines, fast_p: int = 50, slow_p: int = 200):
+    f_p, s_p = sanitize_ema_periods(fast_p, slow_p)
+    if len(klines) < s_p:
+        return []
+    closes = [float(k[4]) for k in klines]
+    ef = ema(closes, f_p)
+    es = ema(closes, s_p)
+    out = []
+    last_idx = len(klines) - 1
+    for i, k in enumerate(klines):
+        if ef[i] is None or es[i] is None:
+            continue
+        fv, sv = ef[i], es[i]
+        bias = "BULLISH" if fv > sv else ("BEARISH" if fv < sv else "UNAVAILABLE")
+        bias_label = "LONG-ONLY" if bias == "BULLISH" else ("SHORT-ONLY" if bias == "BEARISH" else "UNAVAILABLE")
+        spread_pct = ((fv - sv) / sv) * 100.0 if sv != 0 else 0.0
+        out.append({
+            "fastPeriod": f_p,
+            "slowPeriod": s_p,
+            "emaFast": round(fv, 4),
+            "emaSlow": round(sv, 4),
+            "spreadPct": round(spread_pct, 4),
+            "bias": bias,
+            "biasLabel": bias_label,
+            "close_ms": int(k[6]),
+            "closeMs": int(k[6]),
+            "is_forming": (i == last_idx),
+        })
+    return out
+
+
+def eval_alignment(states_by_tf, selected_tfs, buy_states, sell_states, ema_gate: bool = False, ema_trend=None):
     ordered = [(tf, states_by_tf[tf]) for tf in selected_tfs if tf in states_by_tf]
     total = len(ordered)
     buys = sum(1 for _, st in ordered if st in buy_states)
     sells = sum(1 for _, st in ordered if st in sell_states)
     if total > 0 and buy_states and buys == total:
-        align = "ALL_BUY"
+        raw_align = "ALL_BUY"
     elif total > 0 and sell_states and sells == total:
-        align = "ALL_SELL"
+        raw_align = "ALL_SELL"
     else:
-        align = "NONE"
+        raw_align = "NONE"
+
+    align = raw_align
+    blocked = False
+    if ema_gate and raw_align != "NONE":
+        bias = ema_trend["bias"] if ema_trend else "UNAVAILABLE"
+        allowed = (raw_align == "ALL_BUY" and bias == "BULLISH") or (raw_align == "ALL_SELL" and bias == "BEARISH")
+        if not allowed:
+            align = "NONE"
+            blocked = True
+
     summary = " · ".join(f"{TF_LABELS[tf]}:{st}" for tf, st in ordered)
     return {
         "alignment": align,
+        "raw_alignment": raw_align,
+        "blocked_by_ema_gate": blocked,
+        "ema_gate_enabled": ema_gate,
+        "ema_trend": ema_trend,
         "buy_count": buys,
         "sell_count": sells,
         "total": total,
@@ -340,7 +391,13 @@ def save_state(path: str, data: dict) -> None:
         pass
 
 
-def update_html_snapshot(html_path: str, symbol: str, series_by_tf: dict, local_now: datetime.datetime) -> bool:
+def update_html_snapshot(
+    html_path: str,
+    symbol: str,
+    series_by_tf: dict,
+    local_now: datetime.datetime,
+    closed_ema_4h=None,
+) -> bool:
     """Update the embedded liveData JSON block inside macd_8_states.html for offline/sandbox viewers."""
     if not os.path.exists(html_path):
         return False
@@ -372,6 +429,17 @@ def update_html_snapshot(html_path: str, symbol: str, series_by_tf: dict, local_
         "updated": f"{local_now.strftime('%H:%M:%S')} {tz_name} (agent)",
         "tfs": tfs_obj,
     }
+    if closed_ema_4h is not None:
+        payload["ema4h"] = {
+            "fastPeriod": closed_ema_4h["fastPeriod"],
+            "slowPeriod": closed_ema_4h["slowPeriod"],
+            "emaFast": closed_ema_4h["emaFast"],
+            "emaSlow": closed_ema_4h["emaSlow"],
+            "spreadPct": closed_ema_4h["spreadPct"],
+            "bias": closed_ema_4h["bias"],
+            "biasLabel": closed_ema_4h["biasLabel"],
+            "closeMs": closed_ema_4h["closeMs"],
+        }
     replacement = f"/* LIVE_DATA_START */\n    let liveData = {json.dumps(payload, indent=6)};\n    /* LIVE_DATA_END */"
     pattern = re.compile(r"/\* LIVE_DATA_START \*/.*?/\* LIVE_DATA_END \*/", re.DOTALL)
     if not pattern.search(html):
@@ -412,6 +480,9 @@ def main():
     parser.add_argument("--tfs", default="4h,1h,15m,5m", help="Comma-separated timeframes (1d,4h,1h,15m,5m)")
     parser.add_argument("--buy", default="S2,S3,S6", help="Comma-separated BUY candidate states (S1..S8)")
     parser.add_argument("--sell", default="S5,S7,S8", help="Comma-separated SELL candidate states (S1..S8)")
+    parser.add_argument("--ema-gate", action="store_true", help="Enable optional 4H EMA(fast/slow) macro trend gate")
+    parser.add_argument("--ema-fast", type=int, default=50, help="4H EMA gate fast period (default: 50)")
+    parser.add_argument("--ema-slow", type=int, default=200, help="4H EMA gate slow period (default: 200)")
     parser.add_argument("--include-forming", action="store_true", help="Also chime if forming candles align")
     parser.add_argument("--html", default="", help="Optional path to macd_8_states.html to refresh embedded snapshot")
     parser.add_argument("--watch", action="store_true", help="Run continuously, waking 5s after each candle close")
@@ -426,6 +497,7 @@ def main():
     selected_tfs = parse_csv_tfs(args.tfs)
     buy_states = parse_csv_states(args.buy)
     sell_states = parse_csv_states(args.sell)
+    args.ema_fast, args.ema_slow = sanitize_ema_periods(args.ema_fast, args.ema_slow)
 
     if args.test_buy or args.test_sell:
         is_buy = args.test_buy
@@ -444,7 +516,8 @@ def main():
         run_once(args, symbol, selected_tfs, buy_states, sell_states)
         return
 
-    print(f"WATCH_MODE: checking {symbol} every {args.interval_min}m (+5s after candle close). Press Ctrl+C to stop.", flush=True)
+    gate_info = f" | 4H EMA({args.ema_fast}/{args.ema_slow}) gate=ON" if args.ema_gate else ""
+    print(f"WATCH_MODE: checking {symbol} every {args.interval_min}m (+5s after candle close){gate_info}. Press Ctrl+C to stop.", flush=True)
     while True:
         try:
             run_once(args, symbol, selected_tfs, buy_states, sell_states)
@@ -468,12 +541,19 @@ def run_once(args, symbol: str, selected_tfs: list, buy_states: set, sell_states
     tz_label = local_now.tzname() or "Local"
     print(f"{symbol} Binance Spot | {local_now.strftime('%Y-%m-%d %H:%M:%S')} {tz_label}")
 
-    series_by_tf = {tf: compute_series(fetch_klines(symbol, tf, 250)) for tf in TF_ORDER}
+    h4_limit = min(1000, max(500, args.ema_slow + 250))
+    klines_by_tf = {tf: fetch_klines(symbol, tf, h4_limit if tf == "4h" else 250) for tf in TF_ORDER}
+    series_by_tf = {tf: compute_series(klines_by_tf[tf]) for tf in TF_ORDER}
 
     completed_5m = series_by_tf["5m"][:-1]
     latest_5m = completed_5m[-1]
     latest_close_ms = latest_5m["close_ms"]
     closed_boundary_ms = latest_close_ms + 1
+
+    ema_series_4h = compute_ema_trend_series(klines_by_tf["4h"], args.ema_fast, args.ema_slow)
+    completed_ema_4h = [p for p in ema_series_4h if not p["is_forming"]]
+    closed_ema_4h = latest_closed_at(completed_ema_4h, closed_boundary_ms) if completed_ema_4h else None
+    forming_ema_4h = ema_series_4h[-1] if ema_series_4h else None
 
     closed_pts = {}
     for tf in TF_ORDER:
@@ -498,10 +578,32 @@ def run_once(args, symbol: str, selected_tfs: list, buy_states: set, sell_states
     closed_px = latest_5m["c"]
     closed_map = {tf: closed_pts[tf]["state"] for tf in TF_ORDER}
     forming_map = {tf: series_by_tf[tf][-1]["state"] for tf in TF_ORDER}
-    closed_res = eval_alignment(closed_map, selected_tfs, buy_states, sell_states)
-    forming_res = eval_alignment(forming_map, selected_tfs, buy_states, sell_states)
+    closed_res = eval_alignment(
+        closed_map, selected_tfs, buy_states, sell_states,
+        ema_gate=args.ema_gate, ema_trend=closed_ema_4h,
+    )
+    forming_res = eval_alignment(
+        forming_map, selected_tfs, buy_states, sell_states,
+        ema_gate=args.ema_gate, ema_trend=(closed_ema_4h or forming_ema_4h),
+    )
 
-    # Deduplicated state: ONLY trigger when the LATEST completed 5m candle is actively aligned
+    if closed_ema_4h is not None:
+        ema_ts = datetime.datetime.fromtimestamp((closed_ema_4h["close_ms"] + 1) / 1000).astimezone().strftime("%m-%d %H:%M %Z")
+        gate_state = (
+            "OFF (info)" if not args.ema_gate else
+            ("BLOCKED" if closed_res["blocked_by_ema_gate"] else
+             ("PASS" if closed_res["alignment"] != "NONE" else "ACTIVE"))
+        )
+        print(
+            f"4H EMA({closed_ema_4h['fastPeriod']}/{closed_ema_4h['slowPeriod']}) GATE [{gate_state}]: "
+            f"{closed_ema_4h['biasLabel']} ({closed_ema_4h['spreadPct']:+.2f}% | "
+            f"EMA{closed_ema_4h['fastPeriod']}={closed_ema_4h['emaFast']:,.2f} vs "
+            f"EMA{closed_ema_4h['slowPeriod']}={closed_ema_4h['emaSlow']:,.2f} | closed {ema_ts})"
+        )
+    else:
+        print(f"4H EMA({args.ema_fast}/{args.ema_slow}) GATE [{'WAITING' if args.ema_gate else 'OFF'}]: insufficient 4H history")
+
+    # Deduplicated state: ONLY trigger when the LATEST completed 5m candle is actively aligned (and passes EMA gate if ON)
     state_file = os.path.join(tempfile.gettempdir(), f"macd8state_agent_{symbol}.json")
     st = load_state(state_file)
     last_checked_ms = int(st.get("last_checked_5m_ms", 0))
@@ -541,7 +643,11 @@ def run_once(args, symbol: str, selected_tfs: list, buy_states: set, sell_states
                             snap[tf] = pt["state"]
                     if not ok:
                         continue
-                    r = eval_alignment(snap, selected_tfs, buy_states, sell_states)
+                    ema_at = latest_closed_at(completed_ema_4h, b_ms) if completed_ema_4h else None
+                    r = eval_alignment(
+                        snap, selected_tfs, buy_states, sell_states,
+                        ema_gate=args.ema_gate, ema_trend=ema_at,
+                    )
                     if r["alignment"] == closed_res["alignment"] and prev != closed_res["alignment"]:
                         saw_fresh_entry = True
                     prev = r["alignment"]
@@ -559,8 +665,11 @@ def run_once(args, symbol: str, selected_tfs: list, buy_states: set, sell_states
     buy_lbl = "/".join(sorted(buy_states)) or "none"
     sell_lbl = "/".join(sorted(sell_states)) or "none"
     n = closed_res["total"]
+    closed_tag = (
+        f"BLOCKED({closed_res['raw_alignment']})" if closed_res["blocked_by_ema_gate"] else closed_res["alignment"]
+    )
     print(
-        f"ALIGNMENT ({n}-TF): CLOSED={closed_res['alignment']} ({closed_res['buy_count']}/{n} BUY [{buy_lbl}], "
+        f"ALIGNMENT ({n}-TF): CLOSED={closed_tag} ({closed_res['buy_count']}/{n} BUY [{buy_lbl}], "
         f"{closed_res['sell_count']}/{n} SELL [{sell_lbl}] | {closed_res['summary']}) | "
         f"FORMING={forming_res['alignment']} ({forming_res['summary']})"
     )
@@ -575,7 +684,11 @@ def run_once(args, symbol: str, selected_tfs: list, buy_states: set, sell_states
             c_time = datetime.datetime.fromtimestamp((triggered_ms + 1) / 1000).astimezone().strftime("%H:%M %Z")
             title = f"{tag} · {symbol} ${closed_px:,.2f} · {c_time}"
             subtitle = f"Closed {c_time} (${closed_px:,.2f} · Live ${live_px:,.2f})"
-        body = f"{triggered['summary']} · {'BUY (' + buy_lbl + ')' if is_buy else 'SELL (' + sell_lbl + ')'}"
+        gate_suffix = (
+            f" · 4H EMA({closed_ema_4h['fastPeriod']}/{closed_ema_4h['slowPeriod']}) {closed_ema_4h['biasLabel']} ✓"
+            if (args.ema_gate and closed_ema_4h is not None) else ""
+        )
+        body = f"{triggered['summary']} · {'BUY (' + buy_lbl + ')' if is_buy else 'SELL (' + sell_lbl + ')'}{gate_suffix}"
 
         notified = False if args.no_notify else send_desktop_notification(title, subtitle, body)
         chimed = False if args.no_sound else play_chime(is_buy)
@@ -591,7 +704,7 @@ def run_once(args, symbol: str, selected_tfs: list, buy_states: set, sell_states
     save_state(state_file, st)
 
     if args.html:
-        updated = update_html_snapshot(args.html, symbol, series_by_tf, local_now)
+        updated = update_html_snapshot(args.html, symbol, series_by_tf, local_now, closed_ema_4h=closed_ema_4h)
         print(f"HTML_SNAPSHOT_UPDATED: {args.html} ({updated})")
 
 

@@ -86,12 +86,23 @@ data class AlignmentStatus(
     val statesByTf: List<Pair<Timeframe, MacdState>>,
     val buyStates: Set<MacdState> = PlaybookRouter.BUY_STATES,
     val sellStates: Set<MacdState> = PlaybookRouter.SELL_STATES,
+    val rawAlignment: UnanimousAlignment = alignment,
+    val blockedByEmaGate: Boolean = false,
+    val emaGateEnabled: Boolean = false,
+    val emaTrend: EmaTrendSnapshot? = null,
 ) {
     val summaryLine: String
         get() = statesByTf.joinToString(" · ") { (tf, st) -> "${tf.label}:${st.name}" }
 
     val alignmentHeadline: String
         get() = when (alignment) {
+            UnanimousAlignment.ALL_BUY -> "ALL-$totalCount BUY"
+            UnanimousAlignment.ALL_SELL -> "ALL-$totalCount SELL"
+            UnanimousAlignment.NONE -> "MIXED"
+        }
+
+    val rawAlignmentHeadline: String
+        get() = when (rawAlignment) {
             UnanimousAlignment.ALL_BUY -> "ALL-$totalCount BUY"
             UnanimousAlignment.ALL_SELL -> "ALL-$totalCount SELL"
             UnanimousAlignment.NONE -> "MIXED"
@@ -129,9 +140,57 @@ object PlaybookRouter {
     /** Default bearish candidate states: Pullback Rollover (S5), Strong Downtrend (S7), Fading Bounce / Fade Short (S8). */
     val SELL_STATES: Set<MacdState> = setOf(MacdState.S5, MacdState.S7, MacdState.S8)
 
+    fun applyEmaTrendGate(
+        status: AlignmentStatus,
+        emaGate: EmaTrendGateConfig = EmaTrendGateConfig(),
+        emaTrend: EmaTrendSnapshot? = null,
+    ): AlignmentStatus {
+        val raw = status.rawAlignment
+        if (!emaGate.enabled) {
+            return status.copy(
+                rawAlignment = raw,
+                blockedByEmaGate = false,
+                emaGateEnabled = false,
+                emaTrend = emaTrend,
+            )
+        }
+        if (status.alignment == UnanimousAlignment.NONE) {
+            return status.copy(
+                rawAlignment = raw,
+                blockedByEmaGate = false,
+                emaGateEnabled = true,
+                emaTrend = emaTrend,
+            )
+        }
+        val bias = emaTrend?.bias ?: MacroEmaBias.UNAVAILABLE
+        val allowed = when (status.alignment) {
+            UnanimousAlignment.ALL_BUY -> bias == MacroEmaBias.BULLISH
+            UnanimousAlignment.ALL_SELL -> bias == MacroEmaBias.BEARISH
+            UnanimousAlignment.NONE -> true
+        }
+        return if (allowed) {
+            status.copy(
+                rawAlignment = raw,
+                blockedByEmaGate = false,
+                emaGateEnabled = true,
+                emaTrend = emaTrend,
+            )
+        } else {
+            status.copy(
+                alignment = UnanimousAlignment.NONE,
+                rawAlignment = raw,
+                blockedByEmaGate = true,
+                emaGateEnabled = true,
+                emaTrend = emaTrend,
+            )
+        }
+    }
+
     fun evaluateAlignment(
         statesByTf: Map<Timeframe, MacdState>,
         candidates: AlignmentCandidates = AlignmentCandidates(),
+        emaGate: EmaTrendGateConfig = EmaTrendGateConfig(),
+        emaTrend: EmaTrendSnapshot? = null,
     ): AlignmentStatus {
         val ordered = candidates.orderedTimeframes.mapNotNull { tf ->
             statesByTf[tf]?.let { tf to it }
@@ -144,7 +203,7 @@ object PlaybookRouter {
             total > 0 && candidates.sellStates.isNotEmpty() && sells == total -> UnanimousAlignment.ALL_SELL
             else -> UnanimousAlignment.NONE
         }
-        return AlignmentStatus(
+        val base = AlignmentStatus(
             alignment = alignment,
             buyCount = buys,
             sellCount = sells,
@@ -152,7 +211,9 @@ object PlaybookRouter {
             statesByTf = ordered,
             buyStates = candidates.buyStates,
             sellStates = candidates.sellStates,
+            rawAlignment = alignment,
         )
+        return applyEmaTrendGate(base, emaGate, emaTrend)
     }
 
     /** Count consecutive selected timeframes from narrowest, stopping at the first mismatch. */
@@ -160,6 +221,8 @@ object PlaybookRouter {
         statesByTf: Map<Timeframe, MacdState>,
         candidates: AlignmentCandidates = AlignmentCandidates(),
         minimumMatches: Int = 1,
+        emaGate: EmaTrendGateConfig = EmaTrendGateConfig(),
+        emaTrend: EmaTrendSnapshot? = null,
     ): AlignmentStatus {
         val narrowest = candidates.orderedTimeframes.reversed()
         val first = statesByTf[narrowest.first()]
@@ -171,12 +234,19 @@ object PlaybookRouter {
         }
         val matching = narrowest.takeWhile { statesByTf[it] in eligible }
         if (matching.isEmpty()) {
-            return AlignmentStatus(UnanimousAlignment.NONE, 0, 0, 0, emptyList(),
-                candidates.buyStates, candidates.sellStates)
+            return applyEmaTrendGate(
+                AlignmentStatus(
+                    UnanimousAlignment.NONE, 0, 0, 0, emptyList(),
+                    candidates.buyStates, candidates.sellStates,
+                ),
+                emaGate,
+                emaTrend,
+            )
         }
-        val status = evaluateAlignment(statesByTf, candidates.copy(timeframes = matching.toSet()))
-        return if (matching.size >= minimumMatches) status
-        else status.copy(alignment = UnanimousAlignment.NONE)
+        val base = evaluateAlignment(statesByTf, candidates.copy(timeframes = matching.toSet()))
+        val qualified = if (matching.size >= minimumMatches) base
+        else base.copy(alignment = UnanimousAlignment.NONE, rawAlignment = UnanimousAlignment.NONE)
+        return applyEmaTrendGate(qualified, emaGate, emaTrend)
     }
 
     fun evaluateFourTfAlignment(
@@ -202,11 +272,12 @@ object PlaybookRouter {
 
     /**
      * Evaluates causal multi-TF alignment across closed 5m candle boundaries since [lastChecked5mCloseMs]
-     * using the user's selected [candidates] (timeframes, BUY states, and SELL states).
+     * using the user's selected [candidates] (timeframes, BUY states, and SELL states) and optional
+     * causal 4H EMA(fast/slow) macro trend gate.
      *
      * Invariant: NEVER fires an alert for an already-broken past alignment. Only triggers when
-     * the LATEST completed 5m candle is actively aligned AND a fresh transition into that alignment
-     * occurred (including if an earlier 5m bar broke and re-entered alignment while the device slept).
+     * the LATEST completed 5m candle is actively aligned AND passes the EMA gate (when enabled)
+     * AND a fresh transition into that alignment occurred.
      */
     fun evaluateAlignmentWithCatchUp(
         seriesByTf: Map<Timeframe, List<MacdPoint>>,
@@ -217,12 +288,20 @@ object PlaybookRouter {
         progressive: Boolean = false,
         lastAlignedCount: Int = 0,
         minimumMatches: Int = 1,
+        h4Candles: List<Candle> = emptyList(),
+        emaGate: EmaTrendGateConfig = EmaTrendGateConfig(),
     ): UnanimousCatchUpResult? {
         val s5 = seriesByTf[Timeframe.M5] ?: return null
         if (s5.size < 2) return null
         val selectedTfs = candidates.orderedTimeframes
         for (tf in selectedTfs) {
             if (!progressive && seriesByTf[tf].isNullOrEmpty()) return null
+        }
+
+        val completedH4Ema = if (h4Candles.isNotEmpty()) {
+            MacdEngine.computeEmaTrendSeries(h4Candles, emaGate.sanitizedFast, emaGate.sanitizedSlow).dropLast(1)
+        } else {
+            emptyList()
         }
 
         val completed5m = s5.dropLast(1)
@@ -240,8 +319,16 @@ object PlaybookRouter {
                 }
                 stateMap[tf] = st
             }
-            return if (progressive) evaluateNarrowestAlignment(stateMap, candidates, minimumMatches)
-            else evaluateAlignment(stateMap, candidates)
+            val emaTrendAt = if (completedH4Ema.isNotEmpty()) {
+                MacdEngine.latestEmaTrendAt(completedH4Ema, boundaryMs)
+            } else {
+                null
+            }
+            return if (progressive) {
+                evaluateNarrowestAlignment(stateMap, candidates, minimumMatches, emaGate, emaTrendAt)
+            } else {
+                evaluateAlignment(stateMap, candidates, emaGate, emaTrendAt)
+            }
         }
 
         val latestStatus = statusAt(latest5m) ?: return null

@@ -84,6 +84,24 @@
       cursor: pointer; transition: filter 0.1s ease;
     }
     .cand-chip:hover { filter: brightness(1.15); }
+    .ema-gate-row {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+      margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--border, #334155);
+    }
+    .ema-num-lbl {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 11px; font-weight: 600; color: var(--muted-foreground, #94a3b8);
+    }
+    .ema-num {
+      width: 58px; padding: 3px 6px; border-radius: 6px;
+      border: 1px solid var(--border, #334155); background: var(--card, #0f172a);
+      color: var(--foreground, #f8fafc);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 700;
+    }
+    .ema-status {
+      width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px; font-weight: 600; color: var(--muted-foreground, #94a3b8);
+    }
     .canvas-wrap {
       width: 100%; border-radius: 10px; border: 1px solid var(--border, #334155);
       background: var(--content, #111827); margin-bottom: 12px; overflow: hidden;
@@ -258,6 +276,14 @@
         <div class="chip-row">
           <span class="chip-lbl" style="color:#f87171;">SELL States</span>
           <div id="sellCandidateChips" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
+        </div>
+        <div class="ema-gate-row">
+          <span class="chip-lbl">4H EMA Gate</span>
+          <button id="btnEmaGateToggle" class="cand-chip" type="button" aria-pressed="false">Gate: OFF</button>
+          <div id="emaPresetChips" style="display:flex;flex-wrap:wrap;gap:4px;"></div>
+          <label class="ema-num-lbl">Fast <input id="emaFastInput" class="ema-num" type="number" min="5" max="399" value="50" /></label>
+          <label class="ema-num-lbl">Slow <input id="emaSlowInput" class="ema-num" type="number" min="6" max="400" value="200" /></label>
+          <div id="emaGateStatus" class="ema-status">4H EMA(50/200): waiting for 4H candles...</div>
         </div>
       </div>
 
@@ -632,59 +658,69 @@
     /* LIVE_DATA_START */
     let liveData = {
       "symbol": "BTCUSDT",
-      "price": 50734.77,
-      "updated": "17:43:36 KST (agent)",
+      "price": 48276.51,
+      "updated": "19:30:55 KST (agent)",
       "tfs": {
             "1D": {
-                  "stateId": 7,
-                  "S": -4171.28,
-                  "H": -286.87,
-                  "dH": -324.68,
+                  "stateId": 8,
+                  "S": -2678.86,
+                  "H": 1048.67,
+                  "dH": -118.05,
                   "closedStateId": 8,
-                  "closedS": -4099.56,
-                  "closedH": 37.8,
-                  "closedDH": -359.48
+                  "closedS": -2941.03,
+                  "closedH": 1166.72,
+                  "closedDH": -31.14
             },
             "4H": {
-                  "stateId": 1,
-                  "S": -1501.46,
-                  "H": -821.49,
-                  "dH": 48.07,
-                  "closedStateId": 7,
-                  "closedS": -1296.09,
-                  "closedH": -869.57,
-                  "closedDH": -26.77
+                  "stateId": 5,
+                  "S": 484.67,
+                  "H": -274.57,
+                  "dH": -26.62,
+                  "closedStateId": 5,
+                  "closedS": 553.31,
+                  "closedH": -247.95,
+                  "closedDH": -82.45
             },
             "1H": {
-                  "stateId": 8,
-                  "S": -1317.0,
-                  "H": 17.68,
-                  "dH": -14.84,
-                  "closedStateId": 8,
-                  "closedS": -1321.42,
-                  "closedH": 32.52,
-                  "closedDH": -52.07
+                  "stateId": 1,
+                  "S": -276.49,
+                  "H": -96.81,
+                  "dH": 23.43,
+                  "closedStateId": 1,
+                  "closedS": -252.29,
+                  "closedH": -120.24,
+                  "closedDH": 29.49
             },
             "15m": {
-                  "stateId": 1,
-                  "S": -391.53,
-                  "H": -99.07,
-                  "dH": 26.25,
-                  "closedStateId": 7,
-                  "closedS": -366.77,
-                  "closedH": -125.31,
-                  "closedDH": -30.11
+                  "stateId": 8,
+                  "S": -135.93,
+                  "H": 56.63,
+                  "dH": -5.28,
+                  "closedStateId": 8,
+                  "closedS": -150.08,
+                  "closedH": 61.91,
+                  "closedDH": -5.4
             },
             "5m": {
-                  "stateId": 8,
-                  "S": -272.06,
-                  "H": 44.17,
-                  "dH": -1.06,
-                  "closedStateId": 2,
-                  "closedS": -283.1,
-                  "closedH": 45.23,
-                  "closedDH": 21.27
+                  "stateId": 5,
+                  "S": 46.26,
+                  "H": -9.22,
+                  "dH": -2.83,
+                  "closedStateId": 5,
+                  "closedS": 48.57,
+                  "closedH": -6.39,
+                  "closedDH": -4.31
             }
+      },
+      "ema4h": {
+            "fastPeriod": 50,
+            "slowPeriod": 200,
+            "emaFast": 48224.6271,
+            "emaSlow": 51578.653,
+            "spreadPct": -6.5027,
+            "bias": "BEARISH",
+            "biasLabel": "SHORT-ONLY",
+            "closeMs": 1798444799999
       }
 };
     /* LIVE_DATA_END */
@@ -699,8 +735,21 @@
     const DEFAULT_CAND = {
       tfs: ["4H", "1H", "15m", "5m"],
       buy: [2, 3, 6],
-      sell: [5, 7, 8]
+      sell: [5, 7, 8],
+      emaGate: { enabled: false, fast: 50, slow: 200 }
     };
+    const EMA_GATE_PRESETS = [[20, 50], [50, 100], [50, 200]];
+    let lastH4Klines = null;
+    let lastClosed5mBoundaryMs = null;
+
+    function sanitizeEmaGate(raw) {
+      const enabled = Boolean(raw && raw.enabled);
+      const rawFast = Number(raw && raw.fast);
+      const rawSlow = Number(raw && raw.slow);
+      const fast = Math.min(399, Math.max(5, Number.isFinite(rawFast) ? Math.round(rawFast) : 50));
+      const slow = Math.min(400, Math.max(fast + 1, Number.isFinite(rawSlow) ? Math.round(rawSlow) : 200));
+      return { enabled, fast, slow };
+    }
 
     function loadCandidates() {
       try {
@@ -710,7 +759,8 @@
         return {
           tfs: Array.isArray(parsed.tfs) && parsed.tfs.length ? parsed.tfs : [...DEFAULT_CAND.tfs],
           buy: Array.isArray(parsed.buy) ? parsed.buy : [...DEFAULT_CAND.buy],
-          sell: Array.isArray(parsed.sell) ? parsed.sell : [...DEFAULT_CAND.sell]
+          sell: Array.isArray(parsed.sell) ? parsed.sell : [...DEFAULT_CAND.sell],
+          emaGate: sanitizeEmaGate(parsed.emaGate)
         };
       } catch {
         return structuredClone(DEFAULT_CAND);
@@ -728,6 +778,7 @@
     const sgn = (x) => (x >= 0 ? "+" : "-");
     const fmt = (n, d = 1) => (n >= 0 ? "+" : "") + n.toFixed(d);
     const fmtPrice = (p) => p >= 1000 ? "$" + p.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : "$" + p.toFixed(4);
+    const fmtTimeShort = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false, timeZoneName: "short" });
 
     function playWebChime(isBuy) {
       try {
@@ -774,17 +825,96 @@
       } catch {}
     }
 
+    function ema(vals, p) {
+      const out = new Array(vals.length).fill(null);
+      if (vals.length < p || p <= 0) return out;
+      const k = 2 / (p + 1);
+      let prev = vals.slice(0, p).reduce((a, b) => a + b, 0) / p;
+      out[p - 1] = prev;
+      for (let i = p; i < vals.length; i++) {
+        prev = vals[i] * k + prev * (1 - k);
+        out[i] = prev;
+      }
+      return out;
+    }
+
+    function computeH4EmaTrend(klines, fastP, slowP, boundaryMs = null) {
+      if (!Array.isArray(klines) || klines.length < slowP + 1) return null;
+      const closes = klines.map((k) => parseFloat(k[4]));
+      const ef = ema(closes, fastP);
+      const es = ema(closes, slowP);
+      let idx = -1;
+      for (let i = 0; i < klines.length - 1; i++) {
+        if (ef[i] === null || es[i] === null) continue;
+        const closeBoundary = Number(klines[i][6]) + 1;
+        if (boundaryMs !== null && closeBoundary > boundaryMs) break;
+        idx = i;
+      }
+      if (idx < 0) return null;
+      const emaFast = ef[idx];
+      const emaSlow = es[idx];
+      const bias = emaFast > emaSlow ? "BULLISH" : (emaFast < emaSlow ? "BEARISH" : "UNAVAILABLE");
+      const biasLabel = bias === "BULLISH" ? "LONG-ONLY" : (bias === "BEARISH" ? "SHORT-ONLY" : "UNAVAILABLE");
+      const spreadPct = emaSlow !== 0 ? ((emaFast - emaSlow) / emaSlow) * 100 : 0;
+      return {
+        fastPeriod: fastP,
+        slowPeriod: slowP,
+        emaFast,
+        emaSlow,
+        spreadPct,
+        bias,
+        biasLabel,
+        closeMs: Number(klines[idx][6])
+      };
+    }
+
+    function getActiveEmaTrend() {
+      const g = sanitizeEmaGate(candidates.emaGate);
+      if (lastH4Klines) {
+        return computeH4EmaTrend(lastH4Klines, g.fast, g.slow, lastClosed5mBoundaryMs);
+      }
+      if (liveData.ema4h && liveData.ema4h.fastPeriod === g.fast && liveData.ema4h.slowPeriod === g.slow) {
+        return liveData.ema4h;
+      }
+      return null;
+    }
+
     function evaluateAlignment(useClosed = true) {
       const tfs = TF_ORDER.filter((t) => candidates.tfs.includes(t));
       const pairs = tfs.map((tf) => [tf, useClosed ? liveData.tfs[tf].closedStateId : liveData.tfs[tf].stateId]);
       const buys = pairs.filter(([, id]) => candidates.buy.includes(id)).length;
       const sells = pairs.filter(([, id]) => candidates.sell.includes(id)).length;
       const n = pairs.length;
-      let alignment = "NONE";
-      if (n > 0 && candidates.buy.length && buys === n) alignment = "ALL_BUY";
-      else if (n > 0 && candidates.sell.length && sells === n) alignment = "ALL_SELL";
+      let rawAlignment = "NONE";
+      if (n > 0 && candidates.buy.length && buys === n) rawAlignment = "ALL_BUY";
+      else if (n > 0 && candidates.sell.length && sells === n) rawAlignment = "ALL_SELL";
+
+      const g = sanitizeEmaGate(candidates.emaGate);
+      const emaTrend = getActiveEmaTrend();
+      let alignment = rawAlignment;
+      let blockedByEmaGate = false;
+      if (g.enabled && rawAlignment !== "NONE") {
+        const bias = emaTrend ? emaTrend.bias : "UNAVAILABLE";
+        const allowed = (rawAlignment === "ALL_BUY" && bias === "BULLISH") ||
+          (rawAlignment === "ALL_SELL" && bias === "BEARISH");
+        if (!allowed) {
+          alignment = "NONE";
+          blockedByEmaGate = true;
+        }
+      }
       const summary = pairs.map(([tf, id]) => `${tf}:S${id}`).join(" · ");
-      return { alignment, buys, sells, n, summary };
+      return {
+        alignment,
+        rawAlignment,
+        blockedByEmaGate,
+        emaGateEnabled: g.enabled,
+        emaGate: g,
+        emaTrend,
+        buys,
+        sells,
+        n,
+        summary
+      };
     }
 
     function maybeTriggerWebChime() {
@@ -798,7 +928,10 @@
       if (!chimeEnabled) return;
       const isBuy = res.alignment === "ALL_BUY";
       const headline = `ALL-${res.n} ${isBuy ? "BUY" : "SELL"} ALIGNED · ${currentSymbol} (${fmtPrice(liveData.price)})`;
-      const body = `${res.summary}`;
+      const gateNote = (res.emaGateEnabled && res.emaTrend)
+        ? ` · 4H EMA(${res.emaTrend.fastPeriod}/${res.emaTrend.slowPeriod}) ${res.emaTrend.biasLabel} ✓`
+        : "";
+      const body = `${res.summary}${gateNote}`;
       playWebChime(isBuy);
       notifyBrowser(headline, body);
     }
@@ -807,19 +940,7 @@
       return TF_ORDER.filter((tf) => liveData.tfs[tf].stateId === id);
     }
 
-    function ema(vals, p) {
-      const k = 2 / (p + 1);
-      const out = new Array(vals.length).fill(null);
-      let prev = vals.slice(0, p).reduce((a, b) => a + b, 0) / p;
-      out[p - 1] = prev;
-      for (let i = p; i < vals.length; i++) {
-        prev = vals[i] * k + prev * (1 - k);
-        out[i] = prev;
-      }
-      return out;
-    }
-
-    function computeMacd(klines) {
+    function computeMacd(klines, closedBoundaryMs = null) {
       const closes = klines.map((k) => parseFloat(k[4]));
       const ef = ema(closes, 12), es = ema(closes, 26);
       const m = ef.map((v, i) => (v === null || es[i] === null ? null : v - es[i]));
@@ -833,7 +954,17 @@
         return { S: s[i], H: h[i], dH: dh, stateId: CODE_TO_ID[code], close: closes[i] };
       };
       const f = pick(n - 1);
-      const c = pick(n - 2);
+      let cIdx = n - 2;
+      if (closedBoundaryMs !== null) {
+        let best = -1;
+        for (let i = 2; i < n - 1; i++) {
+          if (s[i] === null || h[i] === null || h[i - 1] === null) continue;
+          if (Number(klines[i][6]) + 1 <= closedBoundaryMs) best = i;
+          else break;
+        }
+        if (best >= 0) cIdx = best;
+      }
+      const c = pick(cIdx);
       return {
         price: f.close,
         stateId: f.stateId, S: f.S, H: f.H, dH: f.dH,
@@ -841,11 +972,11 @@
       };
     }
 
-    async function fetchKlinesGlobal(symbol, iv) {
+    async function fetchKlinesGlobal(symbol, iv, limit = 250) {
       let lastErr;
       for (const base of BINANCE_ENDPOINTS) {
         try {
-          const r = await fetch(`${base}?symbol=${symbol}&interval=${iv}&limit=200`);
+          const r = await fetch(`${base}?symbol=${symbol}&interval=${iv}&limit=${limit}`);
           if (!r.ok) throw new Error("HTTP " + r.status);
           return await r.json();
         } catch (e) {
@@ -859,14 +990,27 @@
       const btn = document.getElementById("btnRefresh");
       btn.textContent = "↻ ...";
       try {
-        const pairs = [["1D", "1d"], ["4H", "4h"], ["1H", "1h"], ["15m", "15m"], ["5m", "5m"]];
-        const results = await Promise.all(
-          pairs.map(async ([label, iv]) => [label, computeMacd(await fetchKlinesGlobal(currentSymbol, iv))])
+        const g = sanitizeEmaGate(candidates.emaGate);
+        const h4Limit = Math.min(1000, Math.max(500, g.slow + 250));
+        const pairs = [["1D", "1d", 250], ["4H", "4h", h4Limit], ["1H", "1h", 250], ["15m", "15m", 250], ["5m", "5m", 250]];
+        const fetched = await Promise.all(
+          pairs.map(async ([label, iv, lim]) => [label, await fetchKlinesGlobal(currentSymbol, iv, lim)])
         );
+        const klineMap = {};
+        fetched.forEach(([label, kl]) => { klineMap[label] = kl; });
+        const m5Kl = klineMap["5m"];
+        const closed5mBoundaryMs = m5Kl && m5Kl.length >= 2 ? Number(m5Kl[m5Kl.length - 2][6]) + 1 : null;
+        lastClosed5mBoundaryMs = closed5mBoundaryMs;
+        lastH4Klines = klineMap["4H"];
+
         const tfs = {};
-        results.forEach(([label, res]) => { tfs[label] = res; });
+        TF_ORDER.forEach((label) => {
+          const boundary = label === "5m" ? null : closed5mBoundaryMs;
+          tfs[label] = computeMacd(klineMap[label], boundary);
+        });
+        const ema4h = computeH4EmaTrend(lastH4Klines, g.fast, g.slow, closed5mBoundaryMs);
         const nowStr = new Date().toLocaleTimeString([], { hour12: false, timeZoneName: "short" }) + " (live)";
-        liveData = { symbol: currentSymbol, price: tfs["5m"].price, updated: nowStr, tfs };
+        liveData = { symbol: currentSymbol, price: tfs["5m"].price, updated: nowStr, tfs, ema4h };
         maybeTriggerWebChime();
         renderAll();
       } catch (err) {
@@ -932,19 +1076,88 @@
       renderStateChips("buyCandidateChips", "buy");
       renderStateChips("sellCandidateChips", "sell");
 
+      // Render 4H EMA Gate controls
+      const g = sanitizeEmaGate(candidates.emaGate);
+      const gateBtn = document.getElementById("btnEmaGateToggle");
+      gateBtn.setAttribute("aria-pressed", String(g.enabled));
+      gateBtn.textContent = g.enabled ? "Gate: ON" : "Gate: OFF";
+      gateBtn.style.cssText = g.enabled
+        ? "background:rgba(16,185,129,0.22);border-color:#10b981;color:#34d399;"
+        : "";
+      const fastInput = document.getElementById("emaFastInput");
+      const slowInput = document.getElementById("emaSlowInput");
+      if (document.activeElement !== fastInput) fastInput.value = String(g.fast);
+      if (document.activeElement !== slowInput) slowInput.value = String(g.slow);
+
+      const presetBox = document.getElementById("emaPresetChips");
+      presetBox.innerHTML = EMA_GATE_PRESETS.map(([f, s]) => {
+        const active = g.fast === f && g.slow === s;
+        const st = active ? "background:rgba(56,189,248,0.22);border-color:#38bdf8;color:#38bdf8;" : "";
+        return `<button class="cand-chip" data-fast="${f}" data-slow="${s}" style="${st}" type="button">${f}/${s}</button>`;
+      }).join("");
+      presetBox.querySelectorAll("button").forEach((b) => {
+        b.addEventListener("click", () => {
+          applyEmaPeriods(Number(b.dataset.fast), Number(b.dataset.slow));
+        });
+      });
+
       const closed = evaluateAlignment(true);
       const forming = evaluateAlignment(false);
+      const emaTrend = closed.emaTrend;
+      const emaEl = document.getElementById("emaGateStatus");
+      if (emaTrend) {
+        const closedAt = fmtTimeShort(emaTrend.closeMs + 1);
+        const stateTag = !g.enabled
+          ? "OFF (info only)"
+          : closed.blockedByEmaGate
+            ? "BLOCKED"
+            : closed.alignment !== "NONE"
+              ? `PASS · ${emaTrend.biasLabel}`
+              : `ACTIVE · ${emaTrend.biasLabel}`;
+        emaEl.style.color = !g.enabled
+          ? "#94a3b8"
+          : closed.blockedByEmaGate
+            ? "#fbbf24"
+            : (emaTrend.bias === "BULLISH" ? "#34d399" : (emaTrend.bias === "BEARISH" ? "#f87171" : "#fbbf24"));
+        emaEl.textContent = `${stateTag} · 4H EMA(${emaTrend.fastPeriod}) ${fmtPrice(emaTrend.emaFast)} vs EMA(${emaTrend.slowPeriod}) ${fmtPrice(emaTrend.emaSlow)} (${fmt(emaTrend.spreadPct, 2)}%) · 4H closed ${closedAt}`;
+      } else {
+        emaEl.style.color = g.enabled ? "#fbbf24" : "#94a3b8";
+        emaEl.textContent = `${g.enabled ? "WAITING DATA" : "OFF"} · Waiting for ${g.slow}+ closed 4H candles (click ↻ Refresh)`;
+      }
+
       const el = document.getElementById("alignStatusLine");
       if (closed.alignment === "ALL_BUY") {
         el.style.color = "#34d399";
-        el.textContent = `CLOSED ACTIVE: ALL-${closed.n} BUY (${closed.summary})`;
+        el.textContent = `CLOSED ACTIVE: ALL-${closed.n} BUY (${closed.summary})` +
+          (closed.emaGateEnabled ? ` · 4H EMA(${g.fast}/${g.slow}) PASS ✓` : "");
       } else if (closed.alignment === "ALL_SELL") {
         el.style.color = "#f87171";
-        el.textContent = `CLOSED ACTIVE: ALL-${closed.n} SELL (${closed.summary})`;
+        el.textContent = `CLOSED ACTIVE: ALL-${closed.n} SELL (${closed.summary})` +
+          (closed.emaGateEnabled ? ` · 4H EMA(${g.fast}/${g.slow}) PASS ✓` : "");
+      } else if (closed.blockedByEmaGate) {
+        const rawLabel = closed.rawAlignment === "ALL_BUY" ? `ALL-${closed.n} BUY` : `ALL-${closed.n} SELL`;
+        const biasLbl = emaTrend ? emaTrend.biasLabel : "UNAVAILABLE";
+        el.style.color = "#fbbf24";
+        el.textContent = `CLOSED BLOCKED: ${rawLabel} suppressed by 4H EMA(${g.fast}/${g.slow}) ${biasLbl} (${closed.summary})`;
       } else {
-        const fNote = forming.alignment !== "NONE" ? ` · Forming ${forming.alignment.replace("_", "-" + forming.n + " ")}!` : "";
+        const fNote = forming.blockedByEmaGate
+          ? ` · Forming ${forming.rawAlignment.replace("_", "-" + forming.n + " ")} (blocked)`
+          : (forming.alignment !== "NONE" ? ` · Forming ${forming.alignment.replace("_", "-" + forming.n + " ")}!` : "");
         el.style.color = forming.alignment === "ALL_BUY" ? "#34d399" : (forming.alignment === "ALL_SELL" ? "#f87171" : "#38bdf8");
         el.textContent = `${closed.n}-TF Closed: ${closed.buys}/${closed.n} BUY · ${closed.sells}/${closed.n} SELL (${closed.summary})${fNote}`;
+      }
+    }
+
+    function applyEmaPeriods(fastVal, slowVal) {
+      const next = sanitizeEmaGate({ enabled: candidates.emaGate.enabled, fast: fastVal, slow: slowVal });
+      candidates.emaGate = next;
+      lastNotifiedAlignment = "NONE";
+      saveCandidates();
+      if (!lastH4Klines || lastH4Klines.length < next.slow + 50) {
+        refreshFromBinance();
+      } else {
+        maybeTriggerWebChime();
+        renderAll();
       }
     }
 
@@ -979,6 +1192,15 @@
         verdictHtml = `<span style="color:#fb923c;font-weight:700;">REGIME: ${regime}</span> · <span><strong>FLAT / LONG:</strong> WAIT (15m &amp; 5m pulling back) · <strong>SHORT:</strong> Check 1D ${regime}</span>`;
       } else {
         verdictHtml = `<span style="color:#38bdf8;font-weight:700;">REGIME: ${regime}</span> · <span><strong>15m closed:</strong> S${m15.closedStateId} (ΔH ${fmt(m15.closedDH)}) · <strong>5m closed:</strong> S${m5.closedStateId} (H ${fmt(m5.closedH)})</span>`;
+      }
+
+      const emaTrend = getActiveEmaTrend();
+      const g = sanitizeEmaGate(candidates.emaGate);
+      if (emaTrend) {
+        const eCol = g.enabled
+          ? (emaTrend.bias === "BULLISH" ? "#34d399" : (emaTrend.bias === "BEARISH" ? "#f87171" : "#fbbf24"))
+          : "#94a3b8";
+        verdictHtml += ` · <span style="color:${eCol};font-weight:${g.enabled ? "700" : "600"};">4H EMA(${emaTrend.fastPeriod}/${emaTrend.slowPeriod}): ${emaTrend.biasLabel} (${fmt(emaTrend.spreadPct, 2)}%) [${g.enabled ? "GATE ON" : "GATE OFF"}]</span>`;
       }
 
       document.getElementById("verdictBar").innerHTML =
@@ -1135,9 +1357,32 @@
       btn.addEventListener("click", () => {
         currentSymbol = btn.dataset.sym;
         lastNotifiedAlignment = "NONE";
+        lastH4Klines = null;
+        lastClosed5mBoundaryMs = null;
         document.querySelectorAll("#symbolGroup button").forEach((b) => b.classList.toggle("active", b === btn));
         refreshFromBinance();
       });
+    });
+
+    document.getElementById("btnEmaGateToggle").addEventListener("click", () => {
+      const g = sanitizeEmaGate(candidates.emaGate);
+      candidates.emaGate = { ...g, enabled: !g.enabled };
+      lastNotifiedAlignment = "NONE";
+      saveCandidates();
+      if (candidates.emaGate.enabled && (!lastH4Klines || lastH4Klines.length < candidates.emaGate.slow + 50)) {
+        refreshFromBinance();
+      } else {
+        maybeTriggerWebChime();
+        renderAll();
+      }
+    });
+    document.getElementById("emaFastInput").addEventListener("change", (e) => {
+      const slowVal = Number(document.getElementById("emaSlowInput").value);
+      applyEmaPeriods(Number(e.target.value), slowVal);
+    });
+    document.getElementById("emaSlowInput").addEventListener("change", (e) => {
+      const fastVal = Number(document.getElementById("emaFastInput").value);
+      applyEmaPeriods(fastVal, Number(e.target.value));
     });
 
     document.getElementById("btnChimeToggle").addEventListener("click", () => {

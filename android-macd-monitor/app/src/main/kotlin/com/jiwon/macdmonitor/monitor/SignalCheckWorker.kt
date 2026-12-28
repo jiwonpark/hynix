@@ -34,6 +34,7 @@ import com.jiwon.macdmonitor.data.MarketBundle
 import com.jiwon.macdmonitor.data.MonitorConfig
 import com.jiwon.macdmonitor.data.MonitorPrefs
 import com.jiwon.macdmonitor.engine.AlignmentStatus
+import com.jiwon.macdmonitor.engine.MacdEngine
 import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.UnanimousAlignment
@@ -185,7 +186,7 @@ class SignalCheckWorker(
 
             return try {
                 val repo = BinanceRepository()
-                val bundle = repo.fetchAllTimeframes(cfg.symbol, limit = 250)
+                val bundle = repo.fetchAllTimeframes(cfg.symbol, limit = 250, h4Limit = cfg.requiredH4Limit)
 
                 // 1. Evaluate multi-TF Unanimous Buy / Sell Alignment (strictly active closed bar)
                 cfg = evaluateAndNotifyUnanimous(
@@ -397,6 +398,7 @@ class SignalCheckWorker(
             val prevAlign = runCatching { UnanimousAlignment.valueOf(fresh.lastUnanimousAlignment) }
                 .getOrDefault(UnanimousAlignment.NONE)
 
+            val emaGate = fresh.emaTrendGate
             val catchUp = PlaybookRouter.evaluateAlignmentWithCatchUp(
                 seriesByTf = bundle.seriesByTf,
                 lastChecked5mCloseMs = fresh.lastChecked5mCloseMs,
@@ -406,6 +408,8 @@ class SignalCheckWorker(
                 progressive = true,
                 lastAlignedCount = fresh.lastAlignedCount,
                 minimumMatches = fresh.requiredAlignmentSpans.size,
+                h4Candles = bundle.h4Candles,
+                emaGate = emaGate,
             ) ?: return@synchronized fresh
 
             var updated = fresh
@@ -427,7 +431,12 @@ class SignalCheckWorker(
                     status = triggered,
                     closedCandleTime = candleTimeLabel,
                 )
-                val summary = "$candleTimeLabel close · ${fresh.symbol} ${PlaybookRouter.formatPrice(candleClosePrice)} · ${triggered.alignmentHeadline} (${triggered.summaryLine})"
+                val gateTag = if (triggered.emaGateEnabled && triggered.emaTrend != null) {
+                    " · 4H EMA(${triggered.emaTrend.fastPeriod}/${triggered.emaTrend.slowPeriod}) ${triggered.emaTrend.bias.label}"
+                } else {
+                    ""
+                }
+                val summary = "$candleTimeLabel close · ${fresh.symbol} ${PlaybookRouter.formatPrice(candleClosePrice)} · ${triggered.alignmentHeadline} (${triggered.summaryLine})$gateTag"
                 updated = updated.copy(
                     lastUnanimousAlignment = catchUp.latest.alignment.name,
                     lastAlignedCount = catchUp.latest.totalCount,
@@ -458,8 +467,17 @@ class SignalCheckWorker(
                 canPostNotifications(context)
             ) {
                 val formingMap = bundle.snapshots.mapValues { (_, snap) -> snap.forming.state }
+                val (closedEma, formingEma) = MacdEngine.evaluateEmaTrend(
+                    candles = bundle.h4Candles,
+                    emaGate = emaGate,
+                    closedBoundaryMs = catchUp.latest5mCloseMs + 1L,
+                )
                 val formingStatus = PlaybookRouter.evaluateNarrowestAlignment(
-                    formingMap, candidates, fresh.requiredAlignmentSpans.size,
+                    statesByTf = formingMap,
+                    candidates = candidates,
+                    minimumMatches = fresh.requiredAlignmentSpans.size,
+                    emaGate = emaGate,
+                    emaTrend = closedEma ?: formingEma,
                 )
                 val nowMs = System.currentTimeMillis()
                 if (formingStatus.alignment != UnanimousAlignment.NONE &&
@@ -521,7 +539,13 @@ class SignalCheckWorker(
                 else -> "Closed candles aligned"
             }
             val statesDesc = if (isBuy) "BUY (${status.buyStatesLabel})" else "SELL (${status.sellStatesLabel})"
-            val body = "$timingNote · ${status.summaryLine} · $statesDesc"
+            val gateDesc = if (status.emaGateEnabled && status.emaTrend != null) {
+                val e = status.emaTrend
+                " · 4H EMA(${e.fastPeriod}/${e.slowPeriod}) ${e.bias.label} ✓"
+            } else {
+                ""
+            }
+            val body = "$timingNote · ${status.summaryLine} · $statesDesc$gateDesc"
 
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val n = NotificationCompat.Builder(context, channelId)

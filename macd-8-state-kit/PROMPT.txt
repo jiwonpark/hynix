@@ -12,4 +12,4 @@ Please do two things (use `python` or `py -3` on Windows, `python3` on macOS/Lin
 Notes:
 - Read-only public Binance spot market data only — never place trades or ask for API keys.
 - You can test the chimes + notifications immediately with `--test-buy` or `--test-sell`.
-- Tell me if I want to change the coin (`--symbol ETHUSDT`), timeframes (`--tfs 1h,15m,5m`), or BUY/SELL candidate states (`--buy S1,S2,S3,S6 --sell S5,S7,S8`), or say "pause the cron job" to stop it.
+- Tell me if I want to change the coin (`--symbol ETHUSDT`), timeframes (`--tfs 4h,1h,15m`), BUY/SELL candidate states (`--buy S1,S2,S3,S6 --sell S5,S7,S8`), enable the 4H EMA(50/200) macro trend gate (`--ema-gate --ema-fast 50 --ema-slow 200`), or say "pause the cron job" to stop it.

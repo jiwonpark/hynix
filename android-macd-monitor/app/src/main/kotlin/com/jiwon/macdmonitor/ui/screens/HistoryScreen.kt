@@ -26,7 +26,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jiwon.macdmonitor.engine.AlignmentCandidates
+import com.jiwon.macdmonitor.engine.EmaTrendGateConfig
 import com.jiwon.macdmonitor.engine.MacdState
+import com.jiwon.macdmonitor.engine.MacroEmaBias
 import com.jiwon.macdmonitor.engine.PlaybookRouter
 import com.jiwon.macdmonitor.engine.Timeframe
 import com.jiwon.macdmonitor.engine.TurnHistoryRow
@@ -59,6 +61,7 @@ private fun formatLocalHm(epochMs: Long): String =
 fun HistoryScreen(uiState: MacdUiState) {
     val baseSym = uiState.config.symbol.removeSuffix("USDT")
     val candidates = uiState.config.alignmentCandidates
+    val emaGate = uiState.config.emaTrendGate
     val tfSummary = candidates.orderedTimeframes.joinToString("·") { it.label }
 
     LazyColumn(
@@ -92,8 +95,14 @@ fun HistoryScreen(uiState: MacdUiState) {
                     fontSize = 11.5.sp,
                 )
                 Spacer(Modifier.height(2.dp))
+                val emaTag = if (emaGate.enabled) {
+                    val biasLbl = uiState.closedEmaTrend?.bias?.label ?: MacroEmaBias.UNAVAILABLE.label
+                    " · ${emaGate.label} Gate: ON ($biasLbl)"
+                } else {
+                    " · ${emaGate.label} Gate: OFF"
+                }
                 Text(
-                    text = "Alignment ($tfSummary): BUY ${candidates.buyStatesLabel} · SELL ${candidates.sellStatesLabel}",
+                    text = "Alignment ($tfSummary): BUY ${candidates.buyStatesLabel} · SELL ${candidates.sellStatesLabel}$emaTag",
                     fontFamily = HtmlMonoFont,
                     color = TerminalAccent,
                     fontSize = 10.5.sp,
@@ -123,7 +132,7 @@ fun HistoryScreen(uiState: MacdUiState) {
             }
         } else {
             items(uiState.historyRows, key = { it.closeTimeMs }) { row ->
-                HistoryRowCard(row = row, candidates = candidates)
+                HistoryRowCard(row = row, candidates = candidates, emaGate = emaGate)
             }
         }
     }
@@ -133,6 +142,7 @@ fun HistoryScreen(uiState: MacdUiState) {
 private fun HistoryRowCard(
     row: TurnHistoryRow,
     candidates: AlignmentCandidates,
+    emaGate: EmaTrendGateConfig,
 ) {
     val timeStr = formatLocalHm(row.closeTimeMs)
     val rowStatesMap = buildMap {
@@ -143,13 +153,20 @@ private fun HistoryRowCard(
         put(Timeframe.M15, row.m15.state)
         put(Timeframe.M5, row.m5.state)
     }
-    val alignStatus = PlaybookRouter.evaluateAlignment(rowStatesMap, candidates)
+    val alignStatus = PlaybookRouter.evaluateAlignment(
+        statesByTf = rowStatesMap,
+        candidates = candidates,
+        emaGate = emaGate,
+        emaTrend = row.h4EmaTrend,
+    )
     val hasAlign = alignStatus.alignment != UnanimousAlignment.NONE
+    val isBlocked = alignStatus.blockedByEmaGate
     val hasEntry = row.entryLabel != "—"
 
     val accent = when {
         alignStatus.alignment == UnanimousAlignment.ALL_BUY -> BullBright
         alignStatus.alignment == UnanimousAlignment.ALL_SELL -> BearBright
+        isBlocked -> WarnGold
         row.entryLabel == "LONG_ENTER" -> BullBright
         row.entryLabel == "SHORT_ENTER" -> BearBright
         else -> Color(row.m5.state.accentHex)
@@ -157,6 +174,7 @@ private fun HistoryRowCard(
     val cardBg = when {
         alignStatus.alignment == UnanimousAlignment.ALL_BUY -> BullBright.copy(alpha = 0.14f)
         alignStatus.alignment == UnanimousAlignment.ALL_SELL -> BearBright.copy(alpha = 0.14f)
+        isBlocked -> WarnGold.copy(alpha = 0.10f)
         row.entryLabel == "LONG_ENTER" -> BullBright.copy(alpha = 0.10f)
         row.entryLabel == "SHORT_ENTER" -> BearBright.copy(alpha = 0.10f)
         else -> TerminalCard
@@ -188,6 +206,11 @@ private fun HistoryRowCard(
                         text = alignStatus.alignmentHeadline,
                         backgroundColor = if (alignStatus.alignment == UnanimousAlignment.ALL_BUY) Color(0xFF059669) else Color(0xFFDC2626),
                     )
+                } else if (isBlocked) {
+                    HtmlPill(
+                        text = "${alignStatus.rawAlignmentHeadline} BLOCKED",
+                        backgroundColor = Color(0xFFD97706),
+                    )
                 }
                 if (hasEntry) {
                     HtmlPill(
@@ -195,7 +218,7 @@ private fun HistoryRowCard(
                         backgroundColor = if (row.entryLabel == "LONG_ENTER") Color(0xFF0D9488) else Color(0xFFE11D48),
                     )
                 }
-                if (!hasAlign && !hasEntry) {
+                if (!hasAlign && !isBlocked && !hasEntry) {
                     Text(
                         text = "${alignStatus.buyCount}/${alignStatus.totalCount}B · ${alignStatus.sellCount}/${alignStatus.totalCount}S",
                         fontFamily = HtmlMonoFont,
