@@ -15,9 +15,10 @@ ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
-Nice=10
+# Leave the trading daemon at higher priority while allowing short model bursts.
+Nice=4
 MemoryMax=96M
-CPUQuota=15%
+CPUQuota=35%
 StateDirectory=skhynix-rl
 StateDirectoryMode=0700
 RuntimeDirectory=skhynix-rl

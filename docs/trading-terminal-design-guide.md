@@ -985,6 +985,24 @@ seconds with six consecutive closes. Discard pending execution and the learning
 transition on loss of fresh inputs. Existing simulated ETH remains marked when
 fresh data resumes. The page labels snapshots older than five seconds as stale.
 
+The WebSocket reader timestamps frames as they arrive. One model thread consumes
+them in order, in batches of up to 32. It evaluates each event separately with
+its receipt time. A queue overflow at 512 packets discards the backlog. A packet
+waiting over one second is dropped. Either breaks the sequence and cancels pending
+execution. The next fresh sequence must warm up again. Trade and closed-candle
+timestamps still have a two-second age limit at receipt. An isolated late event
+or trade ID gap resets the sequence on the current socket. Reconnect on transport
+failure, invalid stream envelopes or a stalled channel (3 seconds for depth, 4
+for closed candles and 60 for trades). Duplicate IDs and stale timestamps do not
+extend these deadlines. Retry delays double from one second to a maximum of 30.
+
+The public JSON `feed` field reports process-local reconnects, reset reasons,
+discarded queue packets, latest and maximum queue delays and the latest exchange
+trade and candle ages at receipt. Values reset when the worker starts. The older
+`gaps` counter also includes skipped execution quotes and spans restarts.
+Rolling forecast AUCs are cached in memory until the next scored outcome for
+their horizon. A restart rebuilds the ranks from the saved checks.
+
 The online table has 27 states. Each digit encodes negative, zero or positive
 as 0, 1 or 2 for bid minus ask ETH across ten levels, three-second signed taker
 ETH, and the five-second close change. Both policies start with an illustrative
@@ -1019,12 +1037,15 @@ and a dedicated `venv` under `/opt/skhynix-rl`. Install
 `scripts/skhynix-rl.service` and enable the service. Link only
 `/var/www/skhynix/stream-rl.json` to `/run/skhynix-rl/snapshot.json`. Keep the
 private checkpoint in `/var/lib/skhynix-rl/state.json`. The service writes it
-on fills, every 15 seconds, and on clean shutdown. The feed serializes the
+on fills, every 15 seconds, and on clean shutdown. The model thread serializes the
 complete private state and hands it to a single disk writer. When storage is
 slow, new fills are included in the next snapshot after that write finishes.
 Clean shutdown waits for pending writes and saves the final state. A restart
 restores the learners and wallets and waits for fresh data. Replacing this worker only
 requires restarting `skhynix-rl`. The trading daemon imports none of its code.
+The unit limits this worker to 35% of one CPU and 96 MiB. Nice 4 leaves it
+below the trading daemon in scheduling priority. Run `systemctl daemon-reload`
+after replacing the unit, before restarting the paper worker.
 Use `scripts/deploy_frontend.sh stream-rl.html` for the page.
 
 ### Side-by-side forecast and execution trial

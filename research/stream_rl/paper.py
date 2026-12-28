@@ -18,6 +18,19 @@ SAMPLE_MS = 250
 HISTORY = 600
 VERSION = 1
 CLOCK_SKEW_MS = 250  # Exchange clock may lead receipt clock on local workstations.
+MAX_EVENT_AGE_MS = 2000
+
+
+class FeedGap(ValueError):
+    """Discard the current sequence, but the socket can still deliver fresh data."""
+
+
+def check_time(source, now, stamp):
+    age = now - stamp
+    if age > MAX_EVENT_AGE_MS:
+        raise FeedGap(f"late {source}")
+    if age < -CLOCK_SKEW_MS:
+        raise FeedGap(f"future {source}")
 
 
 def positive(value):
@@ -231,10 +244,11 @@ class Experiment:
             seq, stamp = int(payload["t"]), int(payload["T"])
             if seq <= d["trade_id"]:
                 return
-            if not -CLOCK_SKEW_MS <= now - stamp <= 2000 or stamp < d["trade_ms"]:
-                raise ValueError("late trade")
+            check_time("trade", now, stamp)
+            if stamp < d["trade_ms"]:
+                raise FeedGap("trade time reversed")
             if self.print_ms and seq != d["trade_id"] + 1:
-                raise ValueError("missing trade")
+                raise FeedGap("missing trade")
             if type(payload["m"]) is not bool:
                 raise ValueError("missing aggressor side")
             px, qty = positive(payload["p"]), positive(payload["q"])
@@ -250,8 +264,9 @@ class Experiment:
                 return
             stamp = int(k["T"])
             if (k["i"] != "1s" or k["s"] != SYMBOL or stamp % 1000 != 999
-                    or stamp - int(k["t"]) != 999 or not -CLOCK_SKEW_MS <= now - stamp <= 2000):
+                    or stamp - int(k["t"]) != 999):
                 raise ValueError("invalid closed candle")
+            check_time("candle", now, stamp)
             op, hi, lo, cl = [positive(k[key]) for key in "ohlc"]
             if not lo <= min(op, cl) <= max(op, cl) <= hi:
                 raise ValueError("invalid candle range")

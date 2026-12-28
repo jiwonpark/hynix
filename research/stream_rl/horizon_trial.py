@@ -75,6 +75,7 @@ class Readout:
         self.staged = stages is not None
         self.seconds = seconds
         self.params = params
+        self._auc = {}
         self.data = saved or dict(
             weights=deepcopy(stages)
             if self.staged
@@ -122,6 +123,7 @@ class Readout:
         return x, calls, {k: expected(means, p) for k, p in calls.items()}
 
     def score_stages(self, calls, y):
+        self._auc.clear()
         recent = self.data["recent"]
         recent.append([y, {k: separate(p) for k, p in calls.items()}])
         del recent[:-100]
@@ -193,15 +195,22 @@ class Readout:
             )
             if self.staged:
                 signs = sum(d["checks"][:2])
-                recent = d["recent"]
+                # The rolling ranks change only when another disjoint check
+                # settles. Reuse them across the intervening public snapshots.
+                if k not in self._auc:
+                    recent = d["recent"]
+                    self._auc[k] = (
+                        auc([(v[k][0], y != NEITHER) for y, v in recent]),
+                        auc([(v[k][1], y == UP) for y, v in recent if y != NEITHER]),
+                    )
                 move, up = separate(current[1][k]) if current else (None, None)
                 scores[k].update(
                     move=move,
                     up_given_move=up,
                     move_brier=row["move_loss"] / n if n else None,
                     direction_brier=row["direction_loss"] / signs if signs else None,
-                    move_auc=auc([(v[k][0], y != NEITHER) for y, v in recent]),
-                    direction_auc=auc([(v[k][1], y == UP) for y, v in recent if y != NEITHER]),
+                    move_auc=self._auc[k][0],
+                    direction_auc=self._auc[k][1],
                 )
         return dict(
             seconds=self.seconds,

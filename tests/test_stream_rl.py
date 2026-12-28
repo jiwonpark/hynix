@@ -1097,3 +1097,140 @@ def test_encoder_checkpoint_preserves_incumbents_all_horizons_and_predictions(na
         assert new.data["dropped"] == head.data["dropped"] + len(head.queue)
     with pytest.raises(ValueError):
         make_staged(native, json.loads(saved))
+
+
+def test_feed_late_event_breaks_sequence_without_reconnecting(tmp_path, monkeypatch):
+    from research.stream_rl import feed
+    exp = warm()
+    exp.ingest(trade(1, 6030), 6030)
+    assert exp.pending
+    writer = feed.Checkpoints(tmp_path / "state.json")
+    worker = feed.Worker(exp, writer, tmp_path / "public.json")
+
+    def send(ms, message):
+        monkeypatch.setattr(feed, "now_ms", lambda: ms + 40)
+        worker.process([feed.Packet(ms, message)])
+
+    try:
+        send(6130, trade(2, 4000))
+        assert not exp.pending and not exp.reading and not exp.online.count
+        assert exp.data["trade_id"] == 1 and not exp.flow and not exp.tape
+        assert worker.health["last_reset"]["age_ms"] == 2130
+        send(6200, depth(2))
+        send(6210, trade(3, 6200))
+        assert exp.waiting(6210) and not exp.online.count
+        for sec in range(6, 12):
+            send(sec * 1000 + 1000, depth(sec))
+            send(sec * 1000 + 1010, candle(sec))
+        assert exp.reading["ms"] == 12010 and not exp.waiting(12010)
+        assert worker.health["resets"] == {"late trade": 1}
+        assert worker.health["reconnects"] == 0 and worker.health["queue_ms"] == 40
+        send(12020, trade(5, 12020))
+        assert worker.health["resets"]["missing trade"] == 1
+        send(15100, candle(12))
+        assert worker.health["resets"]["late candle"] == 1
+        assert exp.data["close_ms"] == 11999
+        send(15200, trade(7, 16000))
+        assert worker.health["resets"]["future trade"] == 1
+        worker.process([feed.Packet(16000, error="Reconnecting in 1s")])
+        snap = json.loads(worker.public.read_text())
+        assert snap["feed"]["reconnects"] == 1 and snap["mid"] is None
+        assert snap["waiting"] == "Reconnecting in 1s"
+    finally:
+        writer.close(exp)
+
+
+def test_overload_cancels_pending_orders_and_never_retimestamps_depth(tmp_path, monkeypatch):
+    import asyncio
+    from research.stream_rl import feed
+    inbox = asyncio.Queue(maxsize=3)
+    exp = warm()
+    exp.ingest(trade(1, 6030), 6030)
+    writer = feed.Checkpoints(tmp_path / "state.json")
+    worker = feed.Worker(exp, writer, tmp_path / "public.json")
+    monkeypatch.setattr(feed, "now_ms", lambda: 7300)
+    try:
+        worker.process([feed.Packet(6200, depth(2))])
+        assert not exp.pending and not exp.online.count and not exp.book_ms
+        assert worker.health["resets"] == {"queue delay": 1}
+        for i in range(6):
+            feed.offer(inbox, feed.Packet(7110 + i, depth(3 + i)))
+        worker.process([inbox.get_nowait() for _ in range(inbox.qsize())])
+        assert exp.book_ms == 7115 and exp.data["books"] == 2
+        assert worker.health["discarded"] == 6
+        assert worker.health["resets"]["queue overflow"] == 1
+        assert exp.waiting(7300) and not exp.online.count
+    finally:
+        writer.close(exp)
+
+
+def test_reader_keeps_receiving_while_model_is_busy_and_detects_stall(monkeypatch):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from types import SimpleNamespace
+    from research.stream_rl import feed
+    busy, release = threading.Event(), threading.Event()
+    seen = []
+    clock = [6000]
+    monkeypatch.setattr(feed, "now_ms", lambda: clock[0])
+
+    class Model:
+        def process(self, batch):
+            busy.set()
+            assert release.wait(5)
+            seen.extend(p.ms for p in batch)
+
+    class Socket:
+        async def receive(self, timeout):
+            clock[0] += 100
+            if clock[0] == 6200:
+                while not busy.is_set():
+                    await asyncio.sleep(.001)
+            # New books and prints, but no fresh closed second.
+            ms = clock[0]
+            msg = depth(ms) if ms % 200 else trade(ms, ms)
+            if ms == 7000:
+                msg = candle(1)
+            return SimpleNamespace(type=feed.aiohttp.WSMsgType.TEXT, json=lambda: msg)
+
+    async def simulate():
+        inbox = asyncio.Queue(maxsize=feed.QUEUE_LIMIT)
+        with ThreadPoolExecutor(1) as pool:
+            task = asyncio.create_task(feed.consume(inbox, Model(), pool))
+            try:
+                with pytest.raises(ConnectionError, match="stalled .*kline"):
+                    await asyncio.wait_for(feed.read_socket(Socket(), inbox), 3)
+                assert not seen and inbox.qsize() == 39
+                release.set()
+                while len(seen) < 40:
+                    await asyncio.sleep(.001)
+                assert seen == list(range(6100, 10001, 100))
+            finally:
+                release.set()
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(asyncio.wait_for(simulate(), 6))
+
+
+def test_snapshot_reuses_ranks_until_new_outcome_and_rebuilds_after_restore(native, monkeypatch):
+    from research.stream_rl import horizon_trial
+    original = horizon_trial.auc
+    calls = []
+
+    def counted(pairs):
+        calls.append(len(pairs))
+        return original(pairs)
+
+    monkeypatch.setattr(horizon_trial, "auc", counted)
+    trial = make_tuning(native)
+    head = trial.tuning.heads["60"]
+    for outcome, p in [(0, (.8, .1, .1)), (1, (.1, .3, .6))]:
+        head.data["checks"][outcome] += 1
+        head.score_stages({k: p for k in head.data["scores"]}, outcome)
+        first = head.report(None)
+        assert head.report(None) == first
+    assert len(calls) == 2 * 2 * len(head.data["scores"])
+    assert first["scores"]["adaptive_gru"]["direction_auc"] == 1.
+    saved = json.loads(json.dumps(trial.checkpoint()))
+    assert make_tuning(native, saved).tuning.heads["60"].report(None) == first
