@@ -372,7 +372,7 @@ async function run() {
     "FIXED ASSUMPTIONS · LIGHTER_MICRO_RUNTIME_CONFIG · read-only");
   assert.equal(host.intervals.find((button) => button.getAttribute("data-micro-interval") === "1m").getAttribute("aria-pressed"), "true");
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/snapshot?depth=10"));
-  assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/status"));
+  assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/status?dashboard=true"));
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/replay?limit=500&compact=true"));
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/account?symbol=BTC"));
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-crypto/candles?symbol=BTC&interval=1m&limit=180"));
@@ -499,6 +499,52 @@ async function run() {
   tab.renderMarketLiveState("status");
   assert.equal(tab.refs.onlineLabels.textContent, "37");
   assert.equal(tab.refs.onlineAction.textContent, "No paper action");
+  const comparisonStatus = tab.status;
+  const names = ["adaptive", "anchor", "frozen"];
+  const modelFields = (value) => Object.fromEntries(names.map(k => [k, value]));
+  const wallet = {position:null, trades:[], equity:10000.25, realized:.25, unrealized:0,
+    max_drawdown:0, signals:2, entries:1, closed:1, wins:1, marked_ms:wallNow,
+    recent_accuracy:.64, previous_accuracy:.60, brier:.4, accuracy:.55,
+    direction_accuracy:1, direction_calls:2, available:10000.25};
+  const comparison = {
+    models: modelFields(wallet), started_ms:wallNow-30000, as_of_ms:wallNow,
+    initial_usd:10000, stake_usd:100, window:100, scored:200, pending:1, missed:1,
+    curve:[{time_ms:wallNow-10000, equity:modelFields(10000), accuracy:modelFields(.6)},
+           {time_ms:wallNow, equity:modelFields(10000.25), accuracy:modelFields(.64)}],
+    predictions:[{time_ms:wallNow, mid:12345.00,
+      ...modelFields({class:2, probabilities:[.1,.2,.7], action:1, execution:"occupied"})}],
+  };
+  comparison.models.adaptive = {...wallet, trades:[{side:1, qty:.01, opened_ms:wallNow-6000,
+    closed_ms:wallNow-1000, entry:100, exit:125, pnl:.25}]};
+  tab.status = {...comparisonStatus, online_model:{...comparisonStatus.online_model, comparison},
+    market_trades:[{price:12340, size:.2, aggressor_side:"sell", trade_id_str:"<9007199254740993>"}]};
+  tab.renderMarketLiveState("status");
+  const click = name => tab.refs[name].listeners.get("click")();
+  assert.match(tab.refs.wallets.innerHTML, /Frozen at launch/);
+  assert.match(tab.refs.wallets.innerHTML, /10,000.2500/);
+  assert.match(tab.refs.historyRows.innerHTML, /Pending/);
+  assert.match(tab.refs.historyRows.innerHTML, /busy/);
+  assert.match(tab.refs.equityPlot.innerHTML, /<svg/);
+  assert.match(tab.refs.accuracyPlot.innerHTML, /64.0%/);
+  assert.match(tab.refs.progressNote.textContent, /\+4.0 pp/);
+  click("trades");
+  assert.match(tab.refs.historyRows.innerHTML, /125.00/);
+  tab.refs.modelFilter.value = "frozen";
+  tab.refs.modelFilter.listeners.get("change")();
+  assert.match(tab.refs.historyRows.innerHTML, /No paper fills/);
+  assert.doesNotMatch(tab.refs.equityTable.innerHTML, /Adaptive/);
+  click("prints");
+  assert.match(tab.refs.historyRows.innerHTML, /&lt;9007199254740993&gt;/);
+  click("holdHistory");
+  tab.status = comparisonStatus;
+  tab.renderMarketLiveState("status");
+  assert.match(tab.refs.historySource.textContent, /PAUSED/);
+  assert.match(tab.refs.historyRows.innerHTML, /9007199254740993/);
+  assert.equal(tab.refs.wallets.innerHTML, "");
+  click("holdHistory");
+  assert.doesNotMatch(tab.refs.historyRows.innerHTML, /9007199254740993/);
+  tab.refs.modelFilter.value = "all";
+  click("predictions");
   const liveModel = tab.status.online_model;
   tab.status.online_model = null;
   tab.renderMarketLiveState("status");

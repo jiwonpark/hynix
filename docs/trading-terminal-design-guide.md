@@ -62,6 +62,26 @@ are distinct from the simulated account in the strategy replay. The dashboard
 requests a compact replay with every signal, fill and trade and just the latest
 condition evaluation. The default API retains all evaluations.
 
+The opt-in Order-Flow Lab dashboard compares the adaptive classifier, a copy of
+its weights frozen at the first eligible book, and the original uniform control.
+All three start simultaneously with $10,000 of paper equity. The lifetime model
+metrics can include earlier predictions. Use original pre-update probabilities
+to score each matched forecast, including forecasts made while a wallet is
+occupied. Show the rolling 100-label accuracy and wait for two complete windows
+before reporting a change. The uniform model uses the existing down tie-break
+for class scoring and emits no directional signal.
+
+The wallets account for the classifier's existing action stream. Each wallet
+reserves up to $100 for one position, enters at displayed top size, marks to
+opposite-side depth, and closes at the first executable book at or after the
+forecast horizon. Crossing the spread is included, exchange fees are zero and
+there is no latency or queue simulation. Delayed exits use observed depth even
+after a forecast expires. A book accepted solely for learning cannot fill or
+mark a wallet. The learner checkpoint includes unresolved forecasts, wallet
+balances, positions, counters, 60 recent results, 30 closed trades per model and
+180 sampled curve points. Public market prints come from the current validated
+connection. Pausing the displayed history leaves collection and learning active.
+
 The Order-Flow Lab candle caption follows the latest candle open, not the
 response cache. Label the chart `STALE` when that open is missing or older than
 three selected intervals. The shared candle route sets `stale` while a refresh

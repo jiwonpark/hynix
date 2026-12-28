@@ -22,6 +22,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from . import lighter_paper_comparison as paper
+
 
 MODEL_VERSION = 2
 CLASS_NAMES = ("down", "flat", "up")
@@ -159,7 +161,8 @@ def _label(base_mid: float, future_mid: float) -> Tuple[int, float]:
 
 
 def _pop_mature(
-    pending: Deque[Dict[str, Any]], future_timestamp_ms: int
+    pending: Deque[Dict[str, Any]], future_timestamp_ms: int,
+    missed: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], int]:
     """Separate on-time 5 second labels from quotes that arrived too late."""
 
@@ -171,6 +174,8 @@ def _pop_mature(
         elapsed = now - int(sample["timestamp_ms"])
         if elapsed > HORIZON_MS + MAX_LABEL_LAG_MS:
             late += 1
+            if missed is not None:
+                missed.append(sample)
             continue
         ready.append(sample)
     return ready, late
@@ -284,7 +289,7 @@ class LighterOnlineQuoteModel:
                 if loaded.get("version") != MODEL_VERSION:
                     raise ValueError("incompatible online model state")
                 self._state.update(loaded)
-                self._pending.extend(loaded.get("pending") or [])
+                self._pending.extend(self._state.pop("pending", None) or [])
                 weights = loaded.get("adaptive_weights")
                 if not isinstance(weights, list) or len(weights) != len(CLASS_NAMES):
                     raise ValueError("adaptive weights have the wrong shape")
@@ -333,7 +338,11 @@ class LighterOnlineQuoteModel:
 
     def _mature(self, future: Mapping[str, Any]) -> None:
         now = int(future["timestamp_ms"])
-        ready, late = _pop_mature(self._pending, now)
+        comparison = self._state.get("comparison")
+        missed = []
+        ready, late = _pop_mature(self._pending, now, missed)
+        for sample in missed:
+            paper.resolve(comparison, sample, now)
         self._recent.append((now, len(ready), late))
         while self._recent and self._recent[0][0] <= now - RECENT_WINDOW_MS:
             self._recent.popleft()
@@ -347,6 +356,7 @@ class LighterOnlineQuoteModel:
             label, move_bps = _label(_finite(sample["mid"]), _finite(future["mid"]))
             _score(self._state["frozen_metrics"], sample["frozen_probabilities"], label, sample, future)
             _score(self._state["adaptive_metrics"], sample["adaptive_probabilities"], label, sample, future)
+            paper.resolve(comparison, sample, now, label, move_bps)
             self._update(sample["features"], label)
             counts[label] = int(counts[label]) + 1
             sample["label"] = CLASS_NAMES[label]
@@ -374,7 +384,7 @@ class LighterOnlineQuoteModel:
             stream.write(json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n")
         self._state["recorded_events"] = int(self._state.get("recorded_events", 0)) + 1
 
-    def observe(self, snapshot: Any) -> Dict[str, Any]:
+    def observe(self, snapshot: Any, *, executable: bool = True) -> Dict[str, Any]:
         """Record one causal snapshot, score matured labels, then issue a forecast."""
 
         with self._lock:
@@ -393,7 +403,11 @@ class LighterOnlineQuoteModel:
             )
             adaptive_probabilities = self._predict(self._weights(), features)
             best_class = max(range(3), key=adaptive_probabilities.__getitem__)
-            self._pending.append({
+            comparison = self._state.get("comparison")
+            if comparison is None and executable:
+                comparison = paper.start(quote["timestamp_ms"], self.adaptive_weights)
+                self._state["comparison"] = comparison
+            sample = {
                 "timestamp_ms": quote["timestamp_ms"],
                 "mid": quote["mid"],
                 "best_bid": quote["best_bid"],
@@ -401,7 +415,22 @@ class LighterOnlineQuoteModel:
                 "features": features,
                 "frozen_probabilities": frozen_probabilities,
                 "adaptive_probabilities": adaptive_probabilities,
-            })
+            }
+            if comparison:
+                probabilities = {
+                    "adaptive": adaptive_probabilities,
+                    "anchor": self._predict(comparison["anchor_weights"], features),
+                    "frozen": frozen_probabilities,
+                }
+                forecasts = {
+                    key: {"class": max(range(3), key=values.__getitem__),
+                          "action": _action(values), "probabilities": values}
+                    for key, values in probabilities.items()
+                }
+                sample["comparison"] = paper.record(
+                    comparison, quote, forecasts, executable, HORIZON_MS, MAX_LABEL_LAG_MS,
+                )
+            self._pending.append(sample)
             if self._state["started_timestamp_ms"] is None:
                 self._state["started_timestamp_ms"] = quote["timestamp_ms"]
             self._state["last_observation_timestamp_ms"] = quote["timestamp_ms"]
@@ -418,7 +447,7 @@ class LighterOnlineQuoteModel:
             self._dirty = True
             return self.status()
 
-    def status(self) -> Dict[str, Any]:
+    def status(self, *, dashboard: bool = False) -> Dict[str, Any]:
         with self._lock:
             frozen = _public_metrics(self._state["frozen_metrics"])
             adaptive = _public_metrics(self._state["adaptive_metrics"])
@@ -428,6 +457,9 @@ class LighterOnlineQuoteModel:
             cutoff = int(time.time() * 1000) - RECENT_WINDOW_MS
             recent = [row for row in self._recent if row[0] > cutoff]
             return {
+                **({"comparison": copy.deepcopy(paper.report(
+                    self._state.get("comparison"), self._pending,
+                ))} if dashboard else {}),
                 "recent": {
                     "window_ms": RECENT_WINDOW_MS,
                     "observations": len(recent),
@@ -593,7 +625,7 @@ class LighterOnlineQuoteModel:
 
     def _save(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        document = copy.deepcopy(self._state)
+        document = dict(self._state)  # serialized while holding the model lock
         document["pending"] = list(self._pending)
         temporary = self.state_path.with_name(self.state_path.name + ".tmp")
         temporary.write_text(json.dumps(document, separators=(",", ":"), allow_nan=False), encoding="utf-8")

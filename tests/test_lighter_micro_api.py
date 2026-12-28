@@ -328,9 +328,9 @@ def test_status_route_propagates_disconnected_state_to_live_payload(
     public_state_calls = []
     original_public_state = runtime.public_state
 
-    def tracked_public_state(*, include_history=True):
+    def tracked_public_state(*, include_history=True, dashboard=False):
         public_state_calls.append(include_history)
-        return original_public_state(include_history=include_history)
+        return original_public_state(include_history=include_history, dashboard=dashboard)
 
     monkeypatch.setattr(runtime, "public_state", tracked_public_state)
     monkeypatch.setattr(server, "lighter_micro_runtime", runtime)
@@ -1215,3 +1215,20 @@ def test_lab_account_joins_one_pending_refresh_without_restamping_old_data(monke
         assert payload["account_stale"] is (not recovers)
         assert payload["collateral"] == (110 if recovers else 100)
     assert calls == [1]
+
+
+def test_dashboard_only_enlarges_opt_in_status(tmp_path, monkeypatch):
+    import json
+    runtime = LighterMicroRuntime(NoOrderClient(), tmp_path / "micro-state.json")
+    monkeypatch.setattr(server, "lighter_micro_runtime", runtime)
+    monkeypatch.setattr(server.lighter_client, "account_telemetry_snapshot", lambda: None)
+    monkeypatch.setattr(server.lighter_client, "micro_recent_trades",
+                        lambda market_id: [{"trade_id_str": "9007199254740999"}])
+    ordinary = asyncio.run(server.get_lighter_micro_status())
+    assert "market_trades" not in ordinary and "comparison" not in ordinary["online_model"]
+    response = asyncio.run(server.get_lighter_micro_status(dashboard=True))
+    payload = json.loads(response.body)
+    assert response.headers["cache-control"] == "no-store"
+    assert payload["market_trades"][0]["trade_id_str"] == "9007199254740999"
+    assert payload["online_model"]["comparison"] is None
+    assert payload["order_submission_implemented"] is False

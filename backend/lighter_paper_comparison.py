@@ -1,0 +1,192 @@
+"""Forward-only portfolios for the quote classifier. No exchange/account access.
+
+State shares the learner's atomic checkpoint, including its unresolved forecasts.
+All three forecasts are made before any portfolio sees the current book.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Mapping, Optional
+
+MODELS = ("adaptive", "anchor", "frozen")
+INITIAL_USD = 10_000.0
+STAKE_USD = 100.0
+WINDOW = 100
+HISTORY = 60
+TRADE_HISTORY = 30
+CHART_INTERVAL_MS = 10_000
+CHART_POINTS = 180
+
+
+def start(timestamp_ms, weights):
+    return {
+        "started_ms": timestamp_ms, "anchor_weights": weights,
+        "scored": 0, "missed": 0, "predictions": [], "curve": [],
+        "models": {name: {
+            "correct": 0, "brier_sum": 0.0, "recent": [],
+            "direction_calls": 0, "direction_hits": 0,
+            "signals": 0, "entries": 0, "closed": 0, "wins": 0,
+            "position": None, "trades": [], "realized": 0.0, "unrealized": 0.0,
+            "equity": INITIAL_USD, "peak": INITIAL_USD, "max_drawdown": 0.0,
+        } for name in MODELS},
+    }
+
+
+def resolve(state, sample, now, label=None, move_bps=None):
+    # Pending forecasts inherited from a pre-dashboard checkpoint have no
+    # matched starting prediction. They still train the original classifier.
+    row = sample.get("comparison")
+    if row is None or state is None:
+        return
+    row.update(resolved_ms=now, actual=label, move_bps=move_bps)
+    state["predictions"].append(row)
+    del state["predictions"][:-HISTORY]
+    if label is None:
+        state["missed"] += 1
+        return
+    state["scored"] += 1
+    for name, wallet in state["models"].items():
+        call = row[name]
+        hit = int(call["class"] == label)
+        wallet["correct"] += hit
+        wallet["brier_sum"] += sum((p - int(i == label)) ** 2
+                                    for i, p in enumerate(call["probabilities"]))
+        wallet["recent"].append(hit)
+        del wallet["recent"][:-2 * WINDOW]
+        if call["action"]:
+            wallet["direction_calls"] += 1
+            wallet["direction_hits"] += hit
+
+
+def _exit_price(quote: Mapping[str, Any], position: Dict[str, Any]) -> Optional[float]:
+    # Require the entire remaining size within observable depth. No invented
+    # liquidity on a thin book, no re-use of a stale pre-outage price.
+    remaining = position["qty"]
+    cost = 0.0
+    for price, size in quote["bids" if position["side"] > 0 else "asks"]:
+        if size <= 0 or price <= 0:
+            continue
+        take = min(size, remaining)
+        cost += take * price
+        remaining -= take
+        if remaining <= 0:
+            return cost / position["qty"]
+    return None
+
+
+def _mark(wallet, quote, action, executable, horizon, lag):
+    now = quote["timestamp_ms"]
+    position = wallet["position"]
+    if action:
+        wallet["signals"] += 1
+    if not executable:
+        return "stale" if action else None
+    if position:
+        price = _exit_price(quote, position)
+        if price is None:
+            return "depth"
+        wallet["unrealized"] = position["side"] * position["qty"] * (price - position["entry"])
+        position.update(mark=price, marked_ms=now)
+        if now >= position["due_ms"]:
+            pnl = wallet["unrealized"]
+            wallet["trades"].append({
+                **position, "exit": price, "closed_ms": now, "pnl": pnl,
+                "late": now > position["due_ms"] + lag,
+            })
+            del wallet["trades"][:-TRADE_HISTORY]
+            wallet["realized"] += pnl
+            wallet["unrealized"] = 0.0
+            wallet["closed"] += 1
+            wallet["wins"] += int(pnl > 0)
+            wallet["position"] = None
+    status = None
+    if action and wallet["position"]:
+        status = "occupied"
+    elif action:
+        available = INITIAL_USD + wallet["realized"]
+        entry, size = quote["asks" if action > 0 else "bids"][0]
+        qty = min(size, STAKE_USD / entry, available / entry)
+        if qty <= 0:
+            status = "capacity" if available <= 0 else "depth"
+        else:
+            # Size at the touch, reserve its full notional and immediately
+            # mark at the cost of closing on the opposite side.
+            position = {"side": action, "qty": qty, "entry": entry,
+                        "opened_ms": now, "due_ms": now + horizon}
+            mark = _exit_price(quote, position)
+            if mark is None:
+                status = "depth"
+            else:
+                wallet["entries"] += 1
+                wallet["position"] = dict(position, mark=mark, marked_ms=now)
+                wallet["unrealized"] = action * qty * (mark - entry)
+                status = "filled"
+    wallet["equity"] = INITIAL_USD + wallet["realized"] + wallet["unrealized"]
+    wallet["peak"] = max(wallet["peak"], wallet["equity"])
+    wallet["max_drawdown"] = max(wallet["max_drawdown"], wallet["peak"] - wallet["equity"])
+    wallet["marked_ms"] = now
+    return status
+
+
+def _mean(values):
+    return sum(values) / len(values) if values else None
+
+
+def _point(state):
+    return {
+        "time_ms": state["as_of_ms"],
+        "equity": {k: w["equity"] if w.get("marked_ms") == state["as_of_ms"] else None
+                   for k, w in state["models"].items()},
+        "accuracy": {k: _mean(w["recent"][-WINDOW:]) for k, w in state["models"].items()},
+    }
+
+
+def record(state, quote, forecasts, executable, horizon, lag):
+    now = quote["timestamp_ms"]
+    state["as_of_ms"] = now
+    row = {"time_ms": now, "mid": quote["mid"], **forecasts}
+    for name, call in forecasts.items():
+        call["execution"] = _mark(state["models"][name], quote, call["action"],
+                                  executable, horizon, lag)
+    curve = state["curve"]
+    if not curve or now - curve[-1]["time_ms"] >= CHART_INTERVAL_MS:
+        curve.append(_point(state))
+        del curve[:-CHART_POINTS]
+    return row
+
+
+def report(state, pending):
+    """Return a bounded snapshot. Caller owns the lock and copies for transport."""
+    if not state:
+        return None
+    outstanding = [p["comparison"] for p in pending if "comparison" in p]
+    predictions = list(reversed(state["predictions"] + outstanding))[:HISTORY]
+    models = {}
+    for name, wallet in state["models"].items():
+        recent = wallet["recent"]
+        previous = recent[:-WINDOW]
+        pos = wallet["position"]
+        scored = state["scored"]
+        directions = wallet["direction_calls"]
+        models[name] = {
+            **{k: v for k, v in wallet.items() if k not in ("recent", "brier_sum", "peak")},
+            "available": INITIAL_USD + wallet["realized"] - (pos["qty"] * pos["entry"] if pos else 0),
+            "accuracy": wallet["correct"] / scored if scored else None,
+            "direction_accuracy": wallet["direction_hits"] / directions if directions else None,
+            "brier": wallet["brier_sum"] / scored if scored else None,
+            "recent_accuracy": _mean(recent[-WINDOW:]),
+            "previous_accuracy": _mean(previous) if len(previous) == WINDOW else None,
+        }
+    curve = state["curve"][:]
+    if not curve or curve[-1]["time_ms"] != state["as_of_ms"]:
+        curve.append(_point(state))
+    return {
+        "started_ms": state["started_ms"], "as_of_ms": state["as_of_ms"],
+        "initial_usd": INITIAL_USD, "stake_usd": STAKE_USD, "window": WINDOW,
+        "scored": scored, "missed": state["missed"], "pending": len(outstanding),
+        "predictions": predictions, "models": models, "curve": curve,
+        "entry_signals": [
+            {"time_ms": p["time_ms"], "model": name, "side": p[name]["action"]}
+            for p in predictions for name in MODELS if p[name]["action"]
+        ],
+    }

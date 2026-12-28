@@ -2964,8 +2964,10 @@ async def get_lighter_micro_snapshot(
 
 
 @app.get("/api/lighter-micro/status")
-async def get_lighter_micro_status() -> Dict[str, Any]:
-    state = lighter_micro_runtime.public_state(include_history=False)
+async def get_lighter_micro_status(dashboard: bool = False) -> Any:
+    state = lighter_micro_runtime.public_state(
+        include_history=False, dashboard=dashboard,
+    )
     account = _lighter_micro_account_facts()
     stream = lighter_client.micro_stream_status(1)
     server_time_ms = int(time.time() * 1000)
@@ -2979,7 +2981,7 @@ async def get_lighter_micro_status() -> Dict[str, Any]:
     decorated = _lighter_micro_decorated_conditions(conditions, source)
     prerequisites = _lighter_micro_decorated_prerequisites(conditions, source)
     safeguards = _lighter_micro_safeguards(state, account)
-    return {
+    payload = {
         "success": True,
         "authenticated": account["authenticated"],
         "source": "LIGHTER_MICRO_LIVE_MARKET_EVALUATOR",
@@ -3033,6 +3035,10 @@ async def get_lighter_micro_status() -> Dict[str, Any]:
         "last_error": state.get("last_error"),
         "online_model": state.get("online_model"),
     }
+    if dashboard:
+        payload["market_trades"] = lighter_client.micro_recent_trades(1)
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+    return payload
 
 
 @app.get("/api/lighter-micro/replay")

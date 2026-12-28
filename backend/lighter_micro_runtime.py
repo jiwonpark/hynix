@@ -812,7 +812,7 @@ class LighterMicroRuntime:
 
         if not self._model_quote_acceptable(metadata):
             return False
-        self.online_model.observe(snapshot)
+        self.online_model.observe(snapshot, executable=metadata.get("feed_ready") is True)
         return True
 
     async def start_collector(self) -> None:
@@ -1838,7 +1838,7 @@ class LighterMicroRuntime:
             return await asyncio.to_thread(captured.replay, limit, compact=True)
         return await asyncio.to_thread(captured.replay, limit)
 
-    def public_state(self, *, include_history: bool = True) -> Dict[str, Any]:
+    def public_state(self, *, include_history: bool = True, dashboard: bool = False) -> Dict[str, Any]:
         """Return current evaluator state, optionally without bounded histories.
 
         Snapshot/status polling needs the latest evaluation, ladder, account,
@@ -1909,7 +1909,7 @@ class LighterMicroRuntime:
                 **self._paper_mark(),
             },
             "online_model": {
-                **self.online_model.status(),
+                **self.online_model.status(dashboard=dashboard),
                 "collector_active": self._collector is not None and self._collector.is_alive(),
                 "collector_error": self._collector_error,
                 "sample_interval_ms": int(MODEL_SAMPLE_SECONDS * 1000),

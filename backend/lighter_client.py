@@ -9,6 +9,7 @@ import time
 from collections import deque
 from decimal import Decimal, ROUND_DOWN
 from functools import wraps
+from itertools import islice
 from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, List, Optional
 
@@ -1097,6 +1098,14 @@ class LighterClient:
             "last_error": self._micro_last_error,
             "markets": markets,
         }
+
+    @_atomic_micro_read_or_update
+    def micro_recent_trades(self, market_id: int, limit: int = 30) -> List[Dict[str, Any]]:
+        """Newest public prints in the validated connection, once per trade ID."""
+        if not self.micro_stream_status(market_id)["markets"][str(market_id)]["tape_ready"]:
+            return []
+        trades = reversed(self._micro_trades.get(market_id, ()))
+        return [dict(row) for row in islice(trades, max(0, min(limit, 100)))]
 
     @_atomic_micro_read_or_update
     def micro_display_book(self, market_id: int, depth: int = 10) -> Dict[str, Any]:

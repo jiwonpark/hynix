@@ -106,6 +106,106 @@
     })[character]);
   }
 
+  const PAPER_MODELS = {
+    adaptive: {label: "Adaptive", color: "#70c3ff", note: "Updates on each label"},
+    anchor: {label: "Frozen at launch", color: "#ffbd61", note: "Same starting weights"},
+    frozen: {label: "Uniform", color: "#bbabef", note: "Equal probabilities"},
+  };
+  const MODEL_IDS = Object.keys(PAPER_MODELS);
+  const pctScore = value => finiteNumber(value) === null ? "—" : `${(100 * value).toFixed(1)}%`;
+  const usd = (value, digits = 4) => finiteNumber(value) === null ? "—"
+    : `${value < 0 ? "−" : ""}$${Math.abs(value).toLocaleString("en-US", {minimumFractionDigits: digits, maximumFractionDigits: digits})}`;
+  const pnlText = value => `<b class="${value > 0 ? "lm-positive" : value < 0 ? "lm-negative" : ""}">${value > 0 ? "+" : ""}${usd(value)}</b>`;
+  const sideText = side => side > 0 ? '<span class="lm-positive">Long</span>' : '<span class="lm-negative">Short</span>';
+  const nameTag = key => `<b style="color:${PAPER_MODELS[key].color}">${PAPER_MODELS[key].label}</b>`;
+  const pctDelta = (now, then) => [now, then].some(v => finiteNumber(v) === null) ? "—"
+    : `${now > then ? "+" : ""}${((now - then) * 100).toFixed(1)} pp`;
+
+  function kstClock(time, milliseconds = true) {
+    const ms = timestampMilliseconds(time);
+    if (ms === null || !Number.isFinite(new Date(ms).getTime())) return "—";
+    return new Date(ms + 9 * 3600000).toISOString().slice(11, milliseconds ? 23 : 19);
+  }
+
+  function paperTable(headers, rows, empty) {
+    const body = rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`).join("");
+    return `<table class="lm-table"><thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead>
+      <tbody>${body || `<tr><td class="lm-unavailable" colspan="${headers.length}">${empty}</td></tr>`}</tbody></table>`;
+  }
+
+  function paperWallets(data) {
+    return MODEL_IDS.map(key => {
+      const w = data.models[key];
+      const pos = w.position;
+      const marked = w.marked_ms === data.as_of_ms;
+      const name = PAPER_MODELS[key];
+      return `<article class="lm-wallet" style="--model-color:${name.color}">
+        <div class="lm-wallet-head"><div>${nameTag(key)} <small>${name.note}</small></div>
+        <div>${pos ? `${sideText(pos.side)} ${pos.qty.toFixed(6)} BTC` : "Flat"}</div></div>
+        <div class="lm-wallet-values">
+          <div><small>Equity · USD</small><strong>${usd(w.equity)}</strong></div>
+          <div><small>Net P&amp;L</small>${pnlText(w.equity - data.initial_usd)}</div>
+          <div><small>Signals / entries</small>${w.signals} / ${w.entries}</div>
+          <div><small>Closed · won</small>${w.closed} · ${w.closed ? pctScore(w.wins / w.closed) : "—"}</div>
+        </div>
+        <small>Realized ${usd(w.realized)} · Open ${usd(w.unrealized)} · Max drawdown ${usd(w.max_drawdown)}</small>
+        ${marked ? "" : `<small class="lm-delayed">Last mark ${kstClock(w.marked_ms)} KST · waiting for executable depth</small>`}
+      </article>`;
+    }).join("");
+  }
+
+  // The horizontal coordinate is elapsed book time. Missing marks and feed
+  // gaps break paths, so a disconnected interval never looks like a flat run.
+  function paperPlot(data, metric, selected, width) {
+    const equity = metric === "equity";
+    const points = data.curve;
+    const value = (p, key) => {
+      const v = finiteNumber(p[metric]?.[key]);
+      return v === null ? null : equity ? v - data.initial_usd : v * 100;
+    };
+    const series = points.flatMap(p => selected.map(k => value(p, k))).filter(v => v !== null);
+    if (!series.length || points.length < 2) return '<div class="lm-empty-plot">Waiting for more observations</div>';
+    const low = equity ? Math.min(-.0005, ...series) : Math.min(99, ...series);
+    const high = Math.max(equity ? .0005 : low + 1, ...series);
+    const pad = (high - low) * .1;
+    const min = equity ? low - pad : Math.max(0, low - pad);
+    const max = equity ? high + pad : Math.min(100, high + pad);
+    const w = Math.max(280, width || 560), left = equity ? 73 : 48, end = w - 10;
+    const start = points[0].time_ms, last = points.at(-1).time_ms;
+    const x = t => left + (end - left) * (t - start) / Math.max(1, last - start);
+    const y = v => 12 + 130 * (max - v) / Math.max(.000001, max - min);
+    const label = v => equity ? usd(v) : `${v.toFixed(1)}%`;
+    const grid = [0, .25, .5, .75, 1].map(f => {
+      const v = min + f * (max - min), yy = y(v);
+      return `<path d="M${left},${yy}H${end}" stroke="#29394a"/><text x="${left - 8}" y="${yy + 4}" text-anchor="end">${label(v)}</text>`;
+    }).join("");
+    const lines = selected.map(key => {
+      const color = PAPER_MODELS[key].color;
+      let prev = null, path = "", dots = "";
+      for (const point of points) {
+        const v = value(point, key);
+        if (v === null) { prev = null; continue; }
+        const t = point.time_ms, xx = x(t).toFixed(1), yy = y(v).toFixed(1);
+        path += `${prev !== null && t - prev <= 20000 ? "L" : "M"}${xx},${yy}`;
+        if (prev === null || t - prev > 20000 || t === last) dots += `<circle cx="${xx}" cy="${yy}" r="2.5" fill="${color}"/>`;
+        prev = t;
+      }
+      const dash = key === "adaptive" ? "" : key === "anchor" ? "7 4" : "2 5";
+      return `<path d="${path}" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="${dash}"/>${dots}`;
+    }).join("");
+    const hover = points.map((p, i) => {
+      const x1 = i ? (x(p.time_ms) + x(points[i-1].time_ms)) / 2 : left;
+      const x2 = i + 1 < points.length ? (x(p.time_ms) + x(points[i+1].time_ms)) / 2 : end;
+      const text = selected.map(k => `${PAPER_MODELS[k].label} ${value(p, k) === null ? "—" : label(value(p, k))}`);
+      return `<rect x="${x1}" width="${x2-x1}" y="6" height="143" fill="transparent"><title>${kstClock(p.time_ms)} KST · ${text.join(" · ")}</title></rect>`;
+    }).join("");
+    return `<svg viewBox="0 0 ${w} 170" role="img" aria-label="${equity ? "Equity change in USD" : "Rolling accuracy"} over time in KST">
+      ${grid}${equity ? `<path d="M${left},${y(0)}H${end}" stroke="#546981"/>` : ""}${lines}${hover}
+      <text x="${left}" y="164">${kstClock(start, false)}</text>
+      <text x="${(left+end)/2}" y="164" text-anchor="middle">KST</text>
+      <text x="${end}" y="164" text-anchor="end">${kstClock(last, false)}</text></svg>`;
+  }
+
   function displayValue(value, options = {}) {
     if (value && typeof value === "object" && !Array.isArray(value)) {
       if (typeof value.display === "string" && value.display.trim()) return value.display.trim();
@@ -660,7 +760,25 @@
           .lm-model-banner{grid-template-columns:1.3fr 1fr 1fr 1fr}.lm-model-banner strong{letter-spacing:-.02em}
           .lm-model-banner small,.lm-live-note,.lm-source{line-height:1.5}.lm-model-banner small{font-size:12px}
           .lm-model-banner progress[hidden]{display:none}.lm-model-banner progress{display:block;height:6px;width:100%;accent-color:#42d6ac;margin-top:8px}
-          .lm-scoreboard .lm-replay{grid-template-columns:repeat(2,minmax(0,1fr))}
+          .lm-wallet{background:#101e2c;border-left:3px solid var(--model-color);border-radius:6px;padding:10px 12px;margin:8px 0;line-height:1.45;font-size:12px}
+          .lm-wallet-head,.lm-compare-heading{display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap}
+          .lm-wallet-head b{font-size:14px;margin-right:6px}.lm-wallet small{font-size:11px;color:#9aaec2}
+          .lm-wallet-values{display:grid;grid-template-columns:1.3fr 1.05fr 1.05fr 1fr;gap:5px;margin:6px 0;font-size:13px}
+          .lm-wallet-values small,.lm-wallet .lm-delayed{display:block}.lm-wallet .lm-delayed{color:#ffbd61}
+          .lm-compare-heading{margin:16px 0 8px}.lm-compare-heading h3,.lm-comparison h3{margin:0;font-size:15px}
+          .lm-compare-heading select{background:#162332;border:1px solid #31445c;color:#e4edf6;border-radius:6px;padding:6px 8px;width:auto;font-size:12px}
+          .lm-comparison .lm-columns{margin:8px 0 14px;grid-template-columns:repeat(2,minmax(0,1fr))}
+          .lm-comparison .lm-table{font-size:12px;color:#e4edf6}.lm-comparison .lm-table th{color:#a3b9cd}
+          .lm-plot{margin:12px 0;min-height:140px}.lm-plot svg{display:block;width:100%;font-size:10px;fill:#9aaec2}
+          .lm-empty-plot{padding:60px 0;text-align:center;font-size:12px;color:#9aaec2}
+          .lm-history .lm-intervals{flex-wrap:wrap}.lm-history .scroll{margin-top:8px;max-height:310px;overflow:auto;scrollbar-gutter:stable}
+          .lm-history .lm-table th{position:sticky;top:0;background:#172534;z-index:1}
+          .lm-history .lm-table tbody tr:hover{background:#172534}.lm-history .lm-table td{padding:8px 6px}
+          .lm-history .lm-table small{color:#9aaec2;margin-left:5px;font-size:11px}
+          .lm-comparison .lm-scoreboard{margin-top:12px}.lm-scoreboard summary{cursor:pointer;font-size:13px;color:#b8d9ff}
+          .lm-scoreboard summary+.lm-replay{margin-top:12px}
+          @media(max-width:1000px){.lm-comparison .lm-columns{grid-template-columns:1fr}}
+          @media(max-width:600px){.lm-wallet-values{grid-template-columns:1fr 1fr}.lm-wallet-head small{display:block}.lm-history .lm-btn{font-size:11px;padding:7px}.lm-wallet-head>div+div{font-size:11px}}
           .lm-scoreboard .lm-card{padding:10px}.lm-chart-legend b{color:#e4edf6;margin-left:4px}
           .lm-scoreboard .lm-safeguard{align-items:center;font-size:12px}
           .lm-replay .lm-card,.lm-account-grid .lm-card{min-width:0;overflow-wrap:anywhere}
@@ -672,7 +790,7 @@
           <header class="lm-head">
             <div>
               <div class="lm-kicker">LIGHTER  /  ORDER-FLOW LAB</div>
-              <h2>BTC price prediction</h2>
+              <h2>BTC prediction &amp; paper trading</h2>
               <p class="lm-sub">BTC / USDC · live book and trades · paper only</p>
               <div class="lm-source" data-micro-ref="marketSource">MARKET · source unavailable · time unavailable</div>
             </div>
@@ -724,8 +842,51 @@
               <div class="lm-source" data-micro-ref="chartSource">CHART · source unavailable · time unavailable</div>
               <div class="lm-error" data-micro-ref="chartError"></div>
             </section>
-            <section class="lm-panel lm-scoreboard" aria-label="Online quote overturn model">
-            <h3>Prediction results · running totals</h3>
+            <section class="lm-panel" aria-label="Independent model wallets">
+              <div class="lm-chart-head"><h3>Paper wallets</h3><span class="lm-badge waiting" data-micro-ref="walletState">WAITING</span></div>
+              <div data-micro-ref="wallets" class="lm-wallets"></div>
+              <div class="lm-source" data-micro-ref="walletSource">Waiting for the first comparison book</div>
+              <details><summary class="lm-source" style="cursor:pointer">How the wallets work</summary>
+                <div class="lm-source" data-micro-ref="walletTerms"></div>
+              </details>
+            </section>
+          </div>
+
+          <section class="lm-comparison" aria-label="Model comparison">
+            <div class="lm-compare-heading">
+              <div><h3>Model comparison</h3><div class="lm-source" data-micro-ref="comparisonSummary"></div></div>
+              <select data-micro-ref="modelFilter" aria-label="Models in charts and history">
+                <option value="all">All models</option>
+                ${MODEL_IDS.map(id => `<option value="${id}">${PAPER_MODELS[id].label}</option>`).join("")}
+              </select>
+            </div>
+            <div class="lm-columns">
+              <section class="lm-panel">
+                <h3>Equity curves</h3><div class="lm-source" data-micro-ref="equitySummary"></div>
+                <div class="lm-plot" data-micro-ref="equityPlot"></div>
+                <div class="scroll" data-micro-ref="equityTable"></div>
+              </section>
+              <section class="lm-panel">
+                <div class="lm-chart-head"><h3>Learning progress</h3><strong class="lm-badge waiting" data-micro-ref="onlineLearningState">WAITING</strong></div><div class="lm-source" data-micro-ref="progressSummary"></div>
+                <div class="lm-plot" data-micro-ref="accuracyPlot"></div>
+                <div class="scroll" data-micro-ref="progressTable"></div>
+                <div class="lm-source" data-micro-ref="progressNote"></div>
+              </section>
+            </div>
+            <section class="lm-panel lm-history" aria-label="Forecast and trade history">
+              <div class="lm-chart-head">
+                <div class="lm-intervals" role="group" aria-label="History type">
+                  <button type="button" class="lm-btn lm-interval" data-micro-ref="predictions" aria-pressed="true">Predictions</button>
+                  <button type="button" class="lm-btn lm-interval" data-micro-ref="trades" aria-pressed="false">Paper trades</button>
+                  <button type="button" class="lm-btn lm-interval" data-micro-ref="prints" aria-pressed="false">Market tape</button>
+                </div>
+                <button type="button" class="lm-btn" data-micro-ref="holdHistory" aria-pressed="false">Pause history</button>
+              </div>
+              <div class="lm-source"><b data-micro-ref="historyHealth"></b><span data-micro-ref="historySource"></span></div>
+              <div class="scroll" data-micro-ref="historyRows" tabindex="0"></div>
+            </section>
+            <details class="lm-panel lm-scoreboard" aria-label="Online quote overturn model">
+              <summary>Lifetime prediction scores · includes forecasts before the wallets started</summary>
             <div class="lm-replay">
               <div class="lm-card"><span>Adaptive accuracy</span><strong data-micro-ref="onlineAdaptiveAccuracy">—</strong><small data-micro-ref="onlineAccuracyDelta"></small></div>
               <div class="lm-card"><span>Majority baseline</span><strong data-micro-ref="onlineMajority">—</strong><small data-micro-ref="onlineMajorityHelp"></small></div>
@@ -734,7 +895,6 @@
             </div>
             <div class="lm-safeguard" aria-label="Online learning status">
               <small data-micro-ref="onlineLearningStateHelp">Waiting for the first outcome</small>
-              <strong class="lm-badge waiting" data-micro-ref="onlineLearningState">WAITING</strong>
             </div>
             <div class="scroll" style="margin-top:10px">
               <table class="lm-table" aria-label="Frozen versus adaptive learning results">
@@ -745,9 +905,8 @@
             <div class="lm-live-note">The first valid book 5–10 seconds later determines the outcome. Pending forecasts are excluded from coverage. Scores sum overlapping paper actions after crossing the spread. The strategy replay has its own account.</div>
             <div class="lm-source" data-micro-ref="onlineSource">MODEL · source unavailable · time unavailable</div>
             <details><summary class="lm-source" style="cursor:pointer">Model inputs and costs</summary><div class="lm-source" data-micro-ref="onlineFeatureSource">MODEL FEATURES · unavailable</div></details>
+            </details>
           </section>
-
-          </div>
           <div class="lm-grid" aria-label="Microstructure metrics">
             <div class="lm-card"><span>Spread</span><strong data-micro-ref="spread">UNAVAILABLE</strong><small data-micro-ref="spreadSource">source unavailable</small></div>
             <div class="lm-card"><span data-micro-ref="imbalanceLabel">Top-N depth imbalance</span><strong data-micro-ref="imbalance">UNAVAILABLE</strong><small data-micro-ref="imbalanceSource">source unavailable</small></div>
@@ -867,6 +1026,21 @@
       this.refs = {};
       this.host.querySelectorAll?.("[data-micro-ref]").forEach((element) => {
         this.refs[element.getAttribute("data-micro-ref")] = element;
+      });
+      this.historyView = "predictions";
+      this.heldHistory = null;
+      this.refs.modelFilter.addEventListener("change", () => this.renderComparison());
+      for (const view of ["predictions", "trades", "prints"]) {
+        this.refs[view].addEventListener("click", () => {
+          this.historyView = view;
+          this.refs.historyRows.scrollTop = 0;
+          this.refs.historyRows.scrollLeft = 0;
+          this.renderHistory();
+        });
+      }
+      this.refs.holdHistory.addEventListener("click", () => {
+        this.heldHistory = this.heldHistory ? null : this.status;
+        this.renderHistory();
       });
       this.refs.refreshButton?.addEventListener("click", () => {
         this.beginReadinessCycle({includeReplay: false});
@@ -1585,7 +1759,9 @@
           `${this.endpoints.snapshot}${this.endpoints.snapshot.includes("?") ? "&" : "?"}depth=${this.depth}`,
           {signal},
         )],
-        ["status", () => this.requestJson(this.endpoints.status, {signal})],
+        ["status", () => this.requestJson(
+          `${this.endpoints.status}${this.endpoints.status.includes("?") ? "&" : "?"}dashboard=true`, {signal},
+        )],
       ];
     }
 
@@ -2047,6 +2223,111 @@
       this.setText("paperAccountSource", `${sourceLine("PAPER ACCOUNT", sourcePayload)} · replay-only accounting · no exchange orders`);
     }
 
+    selectedModels() {
+      const selected = this.refs.modelFilter.value;
+      return MODEL_IDS.includes(selected) ? [selected] : MODEL_IDS;
+    }
+
+    renderComparison() {
+      const model = this.status?.online_model, d = model?.comparison;
+      const refs = this.refs;
+      this.renderHistory();
+      if (!d || !MODEL_IDS.every(k => d.models?.[k])) {
+        for (const ref of ["wallets", "equityPlot", "accuracyPlot", "equityTable", "progressTable"]) {
+          refs[ref].innerHTML = "";
+        }
+        for (const ref of ["progressNote", "progressSummary", "equitySummary", "walletTerms"]) this.setText(ref, "");
+        this.setText("walletSource", "Paper wallets unavailable · waiting for a fresh validated book");
+        this.setText("comparisonSummary", "Waiting for matched predictions");
+        return;
+      }
+      const ids = this.selectedModels(), {adaptive, anchor} = d.models;
+      refs.wallets.innerHTML = paperWallets(d);
+      this.setText("walletSource", `Lighter BTC · book ${formatKstDateTime(d.as_of_ms)} · ${usd(d.initial_usd, 0)} each at launch`);
+      this.setText("walletTerms", `Each wallet tracks the model’s directional signals with one position up to ${usd(d.stake_usd, 0)}. Entries cross the spread at the touch. Exits use the first fresh book with enough depth after ${model.horizon_ms / 1000}s. Fees ${model.exchange_fee_bps} bps. Delayed fills can outlive a missed label. Uniform assigns equal probabilities, breaks ties down for accuracy and never signals. Strategy replay and real balances are separate.`);
+      this.setText("comparisonSummary", `Since ${formatKstDateTime(d.started_ms)} · ${d.scored} scored · ${d.pending} pending · ${d.missed} missed`);
+      this.setText("equitySummary", `Change from ${usd(d.initial_usd, 0)} · realized + open P&L in USD · ${d.curve.length} marks`);
+      this.setText("progressSummary", `Rolling accuracy · last ${Math.min(d.scored, d.window)} labels · adaptive vs launch ${pctDelta(adaptive.recent_accuracy, anchor.recent_accuracy)}`);
+      refs.equityPlot.innerHTML = paperPlot(d, "equity", ids, refs.equityPlot.clientWidth);
+      refs.accuracyPlot.innerHTML = paperPlot(d, "accuracy", ids, refs.accuracyPlot.clientWidth);
+      refs.equityTable.innerHTML = paperTable(["Model", "Available", "Equity", "Net P&L"], ids.map(k => {
+        const w = d.models[k];
+        return [nameTag(k), usd(w.available), usd(w.equity), pnlText(w.equity - d.initial_usd)];
+      }));
+      refs.progressTable.innerHTML = paperTable(["Model", "Recent", "Previous", "All", "Directional", "Brier ↓"], ids.map(k => {
+        const w = d.models[k];
+        return [nameTag(k), pctScore(w.recent_accuracy), pctScore(w.previous_accuracy), pctScore(w.accuracy),
+          `${pctScore(w.direction_accuracy)} (${w.direction_calls})`, w.brier?.toFixed(4) ?? "—"];
+      }));
+      this.setText("progressNote", `Directional shows accuracy on long/short calls (count). Uniform ties score as down. ${d.scored < 2*d.window ? `Previous window available after ${2*d.window} labels.` : `Adaptive change vs previous ${d.window} labels · ${pctDelta(adaptive.recent_accuracy, adaptive.previous_accuracy)}.`}`);
+    }
+
+    renderHistoryHealth() {
+      const stale = this.historyView === "prints"
+        ? this.errors.status || this.statusLoading || !this.status?.stream?.markets?.["1"]?.tape_ready
+          || this.wallNow() - (this.status?.server_time_ms || 0) > 5000
+        : this.comparisonStale;
+      this.setText("historyHealth", !this.heldHistory && stale ? "STALE · " : "");
+    }
+
+    renderHistory() {
+      this.renderHistoryHealth();
+      const {historyView: view, heldHistory, refs} = this;
+      const status = heldHistory || this.status, d = status?.online_model?.comparison;
+      const ids = this.selectedModels();
+      refs.holdHistory.disabled = !status;
+      this.setText("holdHistory", heldHistory ? "Resume history" : "Pause history");
+      refs.holdHistory.setAttribute("aria-pressed", String(Boolean(heldHistory)));
+      for (const key of ["predictions", "trades", "prints"]) {
+        refs[key].setAttribute("aria-pressed", String(key === view));
+      }
+      const last = view === "prints" ? status?.server_time_ms : d?.as_of_ms;
+      const cache = [status, view, ids.join(), Boolean(heldHistory)];
+      if (cache.every((v, i) => v === this.historyRenderKey?.[i])) return;
+      this.historyRenderKey = cache;
+      let description, table;
+      if (view === "prints") {
+        const tape = status?.market_trades || [];
+        description = "Lighter BTC · latest public trades on this connection · exchange and receipt times";
+        table = paperTable(["Exchange · KST", "Received · KST", "Taker", "BTC price", "Size · BTC", "Value · USD", "Trade ID"],
+          tape.map(t => [kstClock(t.exchange_timestamp_ms), kstClock(t.received_at_ms),
+            t.aggressor_side === "buy" ? '<b class="lm-positive">Buy</b>' : '<b class="lm-negative">Sell</b>',
+            usd(t.price, 2), t.size.toFixed(6), usd(t.price * t.size, 2), escapeHtml(t.trade_id_str)]),
+          "Waiting for a validated trade stream and public prints");
+      } else if (view === "trades") {
+        description = "Paper only · open positions and up to 30 recent closed trades per wallet · late exits flagged";
+        const trades = ids.flatMap(k => {
+          const w = d?.models?.[k];
+          if (!w) return [];
+          return [...w.trades, ...(w.position ? [{...w.position, pnl: w.unrealized}] : [])].map(t => ({...t, model:k}));
+        }).sort((a,b) => b.opened_ms - a.opened_ms);
+        table = paperTable(["Model", "Side", "Opened · KST", "Exit · KST", "BTC", "Entry", "Exit / mark", "Held", "P&L"],
+          trades.map(t => [nameTag(t.model), sideText(t.side), kstClock(t.opened_ms),
+            t.closed_ms ? `${kstClock(t.closed_ms)}${t.late ? " · late" : ""}` : "Open",
+            t.qty.toFixed(7), usd(t.entry, 2), usd(t.exit ?? t.mark, 2),
+            `${((Number(t.closed_ms || t.marked_ms) - t.opened_ms) / 1000).toFixed(1)}s`, pnlText(t.pnl)]),
+          d ? "No paper fills for the selected models" : "Paper trade history unavailable");
+      } else {
+        description = "Latest 60 forecasts · class probability and signal outcome · ✓ correct · × incorrect";
+        const labels = ["Down", "Flat", "Up"];
+        const reason = {filled: "filled", occupied: "busy", depth: "thin book", stale: "stale", capacity: "capacity"};
+        table = paperTable(["Forecast · KST", "Mid", ...ids.map(nameTag), "Actual", "Move · bps", "Resolved · KST"],
+          (d?.predictions || []).map(p => {
+            const scored = Number.isInteger(p.actual);
+            const cells = ids.map(k => {
+              const call = p[k];
+              const hit = !scored ? "" : call.class === p.actual ? '<b class="lm-positive">✓</b>' : '<b class="lm-negative">×</b>';
+              const action = call.action ? `${sideText(call.action)} · ${reason[call.execution] || "—"}` : "No signal";
+              return `${hit} ${labels[call.class]} ${pctScore(call.probabilities[call.class])}<small>${action}</small>`;
+            });
+            return [kstClock(p.time_ms), usd(p.mid, 2), ...cells, scored ? labels[p.actual] : p.resolved_ms ? "Missed" : "Pending",
+              scored ? p.move_bps.toFixed(3) : "—", kstClock(p.resolved_ms)];
+          }), "Waiting for the first forecast");
+      }
+      this.setText("historySource", `${heldHistory ? "PAUSED · " : ""}${description} · as of ${formatKstDateTime(last)}`);
+      refs.historyRows.innerHTML = table;
+    }
+
     renderModelClock() {
       const model = this.status?.online_model;
       const observed = timestampMilliseconds(model?.last_observation_timestamp_ms);
@@ -2062,6 +2343,13 @@
       const state = !model ? "WAITING" : stale ? "STALE" : !scoring ? "WAITING" : model.warmup ? "WARMING" : "LEARNING";
       this.setText("modelHeadline", !model || stale ? state : "CONNECTED");
       this.setText("onlineLearningState", state);
+      this.comparisonStale = Boolean(stale);
+      this.renderHistoryHealth();
+      const comparison = model?.comparison;
+      const walletState = !comparison ? "WAITING" : stale ? "STALE"
+        : MODEL_IDS.some(k => comparison.models?.[k]?.marked_ms !== comparison.as_of_ms) ? "MARK DELAYED" : "PAPER ONLY";
+      this.setText("walletState", walletState);
+      this.refs.walletState.className = `lm-badge ${walletState === "PAPER ONLY" ? "pass" : "waiting"}`;
       if (this.refs.onlineLearningState) {
         this.refs.onlineLearningState.className = `lm-badge ${state === "LEARNING" ? "pass" : "waiting"}`;
       }
@@ -2078,7 +2366,7 @@
       const probability = finiteNumber(prediction?.probabilities?.[predicted]);
       this.setText("modelDirection", predicted ? `${predicted.toUpperCase()}${probability === null ? "" : ` · ${(probability * 100).toFixed(1)}%`}` : "—");
       this.setText("onlineAction", !predicted ? "Forecast unavailable" : prediction.action === 0 ? "No paper action"
-        : prediction.action > 0 ? "Paper long" : prediction.action < 0 ? "Paper short" : "Action unavailable");
+        : prediction.action > 0 ? "Long signal" : prediction.action < 0 ? "Short signal" : "Action unavailable");
       const scored = finiteNumber(recent?.labeled_samples);
       const late = finiteNumber(recent?.late_labels);
       const coverage = scored !== null && late !== null && scored + late > 0
@@ -2097,6 +2385,7 @@
 
     renderOnlineModel() {
       this.renderModelClock();
+      this.renderComparison();
       const model = this.status?.online_model;
       if (!model) {
         ["onlineRecorded", "onlineLabels", "onlineAdaptiveAccuracy", "onlineAccuracyDelta",
@@ -2130,10 +2419,10 @@
       this.setText("onlineMajority", pct(model.majority_accuracy));
       this.setText("onlineMajorityHelp", model.majority_class ? `Always predict ${model.majority_class}` : "Waiting for labels");
       this.setText("onlineAdaptiveAccuracy", pct(adaptive.accuracy));
-      this.setText("onlineAccuracyDelta", deltaPp === null ? "—" : `${deltaPp >= 0 ? "+" : ""}${deltaPp.toFixed(2)} pp vs frozen`);
+      this.setText("onlineAccuracyDelta", deltaPp === null ? "—" : `${deltaPp >= 0 ? "+" : ""}${deltaPp.toFixed(2)} pp vs uniform`);
       this.setText("onlineLearningStateHelp", `${displayValue(labels)} labels scored · ${displayValue(pending)} pending · ${displayValue(recorded)} events persisted`);
       if (this.refs.onlineLearningRows) {
-        const rows = [["Frozen baseline", frozen], ["Adaptive online", adaptive]];
+        const rows = [["Frozen baseline · uniform", frozen], ["Adaptive online", adaptive]];
         const baseRate = model.majority_accuracy;
         if (baseRate !== null && baseRate !== undefined) {
           rows.push(["Class base rate", {

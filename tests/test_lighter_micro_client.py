@@ -250,6 +250,13 @@ class LighterMicroClientTests(unittest.TestCase):
         self.assertEqual(status["duplicate_trade_count"], 1)
         self.assertEqual(status["ignored_liquidation_count"], 2)
 
+        prints = self.client.micro_recent_trades(1)
+        self.assertEqual([r["trade_id_str"] for r in prints], ["45"])
+        prints[0]["size"] = -1
+        self.assertGreater(self.client.micro_recent_trades(1)[0]["size"], 0)
+        self.client._micro_connected = False
+        self.assertEqual(self.client.micro_recent_trades(1), [])
+
         bounded = self._connected_client(MICRO_TRADE_ID_LIMIT=2)
         bounded._handle_micro_stream_message(self._book())
         bounded._handle_micro_stream_message({

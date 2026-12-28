@@ -167,3 +167,93 @@ def test_rotation_and_tail_replay_are_bounded(tmp_path, monkeypatch):
     tail = model.backtest(95)
     assert tail["source"]["first_timestamp_ms"] == base + 37_000
     assert tail["samples"] == 90
+
+
+def _comparison(model):
+    return model.status(dashboard=True)["comparison"]
+
+
+def test_matched_forecasts_signal_without_capacity_and_resume_open_wallet(tmp_path):
+    paths = (tmp_path / "model.json", tmp_path / "tape.jsonl")
+    model = LighterOnlineQuoteModel(*paths)
+    model._weights()[2][2] = 3  # Strong up prediction on a buy print
+    model.observe(snapshot(1000, 100))
+    assert _comparison(model)["models"]["adaptive"]["unrealized"] < 0
+    model._weights()[0][2] = 6  # Only adaptive changes to down
+    model.observe(snapshot(2000, 105))
+    assert "comparison" not in model.status()
+    first = _comparison(model)
+    assert first["scored"] == 0 and first["pending"] == 2
+    assert len(first["entry_signals"]) == 4
+    assert first["models"]["adaptive"]["entries"] == 1
+    assert first["models"]["adaptive"]["unrealized"] > 0
+    assert first["models"]["adaptive"]["available"] == 9900
+    assert first["models"]["frozen"]["entries"] == 0
+    assert first["predictions"][0]["adaptive"]["execution"] == "occupied"
+    model.flush()
+    model = LighterOnlineQuoteModel(*paths)
+    assert _comparison(model) == first
+    model.observe(snapshot(6000, 110))
+    report = _comparison(model)
+    assert report["scored"] == 1 and report["predictions"][-1]["actual"] == 2
+    assert report["models"]["adaptive"]["accuracy"] == 1
+    assert report["models"]["adaptive"]["direction_accuracy"] == 1
+    assert report["models"]["frozen"]["direction_accuracy"] is None
+    assert report["models"]["adaptive"]["position"]["side"] == -1
+    assert report["models"]["anchor"]["position"]["side"] == 1
+    assert report["models"]["adaptive"]["trades"][0]["entry"] == 100.01
+    assert abs(report["models"]["adaptive"]["realized"] - (109.99 - 100.01) * 100 / 100.01) < 1e-9
+    model.observe(snapshot(11000, 90))
+    model.observe(snapshot(11000, 500))
+    end = _comparison(model)
+    assert end["models"]["adaptive"]["equity"] > 10000
+    assert end["models"]["anchor"]["equity"] < 10000
+    assert end["models"]["frozen"]["equity"] == 10000
+    assert end["models"]["adaptive"]["trades"][-1]["pnl"] > 0
+    assert end["models"]["adaptive"]["closed"] == 2
+    assert end["curve"][-1]["equity"]["adaptive"] == end["models"]["adaptive"]["equity"]
+    model.flush()
+    assert _comparison(LighterOnlineQuoteModel(*paths)) == end
+
+
+def test_missed_labels_and_delayed_wallet_exit_are_separate(tmp_path):
+    model = LighterOnlineQuoteModel(tmp_path / "model.json", tmp_path / "tape.jsonl")
+    model._weights()[2][2] = 3
+    model.observe(snapshot(1000, 100))
+    model.observe(snapshot(12000, 110), executable=False)
+    report = _comparison(model)
+    assert report["missed"] == 1 and report["scored"] == 0
+    assert report["predictions"][-1]["actual"] is None
+    assert report["predictions"][0]["adaptive"]["execution"] == "stale"
+    assert report["curve"][-1]["equity"]["adaptive"] is None
+    assert report["models"]["adaptive"]["closed"] == 0
+    model.observe(snapshot(13000, 95))
+    trade = _comparison(model)["models"]["adaptive"]["trades"][0]
+    assert trade["late"] and trade["closed_ms"] == 13000 and trade["pnl"] < 0
+
+
+def test_legacy_model_migrates_without_retroactive_wallet_or_lost_updates(tmp_path):
+    paths = (tmp_path / "model.json", tmp_path / "tape.jsonl")
+    model = LighterOnlineQuoteModel(*paths)
+    model._weights()[2][2] = 3
+    model.observe(snapshot(1000, 100), executable=False)
+    model.flush()
+    restored = LighterOnlineQuoteModel(*paths)
+    assert _comparison(restored) is None
+    assert restored.adaptive_weights == model.adaptive_weights
+    restored.observe(snapshot(6000, 102))
+    assert restored.status()["labeled_samples"] == 1
+    report = _comparison(restored)
+    assert report["started_ms"] == 6000 and report["scored"] == 0
+    assert report["models"]["adaptive"]["closed"] == 0
+    for i in range(1, 215):
+        restored.observe(snapshot(6000 + i * 5000, 102 + i * .1))
+    report = _comparison(restored)
+    assert report["models"]["adaptive"]["recent_accuracy"] == 1
+    assert report["models"]["adaptive"]["previous_accuracy"] == 1
+    assert report["scored"] == 214
+    assert len(report["predictions"]) == 60
+    assert len(report["models"]["adaptive"]["trades"]) == 30
+    assert report["models"]["adaptive"]["closed"] == 214
+    report["models"]["adaptive"]["trades"].clear()
+    assert len(_comparison(restored)["models"]["adaptive"]["trades"]) == 30
