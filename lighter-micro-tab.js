@@ -766,19 +766,24 @@
           .lm-wallet-values{display:grid;grid-template-columns:1.3fr 1.05fr 1.05fr 1fr;gap:5px;margin:6px 0;font-size:13px}
           .lm-wallet-values small,.lm-wallet .lm-delayed{display:block}.lm-wallet .lm-delayed{color:#ffbd61}
           .lm-compare-heading{margin:16px 0 8px}.lm-compare-heading h3,.lm-comparison h3{margin:0;font-size:15px}
-          .lm-compare-heading select{background:#162332;border:1px solid #31445c;color:#e4edf6;border-radius:6px;padding:6px 8px;width:auto;font-size:12px}
+          .lm-compare-heading select,.lm-history select{background:#162332;border:1px solid #31445c;color:#e4edf6;border-radius:6px;padding:6px 8px;width:auto;font-size:12px}
           .lm-comparison .lm-columns{margin:8px 0 14px;grid-template-columns:repeat(2,minmax(0,1fr))}
           .lm-comparison .lm-table{font-size:12px;color:#e4edf6}.lm-comparison .lm-table th{color:#a3b9cd}
-          .lm-plot{margin:12px 0;min-height:140px}.lm-plot svg{display:block;width:100%;font-size:10px;fill:#9aaec2}
+          .lm-plot{margin:12px 0;min-height:140px}.lm-plot svg{display:block;width:100%}.lm-plot svg text{font-size:11px;fill:#afc2d7}
           .lm-empty-plot{padding:60px 0;text-align:center;font-size:12px;color:#9aaec2}
-          .lm-history .lm-intervals{flex-wrap:wrap}.lm-history .scroll{margin-top:8px;max-height:310px;overflow:auto;scrollbar-gutter:stable}
+          .lm-history [hidden]{display:none}.lm-history .lm-intervals{flex-wrap:wrap}.lm-history .scroll{margin-top:8px;max-height:310px;overflow:auto;scrollbar-gutter:stable}
           .lm-history .lm-table th{position:sticky;top:0;background:#172534;z-index:1}
           .lm-history .lm-table tbody tr:hover{background:#172534}.lm-history .lm-table td{padding:8px 6px}
           .lm-history .lm-table small{color:#9aaec2;margin-left:5px;font-size:11px}
           .lm-comparison .lm-scoreboard{margin-top:12px}.lm-scoreboard summary{cursor:pointer;font-size:13px;color:#b8d9ff}
           .lm-scoreboard summary+.lm-replay{margin-top:12px}
           @media(max-width:1000px){.lm-comparison .lm-columns{grid-template-columns:1fr}}
-          @media(max-width:600px){.lm-wallet-values{grid-template-columns:1fr 1fr}.lm-wallet-head small{display:block}.lm-history .lm-btn{font-size:11px;padding:7px}.lm-wallet-head>div+div{font-size:11px}}
+          @media(max-width:600px){
+            .lm-comparison .lm-table,.lm-comparison .lm-table th{font-size:11px}.lm-comparison .lm-table td,.lm-comparison .lm-table th{padding:6px 4px}
+            .lm-comparison .lm-table td:first-child,.lm-comparison .lm-table th:first-child{position:sticky;left:0;background:#111923}
+            .lm-comparison .lm-table th:first-child{background:#172534;z-index:2}
+            .lm-comparison .lm-table td:first-child{white-space:normal;min-width:65px}
+            .lm-wallet-values{grid-template-columns:1fr 1fr}.lm-wallet-head small{display:block}.lm-history .lm-btn{font-size:11px;padding:7px}.lm-wallet-head>div+div{font-size:11px}}
           .lm-scoreboard .lm-card{padding:10px}.lm-chart-legend b{color:#e4edf6;margin-left:4px}
           .lm-scoreboard .lm-safeguard{align-items:center;font-size:12px}
           .lm-replay .lm-card,.lm-account-grid .lm-card{min-width:0;overflow-wrap:anywhere}
@@ -880,7 +885,16 @@
                   <button type="button" class="lm-btn lm-interval" data-micro-ref="trades" aria-pressed="false">Paper trades</button>
                   <button type="button" class="lm-btn lm-interval" data-micro-ref="prints" aria-pressed="false">Market tape</button>
                 </div>
-                <button type="button" class="lm-btn" data-micro-ref="holdHistory" aria-pressed="false">Pause history</button>
+                <div class="lm-actions">
+                  <select data-micro-ref="outcomeFilter" aria-label="Prediction history outcomes">
+                    <option value="scored">Scored forecasts</option>
+                    <option value="all">All forecasts</option>
+                    <option value="signals">Signals only</option>
+                    <option value="pending">Pending only</option>
+                    <option value="missed">Missed only</option>
+                  </select>
+                  <button type="button" class="lm-btn" data-micro-ref="holdHistory" aria-pressed="false">Pause history</button>
+                </div>
               </div>
               <div class="lm-source"><b data-micro-ref="historyHealth"></b><span data-micro-ref="historySource"></span></div>
               <div class="scroll" data-micro-ref="historyRows" tabindex="0"></div>
@@ -1030,6 +1044,10 @@
       this.historyView = "predictions";
       this.heldHistory = null;
       this.refs.modelFilter.addEventListener("change", () => this.renderComparison());
+      this.refs.outcomeFilter.addEventListener("change", () => {
+        this.refs.historyRows.scrollTop = 0;
+        this.renderHistory();
+      });
       for (const view of ["predictions", "trades", "prints"]) {
         this.refs[view].addEventListener("click", () => {
           this.historyView = view;
@@ -1289,8 +1307,12 @@
         });
         const ResizeObserverImpl = this.options.ResizeObserver || root.ResizeObserver;
         if (ResizeObserverImpl) {
-          this.resizeObserver = new ResizeObserverImpl(() => this.resizeChart());
+          this.resizeObserver = new ResizeObserverImpl(() => {
+            this.resizeChart();
+            if (this.active) this.renderPaperPlots();
+          });
           this.resizeObserver.observe?.(host);
+          this.resizeObserver.observe?.(this.refs.equityPlot);
         }
         this.setChartError(null);
         return true;
@@ -1798,27 +1820,24 @@
       const signal = controller?.signal || null;
       this.marketRefreshController = controller;
 
-      const task = (async () => {
-        let succeeded = true;
-        for (const [key, request] of this.marketRequests(signal)) {
-          if (signal?.aborted || generation !== this.marketRefreshGeneration
-              || !this.active || this.fullRefreshOwnsMarket) return false;
-          try {
-            const payload = await request();
-            if (signal?.aborted || generation !== this.marketRefreshGeneration
-                || !this.active || this.fullRefreshOwnsMarket) return false;
-            this.applyMarketResponse(key, payload);
-          } catch (error) {
-            if (signal?.aborted || generation !== this.marketRefreshGeneration
-                || !this.active || this.fullRefreshOwnsMarket) return false;
-            if (this[key]) this[key] = {...this[key], stale: true, refresh_pending: false};
-            this.errors[key] = error?.message || String(error || "Unavailable");
-            succeeded = false;
-          }
-          this.renderMarketLiveState(key);
+      // Match activation. Keep one pair in flight and commit each response
+      // independently, even if the other feed is waiting for a timeout.
+      const superseded = () => signal?.aborted || generation !== this.marketRefreshGeneration
+        || !this.active || this.fullRefreshOwnsMarket;
+      const task = Promise.all(this.marketRequests(signal).map(async ([key, request]) => {
+        if (superseded()) return false;
+        try {
+          const payload = await request();
+          if (superseded()) return false;
+          this.applyMarketResponse(key, payload);
+        } catch (error) {
+          if (superseded()) return false;
+          if (this[key]) this[key] = {...this[key], stale: true, refresh_pending: false};
+          this.errors[key] = error?.message || String(error || "Unavailable");
         }
-        return succeeded;
-      })();
+        this.renderMarketLiveState(key);
+        return !this.errors[key];
+      })).then(results => results.every(Boolean));
 
       let trackedTask = null;
       trackedTask = task.finally(() => {
@@ -2228,6 +2247,21 @@
       return MODEL_IDS.includes(selected) ? [selected] : MODEL_IDS;
     }
 
+    renderPaperPlots() {
+      const d = this.status?.online_model?.comparison;
+      if (!d?.curve?.length) return;
+      const ids = this.selectedModels();
+      for (const key of ["equity", "accuracy"]) {
+        const target = this.refs[`${key}Plot`];
+        const width = target.clientWidth;
+        if (target.firstChild && target.curve === d.curve && target.width === width && target.models === ids.join()) continue;
+        target.innerHTML = paperPlot(d, key, ids, width);
+        target.curve = d.curve;
+        target.width = width;
+        target.models = ids.join();
+      }
+    }
+
     renderComparison() {
       const model = this.status?.online_model, d = model?.comparison;
       const refs = this.refs;
@@ -2248,8 +2282,7 @@
       this.setText("comparisonSummary", `Since ${formatKstDateTime(d.started_ms)} · ${d.scored} scored · ${d.pending} pending · ${d.missed} missed`);
       this.setText("equitySummary", `Change from ${usd(d.initial_usd, 0)} · realized + open P&L in USD · ${d.curve.length} marks`);
       this.setText("progressSummary", `Rolling accuracy · last ${Math.min(d.scored, d.window)} labels · adaptive vs launch ${pctDelta(adaptive.recent_accuracy, anchor.recent_accuracy)}`);
-      refs.equityPlot.innerHTML = paperPlot(d, "equity", ids, refs.equityPlot.clientWidth);
-      refs.accuracyPlot.innerHTML = paperPlot(d, "accuracy", ids, refs.accuracyPlot.clientWidth);
+      this.renderPaperPlots();
       refs.equityTable.innerHTML = paperTable(["Model", "Available", "Equity", "Net P&L"], ids.map(k => {
         const w = d.models[k];
         return [nameTag(k), usd(w.available), usd(w.equity), pnlText(w.equity - d.initial_usd)];
@@ -2282,7 +2315,9 @@
         refs[key].setAttribute("aria-pressed", String(key === view));
       }
       const last = view === "prints" ? status?.server_time_ms : d?.as_of_ms;
-      const cache = [status, view, ids.join(), Boolean(heldHistory)];
+      refs.outcomeFilter.hidden = view !== "predictions";
+      const outcome = refs.outcomeFilter.value || "scored";
+      const cache = [status, view, ids.join(), Boolean(heldHistory), outcome];
       if (cache.every((v, i) => v === this.historyRenderKey?.[i])) return;
       this.historyRenderKey = cache;
       let description, table;
@@ -2311,8 +2346,15 @@
         description = "Latest 60 forecasts · class probability and signal outcome · ✓ correct · × incorrect";
         const labels = ["Down", "Flat", "Up"];
         const reason = {filled: "filled", occupied: "busy", depth: "thin book", stale: "stale", capacity: "capacity"};
-        table = paperTable(["Forecast · KST", "Mid", ...ids.map(nameTag), "Actual", "Move · bps", "Resolved · KST"],
-          (d?.predictions || []).map(p => {
+        const visible = (d?.predictions || []).filter(p => {
+          if (outcome === "scored") return Number.isInteger(p.actual);
+          if (outcome === "pending") return !p.resolved_ms;
+          if (outcome === "missed") return p.resolved_ms && p.actual === null;
+          if (outcome === "signals") return ids.some(k => p[k].action);
+          return true;
+        });
+        table = paperTable(["Forecast · KST", "Actual", "Move · bps", ...ids.map(nameTag), "Mid", "Resolved · KST"],
+          visible.map(p => {
             const scored = Number.isInteger(p.actual);
             const cells = ids.map(k => {
               const call = p[k];
@@ -2320,9 +2362,9 @@
               const action = call.action ? `${sideText(call.action)} · ${reason[call.execution] || "—"}` : "No signal";
               return `${hit} ${labels[call.class]} ${pctScore(call.probabilities[call.class])}<small>${action}</small>`;
             });
-            return [kstClock(p.time_ms), usd(p.mid, 2), ...cells, scored ? labels[p.actual] : p.resolved_ms ? "Missed" : "Pending",
-              scored ? p.move_bps.toFixed(3) : "—", kstClock(p.resolved_ms)];
-          }), "Waiting for the first forecast");
+            return [kstClock(p.time_ms), scored ? labels[p.actual] : p.resolved_ms ? "Missed" : "Pending",
+              scored ? p.move_bps.toFixed(3) : "—", ...cells, usd(p.mid, 2), kstClock(p.resolved_ms)];
+          }), d ? "No forecasts match this filter yet" : "Waiting for the first forecast");
       }
       this.setText("historySource", `${heldHistory ? "PAUSED · " : ""}${description} · as of ${formatKstDateTime(last)}`);
       refs.historyRows.innerHTML = table;

@@ -429,9 +429,10 @@ async function run() {
   const normalFastFetch = tab.fetchImpl;
   let releaseFastSnapshot;
   const fastSnapshotReleased = new Promise((resolve) => { releaseFastSnapshot = resolve; });
-  let fastSnapshotStarts = 0;
+  let fastSnapshotStarts = 0, fastStatusStarts = 0;
   let holdFastSnapshot = true;
   tab.fetchImpl = async (url, options) => {
+    if (url.includes("/api/lighter-micro/status")) fastStatusStarts += 1;
     if (holdFastSnapshot && url.includes("/api/lighter-micro/snapshot")) {
       holdFastSnapshot = false;
       fastSnapshotStarts += 1;
@@ -442,6 +443,7 @@ async function run() {
   const firstFastRefresh = tab.refreshMarket();
   const secondFastRefresh = tab.refreshMarket();
   assert.equal(fastSnapshotStarts, 1, "fast market ticks are single-flight");
+  assert.equal(fastStatusStarts, 1, "a slow snapshot cannot delay model status");
   releaseFastSnapshot();
   assert.equal(await firstFastRefresh, true);
   assert.equal(await secondFastRefresh, true);
@@ -522,10 +524,16 @@ async function run() {
   const click = name => tab.refs[name].listeners.get("click")();
   assert.match(tab.refs.wallets.innerHTML, /Frozen at launch/);
   assert.match(tab.refs.wallets.innerHTML, /10,000.2500/);
+  assert.match(tab.refs.historyRows.innerHTML, /No forecasts match/);
+  tab.refs.outcomeFilter.value = "all";
+  tab.refs.outcomeFilter.listeners.get("change")();
   assert.match(tab.refs.historyRows.innerHTML, /Pending/);
   assert.match(tab.refs.historyRows.innerHTML, /busy/);
   assert.match(tab.refs.equityPlot.innerHTML, /<svg/);
   assert.match(tab.refs.accuracyPlot.innerHTML, /64.0%/);
+  tab.refs.equityPlot.clientWidth = 320;
+  tab.renderPaperPlots();
+  assert.match(tab.refs.equityPlot.innerHTML, /viewBox="0 0 320 170"/);
   assert.match(tab.refs.progressNote.textContent, /\+4.0 pp/);
   click("trades");
   assert.match(tab.refs.historyRows.innerHTML, /125.00/);
