@@ -1604,35 +1604,16 @@
           ? this.retryCritical(operation, signal)
           : operation();
 
-        // Price and account data are the critical path. Serialize these calls so
-        // a loaded single-worker backend does not make both requests time out.
-        // Candles go first because they tolerate a three-interval freshness
-        // window; fetching the 15-second account snapshot second keeps both
-        // datasets usable when a cold chart request is slow.
-        if (includeChart && !signal?.aborted) {
-          results.push(await runCritical(() => this.refreshChart({signal})));
-        }
-        if (includeAccount && !signal?.aborted) {
-          results.push(await runCritical(() => this.refreshAccount({signal})));
-        }
-
-        const requests = includeMarket ? this.marketRequests(signal) : [];
-        if (includeReplay) requests.push(["replay", () => this.replayRequest({signal})]);
-
-        // Ancillary L2/status/replay reads are deliberately serialized behind
-        // the critical path. Render each result as it arrives without inventing
-        // replacement values for failed or stale responses.
-        for (const [key, request] of requests) {
-          if (signal?.aborted) {
-            results.push(false);
-            break;
-          }
+        // Each feed has an independent freshness clock and failure state. Do
+        // not let a slow candle/account request prevent the fast L2/status
+        // snapshot from rendering (or vice versa). The backend and browser
+        // both fail closed on stale values, so concurrent reads do not turn a
+        // partial refresh into a trustworthy-looking account or quote.
+        const runPart = async (key, request) => {
+          if (signal?.aborted) return false;
           try {
             const payload = await request();
-            if (signal?.aborted) {
-              results.push(false);
-              break;
-            }
+            if (signal?.aborted) return false;
             if (key === "replay" && !this.completedReplayAvailable(payload)) {
               throw new Error("Replay response did not contain a completed replay");
             }
@@ -1644,19 +1625,31 @@
               this.replayLoading = false;
             }
             this.errors[key] = null;
-            results.push(true);
+            this.renderAll();
+            return true;
           } catch (error) {
-            if (!signal?.aborted) {
-              this[`${key}Loading`] = false;
-              if (key !== "replay" && this[key]) {
-                this[key] = {...this[key], stale: true, refresh_pending: false};
-              }
-              this.errors[key] = error?.message || String(error || "Unavailable");
+            if (signal?.aborted) return false;
+            this[`${key}Loading`] = false;
+            if (key !== "replay" && this[key]) {
+              this[key] = {...this[key], stale: true, refresh_pending: false};
             }
-            results.push(false);
+            this.errors[key] = error?.message || String(error || "Unavailable");
+            this.renderAll();
+            return false;
           }
-          this.renderAll();
+        };
+
+        const parts = [];
+        if (includeChart) {
+          parts.push(runCritical(() => this.refreshChart({signal})));
         }
+        if (includeAccount) {
+          parts.push(runCritical(() => this.refreshAccount({signal})));
+        }
+        const requests = includeMarket ? this.marketRequests(signal) : [];
+        if (includeReplay) requests.push(["replay", () => this.replayRequest({signal})]);
+        requests.forEach(([key, request]) => parts.push(runPart(key, request)));
+        results.push(...await Promise.all(parts));
         return results.every(Boolean);
       })();
 

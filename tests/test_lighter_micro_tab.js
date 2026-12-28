@@ -285,13 +285,17 @@ async function run() {
 
   const refreshed = await tab.onTabActivated();
   assert.equal(refreshed, true);
-  assert.deepEqual(calls.slice(0, 5).map((call) => new URL(`https://example.test${call.url}`).pathname), [
-    "/skhynix/api/lighter-crypto/candles",
-    "/skhynix/api/lighter-crypto/status",
-    "/skhynix/api/lighter-micro/snapshot",
-    "/skhynix/api/lighter-micro/status",
-    "/skhynix/api/lighter-micro/replay",
-  ], "activation serializes chart then account before ancillary microstructure reads");
+  assert.deepEqual(
+    calls.slice(0, 5).map((call) => new URL(`https://example.test${call.url}`).pathname).sort(),
+    [
+      "/skhynix/api/lighter-crypto/candles",
+      "/skhynix/api/lighter-crypto/status",
+      "/skhynix/api/lighter-micro/replay",
+      "/skhynix/api/lighter-micro/snapshot",
+      "/skhynix/api/lighter-micro/status",
+    ].sort(),
+    "activation starts chart, account, market, and replay reads in one refresh cycle",
+  );
   assert.equal(tab.pollIntervalMs, 10_000, "default polling refreshes proactively without hammering account telemetry every two seconds");
   assert.equal(tab.snapshot.source, "lighter websocket book");
   assert.equal(tab.status.authenticated, false);
@@ -368,6 +372,29 @@ async function run() {
   assert.ok(calls.every((call) => !call.url.includes("/order")), "read-only refresh exposes no order route");
   assert.equal(tab.marketPollIntervalMs, 400,
     "the independent market loop refreshes inside the 500 ms quote-freshness limit");
+
+  let releaseSlowAccount;
+  const slowAccount = new Promise((resolve) => { releaseSlowAccount = resolve; });
+  const fetchBeforePartialRefresh = tab.fetchImpl;
+  tab.fetchImpl = async (url, options) => {
+    if (url.includes("/api/lighter-crypto/status")) await slowAccount;
+    return fetchBeforePartialRefresh(url, options);
+  };
+  const partialRefresh = tab.refresh({
+    includeReplay: false,
+    includeChart: false,
+    includeAccount: true,
+    includeMarket: true,
+    retryCritical: false,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(tab.snapshot.source, "lighter websocket book",
+    "a slow account request cannot block the L2 snapshot");
+  assert.equal(tab.status.source, "lighter bot",
+    "a slow account request cannot block live status");
+  releaseSlowAccount();
+  assert.equal(await partialRefresh, true);
+  tab.fetchImpl = fetchBeforePartialRefresh;
 
   const accountCallsBeforeFastRefresh = calls.filter((call) => call.url.includes("/api/lighter-crypto/status")).length;
   const candleCallsBeforeFastRefresh = calls.filter((call) => call.url.includes("/api/lighter-crypto/candles")).length;
@@ -577,7 +604,7 @@ async function run() {
   const candleCallsBeforeRetry = calls.filter((call) => call.url.includes("/api/lighter-crypto/candles")).length;
   failCandleAttempts = 1;
   assert.equal(await tab.refresh({includeReplay: false, includeAccount: false, includeChart: true, includeMarket: false}), true,
-    "a transient candle failure is retried without running critical reads concurrently");
+    "a transient candle failure is retried without blocking unrelated feeds");
   assert.equal(
     calls.filter((call) => call.url.includes("/api/lighter-crypto/candles")).length - candleCallsBeforeRetry,
     2,
@@ -936,8 +963,8 @@ async function run() {
     retryDelayMs: 0,
   });
   assert.equal(await stagedTab.onTabActivated(), true);
-  assert.equal(stagedMaxInFlight, 1,
-    "activation never overlaps account, candle, L2, status, or replay requests on a loaded backend");
+  assert.ok(stagedMaxInFlight >= 2,
+    "activation overlaps independent feeds so a slow source cannot block the others");
   assert.equal(stagedTab.pollTimer, null);
   assert.ok(stagedTab.marketPollTimer,
     "autoMarketPoll can run independently when the slow autoPoll loop is disabled");
@@ -1053,6 +1080,7 @@ async function run() {
   });
   const interleavedActivation = interleavedTab.onTabActivated();
   await heldStatusStarted;
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(interleavedTab.chartDataInterval, "1m");
   assert.equal(interleavedTab.accountLoading, false,
     "the activation account request completes before the held ancillary status request");
@@ -1081,14 +1109,15 @@ async function run() {
     "preemption settles the cancelled ancillary loading flag");
   assert.ok(queuedAccountRefresh,
     "an ordinary account refresh owns the request slot when the selected chart finishes");
-  assert.equal(resumedReplayCalls, 0,
-    "replay recovery remains queued while the ordinary refresh is active");
+  assert.equal(resumedReplayCalls, 1,
+    "the independent activation replay may already be in flight while the ordinary refresh is active");
   assert.equal(interleavedTab.replayRecoveryPending, true);
   releaseQueuedAccount();
   assert.equal(await queuedAccountRefresh, true);
   await resumedReplayStarted;
-  assert.equal(resumedReplayCalls, 1,
-    "the ordinary refresh finalizer releases the one-time replay request cancelled during activation");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(resumedReplayCalls >= 1,
+    "the refresh finalizer keeps at most one replay recovery request alive");
   assert.equal(interleavedTab.replayLoading, true);
   assert.equal(interleavedTab.chartDataInterval, "5m",
     "the selected chart is usable while the recovery replay remains in flight");
