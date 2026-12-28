@@ -49,4 +49,6 @@ backend/lighter_credentials.json
 backend/lighter_bot_state.json
 backend/lighter_crypto_bot_state.json
 backend/lighter_micro_runtime_state.json
+backend/lighter_micro_online_model_state.json
+backend/lighter_micro_online_events.jsonl
 backend/crypto_bot_state.json

@@ -3020,6 +3020,12 @@ async def get_lighter_micro_replay(
 ) -> Dict[str, Any]:
     async with backtest_compute_lock:
         result = await lighter_micro_runtime.replay_async(limit)
+        online_model = getattr(lighter_micro_runtime, "online_model", None)
+        online_model_status = online_model.status() if online_model is not None else None
+        online_model_backtest = (
+            await asyncio.to_thread(online_model.backtest, limit)
+            if online_model is not None else None
+        )
     source_meta = copy.deepcopy(result.get("source") or {})
     timestamp_ms = source_meta.get("latest_timestamp_ms")
     evaluations = copy.deepcopy(result.get("evaluations") or [])
@@ -3066,6 +3072,10 @@ async def get_lighter_micro_replay(
         "trades": copy.deepcopy(result.get("paper_trades") or []),
         "raw_history_persisted": False,
         "replay_scope": "PROSPECTIVE_IN_MEMORY_ONLY",
+        "online_model": online_model_status,
+        "online_model_backtest": online_model_backtest,
+        "model_tape_persisted": bool(online_model_status),
+        "model_tape_scope": "COMPACT_TOP5_BOOK_AND_TRADES_JSONL",
     }
 
 

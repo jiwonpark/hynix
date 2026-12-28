@@ -39,6 +39,7 @@ from .lighter_microstructure import (
     evaluate_execution_safeguards,
     evaluate_exit,
 )
+from .lighter_online_model import LighterOnlineQuoteModel
 
 
 STATE_VERSION = 1
@@ -236,6 +237,10 @@ class LighterMicroRuntime:
         self.client = client
         self.state_path = state_path or Path(__file__).with_name(
             "lighter_micro_runtime_state.json"
+        )
+        self.online_model = LighterOnlineQuoteModel(
+            self.state_path.with_name("lighter_micro_online_model_state.json"),
+            self.state_path.with_name("lighter_micro_online_events.jsonl"),
         )
         self.lock = asyncio.Lock()
         self.entry_config = MicrostructureEntryConfig()
@@ -440,6 +445,7 @@ class LighterMicroRuntime:
 
         if self._dirty:
             self._save()
+        self.online_model.flush()
 
     def update_config(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
         """Validate and atomically persist a partial nested config update."""
@@ -766,6 +772,7 @@ class LighterMicroRuntime:
 
     async def _tick_result(self, include_public_state: bool) -> Dict[str, Any]:
         await self._save_if_due_async()
+        await asyncio.to_thread(self.online_model.flush_if_due)
         return self.public_state() if include_public_state else {}
 
     async def tick(
@@ -829,6 +836,7 @@ class LighterMicroRuntime:
                 self._snapshots.append(snapshot)
                 self._snapshot_metadata.append(copy.deepcopy(metadata))
                 self._latest_snapshot_metadata = metadata
+                self.online_model.observe(snapshot)
                 self._state["recorder_total_snapshots"] += 1
                 self._state["recorder_total_trade_prints"] += len(snapshot.trades)
                 self._state["recorder_truncated_trade_prints"] += int(
@@ -1780,6 +1788,7 @@ class LighterMicroRuntime:
                 "open_positions": len(self._state["paper_positions"]),
                 **self._paper_mark(),
             },
+            "online_model": self.online_model.status(),
             "paper_safeguards": copy.deepcopy(self._latest_safeguards),
             "recorder": {
                 "total_snapshots": self._state["recorder_total_snapshots"],

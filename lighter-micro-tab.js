@@ -706,6 +706,24 @@
             </section>
           </div>
 
+          <section class="lm-panel" style="margin-top:12px" aria-label="Online quote overturn model">
+            <h3>Online quote-overturn model · paper only</h3>
+            <div class="lm-live-note">The model predicts down / flat / up from the current Lighter book and trade tape, then learns only after the future label arrives. No exchange orders are submitted. Backtest numbers compare the frozen baseline with the adaptive model on the persisted tape.</div>
+            <div class="lm-replay">
+              <div class="lm-card"><span>Recorded events</span><strong data-micro-ref="onlineRecorded">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Labeled samples</span><strong data-micro-ref="onlineLabels">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Frozen accuracy</span><strong data-micro-ref="onlineFrozenAccuracy">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Adaptive accuracy</span><strong data-micro-ref="onlineAdaptiveAccuracy">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Accuracy improvement</span><strong data-micro-ref="onlineAccuracyDelta">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Frozen net P&amp;L</span><strong data-micro-ref="onlineFrozenNet">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Adaptive net P&amp;L</span><strong data-micro-ref="onlineAdaptiveNet">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Net improvement</span><strong data-micro-ref="onlineNetDelta">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Current model signal</span><strong data-micro-ref="onlineAction">UNAVAILABLE</strong></div>
+            </div>
+            <div class="lm-source" data-micro-ref="onlineSource">MODEL · source unavailable · time unavailable</div>
+            <div class="lm-source" data-micro-ref="onlineFeatureSource">MODEL FEATURES · unavailable</div>
+          </section>
+
           <section class="lm-panel" style="margin-top:12px" aria-label="Strategy condition status">
             <h3>Strategy conditions</h3>
             <h4>Mandatory derived prerequisite · fixed, cannot be disabled</h4>
@@ -1691,6 +1709,7 @@
       this.renderEntrySignalMarkers();
       this.renderMarket();
       this.renderReplay();
+      this.renderOnlineModel();
       this.renderMandatoryPrerequisites();
       this.renderConditions();
       this.renderFixedAssumptions();
@@ -1774,6 +1793,47 @@
         "replaySource",
         `${sourceLine("PAPER", replaySourcePayload, {stale})}${lifecycle}`,
       );
+    }
+
+    renderOnlineModel() {
+      const statusModel = this.status?.online_model || this.replay?.online_model || null;
+      const backtest = this.replay?.online_model_backtest || null;
+      const model = backtest?.adaptive ? backtest : statusModel;
+      if (!model) {
+        ["onlineRecorded", "onlineLabels", "onlineFrozenAccuracy", "onlineAdaptiveAccuracy",
+          "onlineAccuracyDelta", "onlineFrozenNet", "onlineAdaptiveNet", "onlineNetDelta", "onlineAction"]
+          .forEach((ref) => this.setText(ref, "UNAVAILABLE"));
+        this.setText("onlineSource", "MODEL · no persisted tape or completed labels available");
+        this.setText("onlineFeatureSource", "MODEL FEATURES · unavailable");
+        return;
+      }
+      const frozen = model.frozen || {};
+      const adaptive = model.adaptive || {};
+      const improvement = model.improvement || {};
+      const recorded = statusModel?.recorded_events ?? backtest?.source?.event_count;
+      const labels = backtest?.samples ?? statusModel?.labeled_samples;
+      const pct = (value) => value === null || value === undefined ? "WARMING" : `${(Number(value) * 100).toFixed(2)}%`;
+      const deltaPp = improvement.accuracy_delta_pp;
+      const deltaNet = improvement.net_bps_delta;
+      this.setText("onlineRecorded", displayValue(recorded));
+      this.setText("onlineLabels", displayValue(labels));
+      this.setText("onlineFrozenAccuracy", pct(frozen.accuracy));
+      this.setText("onlineAdaptiveAccuracy", pct(adaptive.accuracy));
+      this.setText("onlineAccuracyDelta", deltaPp === null || deltaPp === undefined ? "WARMING" : `${deltaPp >= 0 ? "+" : ""}${Number(deltaPp).toFixed(2)} pp`);
+      this.setText("onlineFrozenNet", frozen.net_bps === undefined ? "WARMING" : `${Number(frozen.net_bps).toFixed(2)} bps`);
+      this.setText("onlineAdaptiveNet", adaptive.net_bps === undefined ? "WARMING" : `${Number(adaptive.net_bps).toFixed(2)} bps`);
+      this.setText("onlineNetDelta", deltaNet === null || deltaNet === undefined ? "WARMING" : `${deltaNet >= 0 ? "+" : ""}${Number(deltaNet).toFixed(2)} bps`);
+      const prediction = statusModel?.last_prediction;
+      const actionLabel = prediction?.action > 0
+        ? "LONG"
+        : (prediction?.action < 0 ? "SHORT" : (prediction?.class ? prediction.class.toUpperCase() : "WARMING"));
+      this.setText("onlineAction", actionLabel);
+      const source = backtest?.source || statusModel?.tape || statusModel;
+      const horizon = statusModel?.horizon_ms ?? backtest?.source?.horizon_ms;
+      const warmup = backtest?.warmup ?? statusModel?.warmup;
+      const sourceName = source?.type || source?.name || source || "persisted compact tape";
+      this.setText("onlineSource", `${sourceLine("MODEL", {source: sourceName, timestamp_ms: statusModel?.last_update_timestamp_ms}, {stale: false})} · ${horizon ? `${Math.round(Number(horizon) / 1000)}s label horizon` : "horizon unavailable"}${warmup ? " · WARMING" : " · adaptive labels scored"}`);
+      this.setText("onlineFeatureSource", `MODEL FEATURES · ${(statusModel?.features || []).join(" · ") || "unavailable"} · fee 0 bps · spread included`);
     }
 
     paperConditionPayload() {

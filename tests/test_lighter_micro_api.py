@@ -224,6 +224,9 @@ def test_empty_replay_is_explicitly_prospective_and_keeps_streams_distinct(
     assert payload["stale"] is True
     assert payload["source"] == "PROSPECTIVE_IN_MEMORY_L2_TRADES"
     assert payload["raw_history_persisted"] is False
+    assert payload["model_tape_persisted"] is True
+    assert payload["online_model"]["mode"] == "PAPER_ONLY"
+    assert payload["online_model_backtest"]["source"]["persisted"] is True
     assert payload["entry_signals"] == []
     assert payload["fills"] == []
     assert payload["trades"] == []

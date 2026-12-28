@@ -1,0 +1,494 @@
+"""Causal online quote-overturn classifier for the Lighter microstructure lab.
+
+This module is deliberately independent of account state and order execution.
+It records a compact top-of-book/trade feature tape, predicts the next quote
+move, and updates only after the configured future horizon has elapsed.  The
+same tape can be replayed walk-forward to compare a frozen baseline with the
+adaptive classifier without using future features or simulated positions.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import os
+import threading
+import time
+from collections import deque
+from pathlib import Path
+from typing import Any, Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+
+MODEL_VERSION = 1
+CLASS_NAMES = ("down", "flat", "up")
+FEATURE_NAMES = (
+    "depth_imbalance",
+    "microprice_displacement",
+    "trade_flow_imbalance",
+    "spread_bps",
+    "recent_mid_move",
+    "top_size_balance",
+)
+HORIZON_MS = 5_000
+MIN_MOVE_BPS = 0.20
+CONFIDENCE_THRESHOLD = 0.45
+LEARNING_RATE = 0.05
+L2 = 0.0005
+MAX_TAPE_ROWS = 100_000
+MAX_TRADE_ROWS = 50
+TAPE_COMPACTION_BATCH = 1_000
+PERSIST_INTERVAL_SECONDS = 15.0
+
+
+def _finite(value: Any, default: float = 0.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def _softmax(weights: Sequence[Sequence[float]], features: Sequence[float]) -> List[float]:
+    scores = [sum(float(weight) * float(feature) for weight, feature in zip(row, features))
+              for row in weights]
+    maximum = max(scores)
+    exponentials = [math.exp(max(-60.0, min(60.0, score - maximum))) for score in scores]
+    total = sum(exponentials) or 1.0
+    return [value / total for value in exponentials]
+
+
+def _empty_metrics() -> Dict[str, float]:
+    return {
+        "samples": 0,
+        "correct": 0,
+        "brier_sum": 0.0,
+        "net_bps": 0.0,
+        "trades": 0,
+        "wins": 0,
+    }
+
+
+def _copy_weights(weights: Sequence[Sequence[float]]) -> List[List[float]]:
+    return [[float(value) for value in row] for row in weights]
+
+
+def _quote_from_snapshot(snapshot: Any, depth_levels: int = 5) -> Optional[Dict[str, Any]]:
+    bids = sorted(snapshot.bids, key=lambda row: float(row.price), reverse=True)
+    asks = sorted(snapshot.asks, key=lambda row: float(row.price))
+    if not bids or not asks:
+        return None
+    bid = _finite(bids[0].price)
+    ask = _finite(asks[0].price)
+    if bid <= 0 or ask <= bid:
+        return None
+    mid = (bid + ask) / 2.0
+    bid_depth = sum(max(0.0, _finite(level.size)) for level in bids[:depth_levels])
+    ask_depth = sum(max(0.0, _finite(level.size)) for level in asks[:depth_levels])
+    total_depth = bid_depth + ask_depth
+    depth_imbalance = (bid_depth - ask_depth) / total_depth if total_depth else 0.0
+    top_total = max(1e-12, _finite(bids[0].size) + _finite(asks[0].size))
+    microprice = (ask * _finite(bids[0].size) + bid * _finite(asks[0].size)) / top_total
+    flow_buy = sum(max(0.0, _finite(row.size)) for row in snapshot.trades
+                   if str(row.aggressor_side).lower() == "buy")
+    flow_sell = sum(max(0.0, _finite(row.size)) for row in snapshot.trades
+                    if str(row.aggressor_side).lower() == "sell")
+    flow_total = flow_buy + flow_sell
+    return {
+        "timestamp_ms": int(snapshot.timestamp_ms),
+        "sequence": snapshot.sequence,
+        "best_bid": bid,
+        "best_ask": ask,
+        "mid": mid,
+        "spread_bps": (ask - bid) / mid * 10_000.0,
+        "depth_imbalance": depth_imbalance,
+        "microprice_displacement": (microprice - mid) / mid * 10_000.0,
+        "trade_flow_imbalance": (flow_buy - flow_sell) / flow_total if flow_total else 0.0,
+        "flow_buy": flow_buy,
+        "flow_sell": flow_sell,
+        "trade_count": len(snapshot.trades),
+        "top_size_balance": (_finite(bids[0].size) - _finite(asks[0].size)) / top_total,
+        "bids": [[_finite(level.price), _finite(level.size)] for level in bids[:depth_levels]],
+        "asks": [[_finite(level.price), _finite(level.size)] for level in asks[:depth_levels]],
+        "trades": [
+            {
+                "timestamp_ms": int(row.timestamp_ms),
+                "price": _finite(row.price),
+                "size": _finite(row.size),
+                "aggressor_side": str(row.aggressor_side),
+            }
+            for row in snapshot.trades[-MAX_TRADE_ROWS:]
+        ],
+    }
+
+
+def _features(quote: Mapping[str, Any], previous_mid: Optional[float]) -> List[float]:
+    recent_move = 0.0
+    if previous_mid and _finite(previous_mid) > 0:
+        recent_move = (_finite(quote["mid"]) / _finite(previous_mid) - 1.0) * 10_000.0
+    return [
+        max(-1.0, min(1.0, _finite(quote["depth_imbalance"]))),
+        max(-5.0, min(5.0, _finite(quote["microprice_displacement"])) / 5.0),
+        max(-1.0, min(1.0, _finite(quote["trade_flow_imbalance"]))),
+        max(-1.0, min(1.0, _finite(quote["spread_bps"]) / 10.0)),
+        max(-1.0, min(1.0, recent_move / 10.0)),
+        max(-1.0, min(1.0, _finite(quote["top_size_balance"]))),
+    ]
+
+
+def _label(base_mid: float, future_mid: float) -> Tuple[int, float]:
+    move_bps = (future_mid / base_mid - 1.0) * 10_000.0 if base_mid else 0.0
+    if move_bps > MIN_MOVE_BPS:
+        return 2, move_bps
+    if move_bps < -MIN_MOVE_BPS:
+        return 0, move_bps
+    return 1, move_bps
+
+
+def _action(probabilities: Sequence[float]) -> int:
+    best = max(range(len(probabilities)), key=probabilities.__getitem__)
+    if best == 1 or probabilities[best] < CONFIDENCE_THRESHOLD:
+        return 0
+    return 1 if best == 2 else -1
+
+
+def _net_bps(sample: Mapping[str, Any], future: Mapping[str, Any], action: int) -> float:
+    if not action:
+        return 0.0
+    base_bid = _finite(sample.get("best_bid"))
+    base_ask = _finite(sample.get("best_ask"))
+    future_bid = _finite(future.get("best_bid"))
+    future_ask = _finite(future.get("best_ask"))
+    if min(base_bid, base_ask, future_bid, future_ask) <= 0:
+        return 0.0
+    # Lighter exchange fee is configured as zero here. Crossing the bid/ask is
+    # still charged naturally by entering at one touch and exiting at the other.
+    if action > 0:
+        return (future_bid / base_ask - 1.0) * 10_000.0
+    return (base_bid / future_ask - 1.0) * 10_000.0
+
+
+def _score(metrics: Dict[str, float], probabilities: Sequence[float], label: int,
+           sample: Mapping[str, Any], future: Mapping[str, Any]) -> None:
+    metrics["samples"] += 1
+    metrics["correct"] += int(max(range(3), key=probabilities.__getitem__) == label)
+    metrics["brier_sum"] += sum(
+        (float(probability) - (1.0 if index == label else 0.0)) ** 2
+        for index, probability in enumerate(probabilities)
+    )
+    action = _action(probabilities)
+    if action:
+        net = _net_bps(sample, future, action)
+        metrics["trades"] += 1
+        metrics["wins"] += int(net > 0)
+        metrics["net_bps"] += net
+
+
+def _public_metrics(metrics: Mapping[str, float]) -> Dict[str, Any]:
+    samples = int(metrics.get("samples", 0))
+    trades = int(metrics.get("trades", 0))
+    return {
+        "samples": samples,
+        "accuracy": (int(metrics.get("correct", 0)) / samples) if samples else None,
+        "brier": (float(metrics.get("brier_sum", 0.0)) / samples) if samples else None,
+        "net_bps": float(metrics.get("net_bps", 0.0)),
+        "trades": trades,
+        "win_rate": (int(metrics.get("wins", 0)) / trades) if trades else None,
+    }
+
+
+class LighterOnlineQuoteModel:
+    """Online softmax classifier with a persisted compact market-data tape."""
+
+    def __init__(self, state_path: Path, tape_path: Path):
+        self.state_path = Path(state_path)
+        self.tape_path = Path(tape_path)
+        self._lock = threading.RLock()
+        self._dirty = False
+        self._last_persist_monotonic = time.monotonic()
+        self._previous_mid: Optional[float] = None
+        self._pending: Deque[Dict[str, Any]] = deque()
+        self._state = self._default_state()
+        self._load()
+
+    @staticmethod
+    def _default_state() -> Dict[str, Any]:
+        return {
+            "version": MODEL_VERSION,
+            "started_timestamp_ms": None,
+            "last_observation_timestamp_ms": None,
+            "last_update_timestamp_ms": None,
+            "recorded_events": 0,
+            "dropped_events": 0,
+            "adaptive_weights": [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES],
+            "frozen_metrics": _empty_metrics(),
+            "adaptive_metrics": _empty_metrics(),
+            "last_prediction": None,
+        }
+
+    def _load(self) -> None:
+        if self.state_path.exists():
+            try:
+                loaded = json.loads(self.state_path.read_text(encoding="utf-8"))
+                if loaded.get("version") != MODEL_VERSION:
+                    raise ValueError("incompatible online model state")
+                self._state.update(loaded)
+                self._pending.extend(loaded.get("pending") or [])
+                weights = loaded.get("adaptive_weights")
+                if not isinstance(weights, list) or len(weights) != len(CLASS_NAMES):
+                    raise ValueError("adaptive weights have the wrong shape")
+            except Exception:
+                self._state = self._default_state()
+        if self.tape_path.exists():
+            try:
+                with self.tape_path.open("rb") as stream:
+                    stream.seek(0, os.SEEK_END)
+                    if stream.tell():
+                        stream.seek(max(0, stream.tell() - 16_384))
+                        tail = stream.read().splitlines()
+                        if tail:
+                            row = json.loads(tail[-1].decode("utf-8"))
+                            self._previous_mid = _finite(row.get("mid")) or None
+            except Exception:
+                self._previous_mid = None
+
+    @property
+    def adaptive_weights(self) -> List[List[float]]:
+        return _copy_weights(self._state["adaptive_weights"])
+
+    def _weights(self) -> List[List[float]]:
+        return self._state["adaptive_weights"]
+
+    def _predict(self, weights: Sequence[Sequence[float]], features: Sequence[float]) -> List[float]:
+        return _softmax(weights, features)
+
+    def _update(self, features: Sequence[float], label: int) -> None:
+        weights = self._weights()
+        probabilities = self._predict(weights, features)
+        for klass, row in enumerate(weights):
+            error = (1.0 if klass == label else 0.0) - probabilities[klass]
+            for index, feature in enumerate(features):
+                row[index] = float(row[index]) + LEARNING_RATE * (
+                    error * float(feature) - L2 * float(row[index])
+                )
+
+    def _mature(self, future: Mapping[str, Any]) -> None:
+        now = int(future["timestamp_ms"])
+        while self._pending and now - int(self._pending[0]["timestamp_ms"]) >= HORIZON_MS:
+            sample = self._pending.popleft()
+            label, move_bps = _label(_finite(sample["mid"]), _finite(future["mid"]))
+            _score(self._state["frozen_metrics"], sample["frozen_probabilities"], label, sample, future)
+            _score(self._state["adaptive_metrics"], sample["adaptive_probabilities"], label, sample, future)
+            self._update(sample["features"], label)
+            self._state["last_update_timestamp_ms"] = now
+            sample["label"] = CLASS_NAMES[label]
+            sample["move_bps"] = move_bps
+            self._dirty = True
+
+    def _append_tape(self, quote: Mapping[str, Any], features: Sequence[float]) -> None:
+        if int(self._state.get("recorded_events", 0)) >= MAX_TAPE_ROWS + TAPE_COMPACTION_BATCH:
+            retained = self._read_tape(MAX_TAPE_ROWS - TAPE_COMPACTION_BATCH)
+            temporary = self.tape_path.with_name(self.tape_path.name + ".tmp")
+            with temporary.open("w", encoding="utf-8") as stream:
+                for old_row in retained:
+                    stream.write(json.dumps(old_row, separators=(",", ":"), allow_nan=False) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            temporary.replace(self.tape_path)
+            self._state["recorded_events"] = len(retained)
+            self._state["dropped_events"] = int(self._state.get("dropped_events", 0)) + TAPE_COMPACTION_BATCH
+        self.tape_path.parent.mkdir(parents=True, exist_ok=True)
+        row = dict(quote)
+        row["features"] = [float(value) for value in features]
+        with self.tape_path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n")
+        self._state["recorded_events"] = int(self._state.get("recorded_events", 0)) + 1
+
+    def observe(self, snapshot: Any) -> Dict[str, Any]:
+        """Record one causal snapshot, score matured labels, then issue a forecast."""
+
+        with self._lock:
+            quote = _quote_from_snapshot(snapshot)
+            if quote is None:
+                return self.status()
+            self._mature(quote)
+            features = _features(quote, self._previous_mid)
+            frozen_probabilities = self._predict(
+                [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES], features
+            )
+            adaptive_probabilities = self._predict(self._weights(), features)
+            best_class = max(range(3), key=adaptive_probabilities.__getitem__)
+            self._pending.append({
+                "timestamp_ms": quote["timestamp_ms"],
+                "mid": quote["mid"],
+                "best_bid": quote["best_bid"],
+                "best_ask": quote["best_ask"],
+                "features": features,
+                "frozen_probabilities": frozen_probabilities,
+                "adaptive_probabilities": adaptive_probabilities,
+            })
+            self._append_tape(quote, features)
+            if self._state["started_timestamp_ms"] is None:
+                self._state["started_timestamp_ms"] = quote["timestamp_ms"]
+            self._state["last_observation_timestamp_ms"] = quote["timestamp_ms"]
+            self._state["last_prediction"] = {
+                "timestamp_ms": quote["timestamp_ms"],
+                "class": CLASS_NAMES[best_class],
+                "action": _action(adaptive_probabilities),
+                "probabilities": {
+                    name: float(probability)
+                    for name, probability in zip(CLASS_NAMES, adaptive_probabilities)
+                },
+            }
+            self._previous_mid = quote["mid"]
+            self._dirty = True
+            return self.status()
+
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            frozen = _public_metrics(self._state["frozen_metrics"])
+            adaptive = _public_metrics(self._state["adaptive_metrics"])
+            samples = min(frozen["samples"], adaptive["samples"])
+            return {
+                "name": "online_quote_overturn",
+                "version": MODEL_VERSION,
+                "mode": "PAPER_ONLY",
+                "source": "LIGHTER_PUBLIC_WS_ORDER_BOOK_TRADE",
+                "features": list(FEATURE_NAMES),
+                "classes": list(CLASS_NAMES),
+                "horizon_ms": HORIZON_MS,
+                "min_move_bps": MIN_MOVE_BPS,
+                "confidence_threshold": CONFIDENCE_THRESHOLD,
+                "exchange_fee_bps": 0.0,
+                "spread_included": True,
+                "recorded_events": int(self._state.get("recorded_events", 0)),
+                "dropped_events": int(self._state.get("dropped_events", 0)),
+                "pending_labels": len(self._pending),
+                "labeled_samples": samples,
+                "last_observation_timestamp_ms": self._state.get("last_observation_timestamp_ms"),
+                "last_update_timestamp_ms": self._state.get("last_update_timestamp_ms"),
+                "last_prediction": copy.deepcopy(self._state.get("last_prediction")),
+                "frozen": frozen,
+                "adaptive": adaptive,
+                "improvement": {
+                    "accuracy_delta_pp": (
+                        (adaptive["accuracy"] - frozen["accuracy"]) * 100.0
+                        if adaptive["accuracy"] is not None and frozen["accuracy"] is not None else None
+                    ),
+                    "brier_delta": (
+                        frozen["brier"] - adaptive["brier"]
+                        if adaptive["brier"] is not None and frozen["brier"] is not None else None
+                    ),
+                    "net_bps_delta": adaptive["net_bps"] - frozen["net_bps"],
+                },
+                "warmup": samples < 20,
+                "tape": {
+                    "persisted": True,
+                    "format": "compact_top5_book_and_trades_jsonl",
+                    "backtest_limit": MAX_TAPE_ROWS,
+                },
+            }
+
+    def _read_tape(self, limit: int) -> List[Dict[str, Any]]:
+        if not self.tape_path.exists():
+            return []
+        rows: Deque[Dict[str, Any]] = deque(maxlen=max(1, min(MAX_TAPE_ROWS, int(limit))))
+        with self.tape_path.open("r", encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(row, dict) and row.get("features"):
+                    rows.append(row)
+        return list(rows)
+
+    @staticmethod
+    def _backtest_rows(rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+        frozen_weights = [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES]
+        adaptive_weights = [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES]
+        frozen_metrics = _empty_metrics()
+        adaptive_metrics = _empty_metrics()
+        pending: Deque[Dict[str, Any]] = deque()
+
+        def update(features: Sequence[float], label: int) -> None:
+            probabilities = _softmax(adaptive_weights, features)
+            for klass, row in enumerate(adaptive_weights):
+                error = (1.0 if klass == label else 0.0) - probabilities[klass]
+                for index, feature in enumerate(features):
+                    row[index] += LEARNING_RATE * (error * float(feature) - L2 * row[index])
+
+        for row in rows:
+            timestamp = int(row["timestamp_ms"])
+            while pending and timestamp - int(pending[0]["timestamp_ms"]) >= HORIZON_MS:
+                sample = pending.popleft()
+                label, _ = _label(_finite(sample["mid"]), _finite(row["mid"]))
+                _score(frozen_metrics, sample["frozen_probabilities"], label, sample, row)
+                _score(adaptive_metrics, sample["adaptive_probabilities"], label, sample, row)
+                update(sample["features"], label)
+            features = [float(value) for value in row["features"]]
+            pending.append({
+                "timestamp_ms": timestamp,
+                "mid": _finite(row["mid"]),
+                "best_bid": _finite(row.get("best_bid")),
+                "best_ask": _finite(row.get("best_ask")),
+                "features": features,
+                "frozen_probabilities": _softmax(frozen_weights, features),
+                "adaptive_probabilities": _softmax(adaptive_weights, features),
+            })
+        return {
+            "samples": min(int(frozen_metrics["samples"]), int(adaptive_metrics["samples"])),
+            "frozen": _public_metrics(frozen_metrics),
+            "adaptive": _public_metrics(adaptive_metrics),
+            "improvement": {
+                "accuracy_delta_pp": (
+                    (_public_metrics(adaptive_metrics)["accuracy"] - _public_metrics(frozen_metrics)["accuracy"]) * 100.0
+                    if frozen_metrics["samples"] and adaptive_metrics["samples"] else None
+                ),
+                "brier_delta": (
+                    _public_metrics(frozen_metrics)["brier"] - _public_metrics(adaptive_metrics)["brier"]
+                    if frozen_metrics["samples"] and adaptive_metrics["samples"] else None
+                ),
+                "net_bps_delta": adaptive_metrics["net_bps"] - frozen_metrics["net_bps"],
+            },
+            "warmup": min(int(frozen_metrics["samples"]), int(adaptive_metrics["samples"])) < 20,
+        }
+
+    def backtest(self, limit: int = MAX_TAPE_ROWS) -> Dict[str, Any]:
+        with self._lock:
+            rows = self._read_tape(limit)
+            result = self._backtest_rows(rows)
+            result["source"] = {
+                "type": "PERSISTED_COMPACT_L2_TRADE_TAPE",
+                "persisted": True,
+                "event_count": len(rows),
+                "first_timestamp_ms": rows[0]["timestamp_ms"] if rows else None,
+                "latest_timestamp_ms": rows[-1]["timestamp_ms"] if rows else None,
+                "horizon_ms": HORIZON_MS,
+            }
+            return result
+
+    def _save(self) -> None:
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        document = copy.deepcopy(self._state)
+        document["pending"] = list(self._pending)
+        temporary = self.state_path.with_name(self.state_path.name + ".tmp")
+        temporary.write_text(json.dumps(document, separators=(",", ":"), allow_nan=False), encoding="utf-8")
+        with temporary.open("rb") as stream:
+            os.fsync(stream.fileno())
+        temporary.replace(self.state_path)
+        self._dirty = False
+        self._last_persist_monotonic = time.monotonic()
+
+    def flush_if_due(self) -> None:
+        with self._lock:
+            if self._dirty and time.monotonic() - self._last_persist_monotonic >= PERSIST_INTERVAL_SECONDS:
+                self._save()
+
+    def flush(self) -> None:
+        with self._lock:
+            if self._dirty:
+                self._save()
+
+
+__all__ = ["LighterOnlineQuoteModel"]
