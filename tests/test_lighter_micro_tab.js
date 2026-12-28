@@ -319,7 +319,7 @@ async function run() {
   assert.equal(tab.refs.trades.textContent, "0");
   assert.equal(tab.refs.onlineLearningState.textContent, "LEARNING");
   assert.match(tab.refs.onlineLearningStateHelp.textContent, /36 labels scored · 2 pending · 42 events persisted/);
-  assert.equal(tab.refs.onlineLearningBadge.textContent, "LEARNING");
+  assert.equal(tab.refs.modelHeadline.textContent, "CONNECTED");
   assert.match(tab.refs.onlineLearningRows.innerHTML, /Frozen baseline/);
   assert.match(tab.refs.onlineLearningRows.innerHTML, /Adaptive online/);
   assert.match(tab.refs.onlineLearningRows.innerHTML, /57\.00%/);
@@ -1013,6 +1013,21 @@ async function run() {
     "autoMarketPoll can run independently when the slow autoPoll loop is disabled");
   stagedTab.destroy();
   assert.equal(stagedTab.marketPollTimer, null, "destroy cleans the independent market timer");
+
+  const startupTab = new LighterMicroTab(new FakeHost(), {
+    fetchImpl, apiPrefix: "/skhynix", autoPoll: false, autoFreshness: false,
+    chartLibrary, storage, wallNowProvider: () => wallNow, retryDelayMs: 0,
+  });
+  failReplay = true;
+  assert.equal(await startupTab.onTabActivated(), false);
+  assert.equal(startupTab.replayRecoveryPending, true);
+  failReplay = false;
+  await startupTab.refresh({includeReplay: false, includeMarket: false, includeChart: false});
+  await startupTab.refreshPromise;
+  assert.equal(startupTab.completedReplayAvailable(), true);
+  assert.equal(startupTab.errors.replay, null);
+  assert.equal(startupTab.replayRecoveryPending, false);
+  startupTab.destroy();
 
   const interleavedStorageValues = new Map();
   const interleavedStorage = {

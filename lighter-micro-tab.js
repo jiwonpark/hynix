@@ -513,7 +513,7 @@
 
   function usdDisplay(value) {
     const numeric = finiteNumber(value);
-    return numeric === null ? "UNAVAILABLE" : `$${numeric.toFixed(2)} USD`;
+    return numeric === null ? "UNAVAILABLE" : `$${numeric.toFixed(numeric && Math.abs(numeric) < 1 ? 6 : 2)} USD`;
   }
 
   function signedUsdDisplay(value) {
@@ -637,6 +637,7 @@
           .lighterMicroTerminal{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#e4edf6;background:#0b1017;padding:18px 3vw 36px;box-sizing:border-box;font-variant-numeric:tabular-nums}
           .lighterMicroTerminal *{box-sizing:border-box}.lm-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap;margin-bottom:14px;border-bottom:1px solid #253242;padding-bottom:15px}
           .lm-head h2{font-size:24px;letter-spacing:-.5px;margin:0}.lm-kicker{font-size:11px;letter-spacing:1px;color:#76baff;font-weight:700;margin-bottom:4px}.lm-sub{font-size:12px;color:#9aaec2;margin:4px 0 0}.lm-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+          .lighterMicroTerminal .lm-btn{width:auto;min-width:0}
           .lm-btn{border:1px solid #31445c;background:#162332;color:#76baff;border-radius:6px;padding:7px 11px;font-weight:700;cursor:pointer}.lm-btn:hover{color:#fff}.lm-btn:disabled{opacity:.45;cursor:not-allowed}
           .lm-btn-primary{background:#294565;color:#fff;border-color:#5285b7}.lm-pill{font-size:11px;font-weight:800;border-radius:5px;letter-spacing:1px;padding:5px 8px;background:#123832;color:#6de6c3;border:1px solid #226354}
           .lm-pill.editing{background:#45232e;color:#ffbd61;border-color:#84522a}.lm-source{font-size:11px;color:#9aaec2;margin-top:6px}.lm-error{font-size:12px;color:#ff8188;min-height:18px;margin:4px 0 8px}
@@ -732,8 +733,8 @@
               <div class="lm-card"><span>Missed</span><strong data-micro-ref="onlineLate">—</strong><small data-micro-ref="onlineLifetimeCoverage"></small></div>
             </div>
             <div class="lm-safeguard" aria-label="Online learning status">
-              <div><strong data-micro-ref="onlineLearningState">WAITING</strong><small data-micro-ref="onlineLearningStateHelp">No causal labels have been scored yet</small></div>
-              <span class="lm-badge waiting" data-micro-ref="onlineLearningBadge">WAITING</span>
+              <small data-micro-ref="onlineLearningStateHelp">Waiting for the first outcome</small>
+              <strong class="lm-badge waiting" data-micro-ref="onlineLearningState">WAITING</strong>
             </div>
             <div class="scroll" style="margin-top:10px">
               <table class="lm-table" aria-label="Frozen versus adaptive learning results">
@@ -743,7 +744,7 @@
             </div>
             <div class="lm-live-note">The first valid book 5–10 seconds later determines the outcome. Pending forecasts are excluded from coverage. Scores sum overlapping paper actions after crossing the spread. The strategy replay has its own account.</div>
             <div class="lm-source" data-micro-ref="onlineSource">MODEL · source unavailable · time unavailable</div>
-            <div class="lm-source" data-micro-ref="onlineFeatureSource">MODEL FEATURES · unavailable</div>
+            <details><summary class="lm-source" style="cursor:pointer">Model inputs and costs</summary><div class="lm-source" data-micro-ref="onlineFeatureSource">MODEL FEATURES · unavailable</div></details>
           </section>
 
           </div>
@@ -1496,7 +1497,7 @@
       const interval = this.interval;
       const request = ++this.chartRequest;
       const path = `${this.endpoints.candles}${this.endpoints.candles.includes("?") ? "&" : "?"}symbol=BTC&interval=${encodeURIComponent(interval)}&limit=180`;
-      this.chartLoading = true;
+      this.chartLoading = !options.background || this.chartIsStale();
       if (this.errors.chart || this.chartPayload || this.bars.length) {
         this.renderChartMeta();
       } else {
@@ -1775,7 +1776,7 @@
 
         const parts = [];
         if (includeChart) {
-          parts.push(runCritical(() => this.refreshChart({signal})));
+          parts.push(runCritical(() => this.refreshChart({signal, background: options.background})));
         }
         if (includeAccount) {
           parts.push(runCritical(() => this.refreshAccount({signal})));
@@ -1923,8 +1924,8 @@
         return;
       }
       target.innerHTML = levels.map((level, index) => `<tr class="lm-${side}">
-        <td>${index + 1}</td><td>${escapeHtml(displayValue(level.price, {digits: 8}))}</td>
-        <td>${escapeHtml(displayValue(level.size, {digits: 8}))}</td><td>${escapeHtml(displayValue(level.cumulative, {digits: 8}))}</td>
+        <td>${index + 1}</td><td>${escapeHtml(displayValue(level.price, {digits: 2}))}</td>
+        <td>${escapeHtml(displayValue(level.size, {digits: 5}))}</td><td>${escapeHtml(displayValue(level.cumulative, {digits: 5}))}</td>
       </tr>`).join("");
     }
 
@@ -2059,11 +2060,10 @@
       const scoring = updated !== null && now - updated <= horizon + (model?.max_label_lag_ms ?? 5000)
         && updated <= now + FUTURE_TIMESTAMP_TOLERANCE_MS;
       const state = !model ? "WAITING" : stale ? "STALE" : !scoring ? "WAITING" : model.warmup ? "WARMING" : "LEARNING";
-      this.setText("modelHeadline", state);
+      this.setText("modelHeadline", !model || stale ? state : "CONNECTED");
       this.setText("onlineLearningState", state);
-      this.setText("onlineLearningBadge", state);
-      if (this.refs.onlineLearningBadge) {
-        this.refs.onlineLearningBadge.className = `lm-badge ${state === "LEARNING" ? "pass" : "waiting"}`;
+      if (this.refs.onlineLearningState) {
+        this.refs.onlineLearningState.className = `lm-badge ${state === "LEARNING" ? "pass" : "waiting"}`;
       }
       this.setText("modelObservationAge", age === null || age < -FUTURE_TIMESTAMP_TOLERANCE_MS
         ? "—" : `${(Math.max(0, age) / 1000).toFixed(1)}s ago`);
@@ -2488,7 +2488,9 @@
         if (this.active && !this.refreshing && !this.intervalChartController) {
           this.refresh({
             includeReplay: false,
-            includeChart: this.chartIsStale(),
+            background: true,
+            includeChart: this.chartIsStale() || this.wallNow() >=
+              (this.bars.at(-1)?.time + INTERVAL_SECONDS[this.interval]) * 1000,
             includeAccount: true,
             includeMarket: false,
             retryCritical: false,
@@ -2622,6 +2624,9 @@
       } catch (error) {
         if (replayController?.signal?.aborted || !this.active) return result;
         this.errors.replay = error?.message || String(error || "Unavailable");
+        // Retry the initial replay once after the next healthy refresh.
+        // A failed explicit rerun keeps its previous results and error.
+        this.replayRecoveryPending = !this.completedReplayAvailable();
       } finally {
         if (this.replayController === replayController) {
           this.replayController = null;
