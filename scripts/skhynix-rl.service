@@ -19,6 +19,7 @@ CapabilityBoundingSet=
 Nice=4
 MemoryMax=96M
 CPUQuota=35%
+CPUQuotaPeriodSec=1s
 StateDirectory=skhynix-rl
 StateDirectoryMode=0700
 RuntimeDirectory=skhynix-rl

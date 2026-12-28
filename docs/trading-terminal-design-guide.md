@@ -1043,7 +1043,8 @@ slow, new fills are included in the next snapshot after that write finishes.
 Clean shutdown waits for pending writes and saves the final state. A restart
 restores the learners and wallets and waits for fresh data. Replacing this worker only
 requires restarting `skhynix-rl`. The trading daemon imports none of its code.
-The unit limits this worker to 35% of one CPU and 96 MiB. Nice 4 leaves it
+The unit limits this worker to 35% of one CPU and 96 MiB. It can use up to
+350 ms of CPU time per second to drain short trade bursts. Nice 4 leaves it
 below the trading daemon in scheduling priority. Run `systemctl daemon-reload`
 after replacing the unit, before restarting the paper worker.
 Use `scripts/deploy_frontend.sh stream-rl.html` for the page.
