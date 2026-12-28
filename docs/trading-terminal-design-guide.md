@@ -987,9 +987,14 @@ fresh data resumes. The page labels snapshots older than five seconds as stale.
 
 The WebSocket reader timestamps frames as they arrive. One model thread consumes
 them in order, in batches of up to 32. It evaluates each event separately with
-its receipt time. A queue overflow at 512 packets discards the backlog. A packet
-waiting over one second is dropped. Either breaks the sequence and cancels pending
-execution. The next fresh sequence must warm up again. Trade and closed-candle
+its receipt time. If processing trails receipt by more than one second, the
+dashboard reports that the worker is catching up and withholds the live quote
+and wallet marks. A complete buffered sequence can still drive the paper
+simulation in order, under the original receipt and execution clocks. Never
+use later quotes to fill historical orders. Overflow at 512 packets discards
+the backlog. A packet waiting over five seconds is dropped. Either event breaks
+the sequence and cancels pending execution. The next fresh sequence must warm
+up again. Trade and closed-candle
 timestamps still have a two-second age limit at receipt. An isolated late event
 or trade ID gap resets the sequence on the current socket. Reconnect on transport
 failure, invalid stream envelopes or a stalled channel (3 seconds for depth, 4
@@ -997,7 +1002,8 @@ for closed candles and 60 for trades). Duplicate IDs and stale timestamps do not
 extend these deadlines. Retry delays double from one second to a maximum of 30.
 
 The public JSON `feed` field reports process-local reconnects, reset reasons,
-discarded queue packets, latest and maximum queue delays and the latest exchange
+discarded queue packets, packets replayed after one second (`buffered`),
+latest and maximum queue delays and the latest exchange
 trade and candle ages at receipt. Values reset when the worker starts. The older
 `gaps` counter also includes skipped execution quotes and spans restarts.
 Rolling forecast AUCs are cached in memory until the next scored outcome for

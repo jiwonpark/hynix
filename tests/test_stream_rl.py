@@ -1148,20 +1148,51 @@ def test_overload_cancels_pending_orders_and_never_retimestamps_depth(tmp_path, 
     exp.ingest(trade(1, 6030), 6030)
     writer = feed.Checkpoints(tmp_path / "state.json")
     worker = feed.Worker(exp, writer, tmp_path / "public.json")
-    monkeypatch.setattr(feed, "now_ms", lambda: 7300)
+    monkeypatch.setattr(feed, "now_ms", lambda: 11300)
     try:
-        worker.process([feed.Packet(6200, depth(2))])
+        worker.process([feed.Packet(6200, depth(2)), feed.Packet(6250, depth(3))])
         assert not exp.pending and not exp.online.count and not exp.book_ms
         assert worker.health["resets"] == {"queue delay": 1}
         for i in range(6):
-            feed.offer(inbox, feed.Packet(7110 + i, depth(3 + i)))
+            feed.offer(inbox, feed.Packet(11110 + i, depth(4 + i)))
         worker.process([inbox.get_nowait() for _ in range(inbox.qsize())])
-        assert exp.book_ms == 7115 and exp.data["books"] == 2
-        assert worker.health["discarded"] == 6
+        assert exp.book_ms == 11115 and exp.data["books"] == 2
+        assert worker.health["discarded"] == 7
         assert worker.health["resets"]["queue overflow"] == 1
-        assert exp.waiting(7300) and not exp.online.count
+        assert exp.waiting(11300) and not exp.online.count
     finally:
         writer.close(exp)
+
+
+def test_timely_burst_replays_causally_while_live_display_waits(tmp_path, monkeypatch):
+    from research.stream_rl import feed
+
+    direct, buffered = warm(), warm()
+    writer = feed.Checkpoints(tmp_path / "state.json")
+    worker = feed.Worker(buffered, writer, tmp_path / "public.json")
+    packets = [feed.Packet(6030, trade(1, 6020)), feed.Packet(6129, depth(2)),
+               feed.Packet(6130, depth(3, 101, 101.02)), feed.Packet(6320, depth(4, 109, 109.02))]
+    try:
+        monkeypatch.setattr(feed, "now_ms", lambda: 7840)
+        worker.process(packets[:2])
+        assert not buffered.online.count
+        snap = json.loads(worker.public.read_text())
+        assert snap["waiting"].startswith("Catching up") and snap["mid"] is None
+        assert snap["ms"] == 6129 and snap["online"]["equity"] is None
+        worker.process(packets[2:])
+        for packet in packets:
+            direct.ingest(packet.message, packet.ms)
+        assert buffered.checkpoint() == direct.checkpoint()
+        assert buffered.online.fills[0]["ms"] == 6130
+        assert buffered.online.fills[0]["price"] == pytest.approx(101.02)
+        worker.process([feed.Packet(7020, candle(6))])
+        snap = json.loads(worker.public.read_text())
+        assert not snap["waiting"] and snap["ms"] == 7020
+        assert snap["feed"]["buffered"] == 4 and not snap["feed"]["discarded"]
+        worker.process([feed.Packet(7090, trade(2, 4000))])
+        assert worker.health["resets"] == {"late trade": 1}
+    finally:
+        writer.close(buffered)
 
 
 def test_reader_keeps_receiving_while_model_is_busy_and_detects_stall(monkeypatch):

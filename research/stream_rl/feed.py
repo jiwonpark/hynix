@@ -81,9 +81,10 @@ class Checkpoints:
 
 
 # Keep wall-clock receipt times independent of neural inference, scoring and
-# serialization. Drop overlong backlogs before they can produce any paper fills.
+# serialization. Live presentation and bounded in-order replay are separate.
 QUEUE_LIMIT = 512
-MAX_QUEUE_MS = 1000
+LIVE_QUEUE_MS = 1000
+MAX_QUEUE_MS = 5000
 STALL_MS = {BOOK: 3000, BAR: 4000, TRADE: 60000}
 
 
@@ -170,10 +171,15 @@ class Worker:
         self.checkpoints = checkpoints
         self.public = public
         self.last_publish = 0
+        self.expired = False
+        self.catching_up = False
         self.health = dict(started_ms=now_ms(), reconnects=0, discarded=0,
-                           max_queue_ms=0, resets={}, last_reset=None)
+                           max_queue_ms=0, buffered=0, resets={}, last_reset=None)
 
     def publish(self, now, error=""):
+        self.catching_up = not error and now_ms() - now > LIVE_QUEUE_MS
+        if self.catching_up:
+            error = "Catching up on buffered market data"
         snapshot = self.exp.snapshot(now, error)
         snapshot["feed"] = self.health
         write_atomic(self.public, encode(snapshot))
@@ -206,8 +212,16 @@ class Worker:
             self.health["max_queue_ms"] = max(lag, self.health["max_queue_ms"])
             if not 0 <= lag <= MAX_QUEUE_MS:
                 self.health["discarded"] += 1
-                self.invalidate(packet, "queue delay", lag)
+                if not self.expired:
+                    self.invalidate(packet, "queue delay", lag)
+                self.expired = True
                 continue
+            self.expired = False
+            # A complete burst may have arrived on time even if inference ran
+            # behind it. Replay each frame against the same earlier frames, at
+            # its actual receipt time. Never advance the clock to a later quote.
+            if lag > LIVE_QUEUE_MS:
+                self.health["buffered"] += 1
             msg = packet.message
             age = None
             try:
@@ -234,7 +248,9 @@ class Worker:
         # Publish only once when draining a burst. Keep the original receipt
         # time, so delayed snapshots cannot make an old quote look fresh.
         last = batch[-1]
-        if last.ms - self.last_publish >= 950:
+        behind = now_ms() - last.ms > LIVE_QUEUE_MS
+        if not last.error and (behind != self.catching_up or
+                               not behind and last.ms - self.last_publish >= 950):
             self.publish(last.ms)
 
 
