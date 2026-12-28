@@ -50,6 +50,18 @@ past L2. A configuration change or explicit rerun must causally reevaluate retai
 snapshots with the current settings instead of returning signals calculated under
 an older configuration.
 
+The Order-Flow Lab collector owns one public BTC socket on a dedicated event
+loop. It targets a 500 ms sample interval and uses only trades received by the
+book timestamp. The first valid book 5–10 seconds later resolves each forecast.
+With no book in that window, the next observation counts a miss and skips the
+weight update. Coverage divides scored forecasts by scored plus missed forecasts.
+Show the latest five minutes of resolutions since collector startup separately
+from persisted totals. A gap in observations makes the forecast stale even when
+the last measured coverage was high. The paper model's overlapping action scores
+are distinct from the simulated account in the strategy replay. The dashboard
+requests a compact replay with every signal, fill and trade and just the latest
+condition evaluation. The default API retains all evaluations.
+
 The Order-Flow Lab candle caption follows the latest candle open, not the
 response cache. Label the chart `STALE` when that open is missing or older than
 three selected intervals. The shared candle route sets `stale` while a refresh

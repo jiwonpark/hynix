@@ -511,6 +511,21 @@ class LighterMicroClientTests(unittest.TestCase):
             self.client._micro_stream_fairness_due(1, budget)
         )
 
+    def test_eviction_outside_lookback_does_not_block_a_busy_tape(self):
+        self.client.MICRO_TRADE_BUFFER_LIMIT = 2
+        self.client._begin_micro_connection()
+        self._ready(lookback_ms=1_000)
+        def publish(n):
+            self.client._handle_micro_stream_message({
+                "type": "update/trade", "channel": "trade:1", "nonce": n,
+                "trades": [self._trade(str(n))], "liquidation_trades": [],
+            })
+        publish(21)
+        self.client._micro_trades[1][0]["received_at_ms"] -= 10_000
+        publish(22)
+        publish(23)
+        self.assertEqual(len(self._snapshot(lookback_ms=1_000)["trades"]), 2)
+
     def test_status_exposes_ages_counters_warmup_and_buffer_overflow(self):
         client = self._connected_client(MICRO_TRADE_BUFFER_LIMIT=2)
         client._handle_micro_stream_message(self._book())

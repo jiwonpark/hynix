@@ -15,6 +15,7 @@ import copy
 import json
 import math
 import os
+import shutil
 import threading
 import time
 from collections import deque
@@ -46,7 +47,8 @@ LEARNING_RATE = 0.05
 L2 = 0.0005
 MAX_TAPE_ROWS = 100_000
 MAX_TRADE_ROWS = 50
-TAPE_COMPACTION_BATCH = 1_000
+TAPE_COMPACTION_BATCH = 10_000
+RECENT_WINDOW_MS = 300_000
 PERSIST_INTERVAL_SECONDS = 15.0
 
 
@@ -98,9 +100,11 @@ def _quote_from_snapshot(snapshot: Any, depth_levels: int = 5) -> Optional[Dict[
     depth_imbalance = (bid_depth - ask_depth) / total_depth if total_depth else 0.0
     top_total = max(1e-12, _finite(bids[0].size) + _finite(asks[0].size))
     microprice = (ask * _finite(bids[0].size) + bid * _finite(asks[0].size)) / top_total
-    flow_buy = sum(max(0.0, _finite(row.size)) for row in snapshot.trades
+    # The latest trade may have arrived after the book we are predicting from.
+    trades = [row for row in snapshot.trades if row.timestamp_ms <= snapshot.timestamp_ms]
+    flow_buy = sum(max(0.0, _finite(row.size)) for row in trades
                    if str(row.aggressor_side).lower() == "buy")
-    flow_sell = sum(max(0.0, _finite(row.size)) for row in snapshot.trades
+    flow_sell = sum(max(0.0, _finite(row.size)) for row in trades
                     if str(row.aggressor_side).lower() == "sell")
     flow_total = flow_buy + flow_sell
     return {
@@ -115,7 +119,7 @@ def _quote_from_snapshot(snapshot: Any, depth_levels: int = 5) -> Optional[Dict[
         "trade_flow_imbalance": (flow_buy - flow_sell) / flow_total if flow_total else 0.0,
         "flow_buy": flow_buy,
         "flow_sell": flow_sell,
-        "trade_count": len(snapshot.trades),
+        "trade_count": len(trades),
         "top_size_balance": (_finite(bids[0].size) - _finite(asks[0].size)) / top_total,
         "bids": [[_finite(level.price), _finite(level.size)] for level in bids[:depth_levels]],
         "asks": [[_finite(level.price), _finite(level.size)] for level in asks[:depth_levels]],
@@ -126,7 +130,7 @@ def _quote_from_snapshot(snapshot: Any, depth_levels: int = 5) -> Optional[Dict[
                 "size": _finite(row.size),
                 "aggressor_side": str(row.aggressor_side),
             }
-            for row in snapshot.trades[-MAX_TRADE_ROWS:]
+            for row in trades[-MAX_TRADE_ROWS:]
         ],
     }
 
@@ -252,6 +256,7 @@ class LighterOnlineQuoteModel:
         self._previous_mid: Optional[float] = None
         self._pending: Deque[Dict[str, Any]] = deque()
         self._state = self._default_state()
+        self._recent: Deque[Tuple[int, int, int]] = deque()
         self._load()
 
     @staticmethod
@@ -327,7 +332,11 @@ class LighterOnlineQuoteModel:
                 )
 
     def _mature(self, future: Mapping[str, Any]) -> None:
-        ready, late = _pop_mature(self._pending, int(future["timestamp_ms"]))
+        now = int(future["timestamp_ms"])
+        ready, late = _pop_mature(self._pending, now)
+        self._recent.append((now, len(ready), late))
+        while self._recent and self._recent[0][0] <= now - RECENT_WINDOW_MS:
+            self._recent.popleft()
         if late:
             self._state["late_labels"] = int(self._state.get("late_labels") or 0) + late
             self._dirty = True
@@ -347,16 +356,17 @@ class LighterOnlineQuoteModel:
 
     def _append_tape(self, quote: Mapping[str, Any], features: Sequence[float]) -> None:
         if int(self._state.get("recorded_events", 0)) >= MAX_TAPE_ROWS + TAPE_COMPACTION_BATCH:
-            retained = self._read_tape(MAX_TAPE_ROWS - TAPE_COMPACTION_BATCH)
+            # Copy raw lines, not 100k decoded order books in RAM.
             temporary = self.tape_path.with_name(self.tape_path.name + ".tmp")
-            with temporary.open("w", encoding="utf-8") as stream:
-                for old_row in retained:
-                    stream.write(json.dumps(old_row, separators=(",", ":"), allow_nan=False) + "\n")
+            with self.tape_path.open("rb") as source, temporary.open("wb") as stream:
+                for _ in range(TAPE_COMPACTION_BATCH):
+                    source.readline()
+                shutil.copyfileobj(source, stream, length=1024 * 1024)
                 stream.flush()
                 os.fsync(stream.fileno())
             temporary.replace(self.tape_path)
-            self._state["recorded_events"] = len(retained)
-            self._state["dropped_events"] = int(self._state.get("dropped_events", 0)) + TAPE_COMPACTION_BATCH
+            self._state["recorded_events"] -= TAPE_COMPACTION_BATCH
+            self._state["dropped_events"] += TAPE_COMPACTION_BATCH
         self.tape_path.parent.mkdir(parents=True, exist_ok=True)
         row = dict(quote)
         row["features"] = [float(value) for value in features]
@@ -374,8 +384,10 @@ class LighterOnlineQuoteModel:
             previous = self._state.get("last_observation_timestamp_ms")
             if previous is not None and int(quote["timestamp_ms"]) <= int(previous):
                 return self.status()
-            self._mature(quote)
             features = _features(quote, self._previous_mid)
+            # A failed append must not score or enqueue the same quote twice.
+            self._append_tape(quote, features)
+            self._mature(quote)
             frozen_probabilities = self._predict(
                 [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES], features
             )
@@ -390,7 +402,6 @@ class LighterOnlineQuoteModel:
                 "frozen_probabilities": frozen_probabilities,
                 "adaptive_probabilities": adaptive_probabilities,
             })
-            self._append_tape(quote, features)
             if self._state["started_timestamp_ms"] is None:
                 self._state["started_timestamp_ms"] = quote["timestamp_ms"]
             self._state["last_observation_timestamp_ms"] = quote["timestamp_ms"]
@@ -414,7 +425,16 @@ class LighterOnlineQuoteModel:
             samples = min(frozen["samples"], adaptive["samples"])
             counts = [int(value) for value in _label_counts(self._state)]
             majority_class, majority_accuracy = _majority(counts)
+            cutoff = int(time.time() * 1000) - RECENT_WINDOW_MS
+            recent = [row for row in self._recent if row[0] > cutoff]
             return {
+                "recent": {
+                    "window_ms": RECENT_WINDOW_MS,
+                    "observations": len(recent),
+                    "labeled_samples": sum(row[1] for row in recent),
+                    "late_labels": sum(row[2] for row in recent),
+                    "max_gap_ms": max((b[0] - a[0] for a, b in zip(recent, recent[1:])), default=None),
+                },
                 "name": "online_quote_overturn",
                 "version": MODEL_VERSION,
                 "mode": "PAPER_ONLY",
@@ -465,16 +485,34 @@ class LighterOnlineQuoteModel:
     def _read_tape(self, limit: int) -> List[Dict[str, Any]]:
         if not self.tape_path.exists():
             return []
-        rows: Deque[Dict[str, Any]] = deque(maxlen=max(1, min(MAX_TAPE_ROWS, int(limit))))
-        with self.tape_path.open("r", encoding="utf-8") as stream:
-            for line in stream:
-                try:
-                    row = json.loads(line)
-                except (TypeError, ValueError):
-                    continue
-                if isinstance(row, dict) and row.get("features"):
-                    rows.append(row)
-        return list(rows)
+        # Read a fixed prefix boundary on one inode. Concurrent appends and
+        # atomic rotation cannot extend this replay or block the collector.
+        count = max(1, min(MAX_TAPE_ROWS, int(limit)))
+        rows = []
+        with self.tape_path.open("rb") as stream:
+            end = stream.seek(0, os.SEEK_END)
+            remainder = b""
+            while end and len(rows) < count:
+                start = max(0, end - 65_536)
+                stream.seek(start)
+                lines = (stream.read(end - start) + remainder).split(b"\n")
+                end = start
+                remainder = lines.pop(0) if start else b""
+                for line in reversed(lines):
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except (TypeError, ValueError):
+                        continue
+                    if (isinstance(row, dict) and row.get("features")
+                            and all(key in row for key in ("timestamp_ms", "mid", "best_bid", "best_ask"))):
+                        rows.append({key: row[key] for key in
+                                     ("timestamp_ms", "mid", "best_bid", "best_ask", "features")})
+                        if len(rows) == count:
+                            break
+        rows.reverse()
+        return rows
 
     @staticmethod
     def _backtest_rows(rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -540,19 +578,18 @@ class LighterOnlineQuoteModel:
         }
 
     def backtest(self, limit: int = MAX_TAPE_ROWS) -> Dict[str, Any]:
-        with self._lock:
-            rows = self._read_tape(limit)
-            result = self._backtest_rows(rows)
-            result["source"] = {
-                "type": "PERSISTED_COMPACT_L2_TRADE_TAPE",
-                "persisted": True,
-                "event_count": len(rows),
-                "first_timestamp_ms": rows[0]["timestamp_ms"] if rows else None,
-                "latest_timestamp_ms": rows[-1]["timestamp_ms"] if rows else None,
-                "horizon_ms": HORIZON_MS,
-                "max_label_lag_ms": MAX_LABEL_LAG_MS,
-            }
-            return result
+        rows = self._read_tape(limit)
+        result = self._backtest_rows(rows)
+        result["source"] = {
+            "type": "PERSISTED_COMPACT_L2_TRADE_TAPE",
+            "persisted": True,
+            "event_count": len(rows),
+            "first_timestamp_ms": rows[0]["timestamp_ms"] if rows else None,
+            "latest_timestamp_ms": rows[-1]["timestamp_ms"] if rows else None,
+            "horizon_ms": HORIZON_MS,
+            "max_label_lag_ms": MAX_LABEL_LAG_MS,
+        }
+        return result
 
     def _save(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)

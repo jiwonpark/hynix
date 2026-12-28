@@ -16,10 +16,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
 import math
 import os
+import threading
 import time
 from collections import deque
+from concurrent.futures import Future
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, Mapping, Optional, Sequence, Tuple, Type, TypeVar
@@ -45,6 +48,8 @@ from .lighter_online_model import (
 )
 
 
+logger = logging.getLogger(__name__)
+
 STATE_VERSION = 1
 PAYLOAD_QUOTE_STALE = "payload quote is stale"
 STREAM_QUOTE_STALE = "current stream quote is stale"
@@ -54,6 +59,7 @@ SUPPORTED_MARKETS = {"BTC": 1}
 ENTRY_SIGNAL_LIMIT = 1_000
 PAPER_HISTORY_LIMIT = 1_000
 PERSIST_INTERVAL_SECONDS = 15.0
+MODEL_SAMPLE_SECONDS = 0.5
 MAX_REPLAY_LIMIT = 2_000
 MAX_RAW_SNAPSHOT_HISTORY = 1_000
 MAX_TRADE_PRINTS_PER_SNAPSHOT = 1_000
@@ -249,6 +255,9 @@ class LighterMicroRuntime:
             self.state_path.with_name("lighter_micro_online_events.jsonl"),
         )
         self.lock = asyncio.Lock()
+        self._collector: Optional[threading.Thread] = None
+        self._collector_stop = threading.Event()
+        self._collector_error: Optional[str] = None
         self.entry_config = MicrostructureEntryConfig()
         self.exit_config = MicrostructureExitConfig()
         self.runtime_config = MicroRuntimeConfig()
@@ -312,7 +321,9 @@ class LighterMicroRuntime:
         return {
             "version": STATE_VERSION,
             "config": self.config,
-            "state": copy.deepcopy(self._state),
+            # _save runs under the runtime lock or after shutdown. Encoding
+            # directly avoids duplicating thousands of immutable history rows.
+            "state": self._state,
             "live_armed": False,
         }
 
@@ -404,15 +415,9 @@ class LighterMicroRuntime:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.state_path.with_name(f"{self.state_path.name}.tmp")
         with open(temporary, "w", encoding="utf-8") as stream:
-            json.dump(
-                self._persistent_document(),
-                stream,
-                # This is machine-owned state, not a user-facing artifact.
-                # Compact encoding materially shortens the GIL-held JSON phase
-                # for bounded 1,000-row signal/fill histories.
-                separators=(",", ":"),
-                allow_nan=False,
-            )
+            stream.write(json.dumps(
+                self._persistent_document(), separators=(",", ":"), allow_nan=False,
+            ))
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(self.state_path)
@@ -520,6 +525,11 @@ class LighterMicroRuntime:
             row
             for row in (payload.get("trades") or ())
             if isinstance(row, Mapping)
+        ]
+        # Later prints must not crowd causal trades out of a bounded snapshot.
+        raw_trades = [
+            row for row in raw_trades
+            if row.get("received_at_ms") is None or _timestamp_ms(row["received_at_ms"]) <= timestamp_ms
         ]
         retained_trade_rows = raw_trades[
             -int(self.runtime_config.max_trade_prints_per_snapshot) :
@@ -778,7 +788,8 @@ class LighterMicroRuntime:
 
     async def _tick_result(self, include_public_state: bool) -> Dict[str, Any]:
         await self._save_if_due_async()
-        await asyncio.to_thread(self.online_model.flush_if_due)
+        if self._collector is None:
+            await asyncio.to_thread(self.online_model.flush_if_due)
         return self.public_state() if include_public_state else {}
 
     def _model_quote_acceptable(self, metadata: Mapping[str, Any]) -> bool:
@@ -803,6 +814,68 @@ class LighterMicroRuntime:
             return False
         self.online_model.observe(snapshot)
         return True
+
+    async def start_collector(self) -> None:
+        """Own the public socket and model on one loop independent of API stalls."""
+        if self._collector is not None:
+            return
+        ready = Future()
+        self._collector_stop.clear()
+
+        def run():
+            try:
+                asyncio.run(self._collect(ready))
+            except Exception as error:
+                self._collector_error = str(error)[:200]
+                if not ready.done():
+                    ready.set_exception(error)
+                logger.exception("Lighter paper collector stopped")
+
+        self._collector = threading.Thread(target=run, name="lighter-btc-feed", daemon=True)
+        self._collector.start()
+        await asyncio.wrap_future(ready)
+
+    async def stop_collector(self) -> None:
+        if self._collector is not None:
+            self._collector_stop.set()
+            await asyncio.to_thread(self._collector.join)
+            self._collector = None
+
+    async def _collect(self, ready: Future) -> None:
+        try:
+            await self.client.start_micro_streams([self.runtime_config.market_id])
+            ready.set_result(None)
+            while not self._collector_stop.is_set():
+                start = time.monotonic()
+                try:
+                    entry = self.entry_config
+                    payload = await self.client.micro_market_snapshot(
+                        self.runtime_config.market_id, 5,
+                        max(entry.trade_flow_lookback_ms, entry.momentum_lookback_ms),
+                        max_quote_age_ms=MODEL_OBSERVE_MAX_AGE_MS,
+                    )
+                    snapshot, metadata = self._parse_snapshot(payload)
+                    exchange_ms = metadata.get("exchange_timestamp_ms")
+                    # Buffered messages must not become fresh training data
+                    # merely because the socket has resumed draining.
+                    if exchange_ms and abs(snapshot.timestamp_ms - exchange_ms) > 1_000:
+                        raise RuntimeError("Book exchange time differs from receipt by over 1s")
+                    if not self._observe_model_quote(snapshot, metadata):
+                        raise RuntimeError("Book or trade stream failed validation")
+                    self._collector_error = None
+                except RuntimeError as error:
+                    self._collector_error = str(error)[:200]
+                except Exception as error:
+                    self._collector_error = str(error)[:200]
+                    logger.exception("Lighter paper observation failed")
+                try:
+                    self.online_model.flush_if_due()
+                except OSError as error:
+                    self._collector_error = str(error)[:200]
+                    logger.exception("Lighter model checkpoint failed")
+                await asyncio.sleep(max(0.01, MODEL_SAMPLE_SECONDS - (time.monotonic() - start)))
+        finally:
+            await self.client.stop_micro_streams()
 
     async def tick(
         self,
@@ -851,7 +924,8 @@ class LighterMicroRuntime:
                     # A book that is only past the execution freshness gate can
                     # still be a causal 5 second training quote. Strategy
                     # signals, fills, and safeguards stay rejected below.
-                    self._observe_model_quote(snapshot, metadata)
+                    if self._collector is None:
+                        self._observe_model_quote(snapshot, metadata)
                     self._reject_feed_snapshot(
                         snapshot,
                         metadata,
@@ -873,7 +947,8 @@ class LighterMicroRuntime:
                 self._snapshots.append(snapshot)
                 self._snapshot_metadata.append(copy.deepcopy(metadata))
                 self._latest_snapshot_metadata = metadata
-                self._observe_model_quote(snapshot, metadata)
+                if self._collector is None:
+                    self._observe_model_quote(snapshot, metadata)
                 self._state["recorder_total_snapshots"] += 1
                 self._state["recorder_total_trade_prints"] += len(snapshot.trades)
                 self._state["recorder_truncated_trade_prints"] += int(
@@ -1516,7 +1591,7 @@ class LighterMicroRuntime:
             "equity_usd": equity,
         }
 
-    def replay(self, limit: int = 500) -> Dict[str, Any]:
+    def replay(self, limit: int = 500, *, compact: bool = False) -> Dict[str, Any]:
         """Causally rerun retained snapshots using the *current* configuration.
 
         Replay starts from a clean paper account and never mutates or persists
@@ -1566,6 +1641,8 @@ class LighterMicroRuntime:
                 snapshot, snapshot_metadata
             )
             if not feed_ready:
+                if compact and index + 1 < len(snapshots):
+                    continue
                 entry_evaluation = simulation._unavailable_entry_evaluation(
                     snapshot, integrity_reasons
                 )
@@ -1674,6 +1751,10 @@ class LighterMicroRuntime:
                     int(entry_evaluation["candidate_side"]),
                     entry_evaluation,
                 )
+            # Dashboard needs only the latest verdict. Keep evaluating every
+            # snapshot and retain the full signal, fill and trade streams.
+            if compact and index + 1 < len(snapshots):
+                continue
             _, exit_placeholders = simulation._condition_placeholders()
             for detail in exit_placeholders.values():
                 detail["source_timestamp_ms"] = snapshot.timestamp_ms
@@ -1736,7 +1817,7 @@ class LighterMicroRuntime:
             },
         }
 
-    async def replay_async(self, limit: int = 500) -> Dict[str, Any]:
+    async def replay_async(self, limit: int = 500, *, compact: bool = False) -> Dict[str, Any]:
         """Capture recorder state briefly, then replay off-loop without pausing it."""
 
         captured = object.__new__(type(self))
@@ -1750,9 +1831,11 @@ class LighterMicroRuntime:
                 maxlen=self.runtime_config.raw_snapshot_history_limit,
             )
             captured._snapshot_metadata = deque(
-                (copy.deepcopy(row) for row in self._snapshot_metadata),
+                self._snapshot_metadata,
                 maxlen=self.runtime_config.raw_snapshot_history_limit,
             )
+        if compact:
+            return await asyncio.to_thread(captured.replay, limit, compact=True)
         return await asyncio.to_thread(captured.replay, limit)
 
     def public_state(self, *, include_history: bool = True) -> Dict[str, Any]:
@@ -1825,7 +1908,12 @@ class LighterMicroRuntime:
                 "open_positions": len(self._state["paper_positions"]),
                 **self._paper_mark(),
             },
-            "online_model": self.online_model.status(),
+            "online_model": {
+                **self.online_model.status(),
+                "collector_active": self._collector is not None and self._collector.is_alive(),
+                "collector_error": self._collector_error,
+                "sample_interval_ms": int(MODEL_SAMPLE_SECONDS * 1000),
+            },
             "paper_safeguards": copy.deepcopy(self._latest_safeguards),
             "recorder": {
                 "total_snapshots": self._state["recorder_total_snapshots"],

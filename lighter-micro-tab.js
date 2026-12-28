@@ -38,7 +38,7 @@
   const DEFAULT_ENDPOINTS = Object.freeze({
     snapshot: "/api/lighter-micro/snapshot",
     status: "/api/lighter-micro/status",
-    replay: "/api/lighter-micro/replay?limit=500",
+    replay: "/api/lighter-micro/replay?limit=500&compact=true",
     config: "/api/lighter-micro/config",
     account: "/api/lighter-micro/account?symbol=BTC",
     candles: "/api/lighter-crypto/candles",
@@ -653,14 +653,26 @@
           .lm-chart-head{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}.lm-intervals{display:flex;gap:5px}.lm-interval.active,.lm-interval[aria-pressed=true]{background:#294565;color:#fff;border-color:#5285b7}.lm-chart-host{height:340px;min-height:260px;width:100%;position:relative;margin-top:8px}.lm-chart-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:10px;color:#9aaec2;margin-top:6px}.lm-chart-legend i{display:inline-block;width:16px;height:2px;vertical-align:middle;margin-right:4px}.lm-account-stale{background:#33261b}.lm-position-side.long{color:#42d6ac}.lm-position-side.short{color:#ff8188}
           .lm-assumption-groups{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.lm-assumption-group{border:1px solid #253242;border-radius:6px;padding:10px;background:#101e2c}.lm-assumption-group h4{margin:0 0 6px}.lm-assumption-row{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid #253242;font-size:11px}.lm-assumption-row:last-child{border-bottom:0}.lm-assumption-row span{color:#9aaec2}.lm-assumption-row strong{text-align:right}.lm-assumption-detail{display:block;color:#9aaec2;font-weight:400;margin-top:2px}.lm-mandatory-note{font-size:11px;color:#ffd79f;background:#33261b;border-radius:6px;padding:8px;margin:6px 0}.lm-model-banner{display:grid;grid-template-columns:minmax(0,1.7fr) repeat(3,minmax(130px,1fr));gap:10px;margin:14px 0}.lm-model-banner>div{background:#111923;border:1px solid #253242;border-radius:10px;padding:12px}.lm-model-banner .lm-model-primary{background:#101e2c;border-color:#31445c}.lm-eyebrow{display:block;color:#9aaec2;font-size:10px;letter-spacing:.08em;text-transform:uppercase}.lm-model-banner strong{display:block;font-size:20px;margin-top:4px}.lm-model-banner small{display:block;color:#9aaec2;margin-top:3px}.lm-paper-stats{grid-template-columns:repeat(4,minmax(130px,1fr));margin-top:10px}.lm-ledger{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}.lm-ledger .scroll{max-height:260px;overflow:auto}.lm-positive{color:#42d6ac}.lm-negative{color:#ff8188}.lm-muted{color:#9aaec2}
           @media(max-width:1000px){.lm-grid{grid-template-columns:repeat(2,minmax(130px,1fr))}.lm-columns,.lm-ledger{grid-template-columns:1fr}.lm-replay{grid-template-columns:repeat(2,1fr)}.lm-assumption-groups{grid-template-columns:1fr}.lm-model-banner{grid-template-columns:repeat(2,minmax(130px,1fr))}.lm-model-banner .lm-model-primary{grid-column:1/-1}}
-          @media(max-width:600px){.lighterMicroTerminal{padding:12px}.lm-grid,.lm-ladders,.lm-model-banner{grid-template-columns:1fr}.lm-account-grid,.lm-paper-stats{grid-template-columns:repeat(2,1fr)}.lm-control-row{grid-template-columns:1fr 70px}.lm-control-row .lm-threshold{grid-column:1/-1}.lm-chart-host{height:290px}}
+          .lighterMicroTerminal .lm-panel,.lighterMicroTerminal .lm-grid>*,.lm-ledger>div,.lm-ladders>div{min-width:0;overflow-x:auto}
+          .lighterMicroTerminal .scroll{overflow-x:auto}.lighterMicroTerminal .lm-error:empty{display:none}
+          .lighterMicroTerminal .lm-source,.lighterMicroTerminal .lm-card,.lm-model-banner>div{overflow-wrap:anywhere}
+          .lm-model-banner{grid-template-columns:1.3fr 1fr 1fr 1fr}.lm-model-banner strong{letter-spacing:-.02em}
+          .lm-model-banner small,.lm-live-note,.lm-source{line-height:1.5}.lm-model-banner small{font-size:12px}
+          .lm-model-banner progress[hidden]{display:none}.lm-model-banner progress{display:block;height:6px;width:100%;accent-color:#42d6ac;margin-top:8px}
+          .lm-scoreboard .lm-replay{grid-template-columns:repeat(2,minmax(0,1fr))}
+          .lm-scoreboard .lm-card{padding:10px}.lm-chart-legend b{color:#e4edf6;margin-left:4px}
+          .lm-scoreboard .lm-safeguard{align-items:center;font-size:12px}
+          .lm-replay .lm-card,.lm-account-grid .lm-card{min-width:0;overflow-wrap:anywhere}
+          .lm-replay .lm-card strong,.lm-account-grid .lm-card strong{font-size:16px}
+          @media(max-width:1150px){.lm-model-banner,.lm-account-grid,.lm-replay{grid-template-columns:repeat(2,minmax(0,1fr))}.lm-model-banner .lm-model-primary{grid-column:auto}}
+          @media(max-width:600px){.lighterMicroTerminal{padding:10px}.lm-grid,.lm-ladders{grid-template-columns:1fr}.lm-model-banner strong{font-size:17px}.lm-panel{padding:10px}.lm-model-banner>div{padding:9px}.lm-model-banner small{font-size:11px}.lm-account-grid,.lm-paper-stats{grid-template-columns:repeat(2,1fr)}.lm-control-row{grid-template-columns:1fr 70px}.lm-control-row .lm-threshold{grid-column:1/-1}.lm-chart-host{height:290px}}
         </style>
         <section class="lighterMicroTerminal" data-micro-ref="terminal" aria-label="Real-time Lighter paper learning terminal">
           <header class="lm-head">
             <div>
-              <div class="lm-kicker">HYPERION // LIGHTER ORDER-FLOW ENGINE</div>
-              <h2>Real-time Lighter Learning</h2>
-              <p class="lm-sub">BTC / USDC · public L2 + trade tape · paper experiment only · no exchange orders</p>
+              <div class="lm-kicker">LIGHTER  /  ORDER-FLOW LAB</div>
+              <h2>BTC price prediction</h2>
+              <p class="lm-sub">BTC / USDC · live book and trades · paper only</p>
               <div class="lm-source" data-micro-ref="marketSource">MARKET · source unavailable · time unavailable</div>
             </div>
             <div class="lm-actions">
@@ -677,33 +689,71 @@
 
           <div class="lm-model-banner" aria-label="Real-time paper model status">
             <div class="lm-model-primary">
-              <span class="lm-eyebrow">Learning status</span>
+              <span class="lm-eyebrow">Collector · last 5 minutes</span>
               <strong data-micro-ref="modelHeadline">WAITING</strong>
-              <small data-micro-ref="modelHeadlineHelp">Waiting for the causal L2/tape model</small>
+              <small data-micro-ref="modelHeadlineHelp">Waiting for a validated book</small>
             </div>
-            <div><span class="lm-eyebrow">Current preference</span><strong data-micro-ref="onlineAction">UNAVAILABLE</strong><small>Paper action only</small></div>
-            <div><span class="lm-eyebrow">Label horizon</span><strong data-micro-ref="modelHorizon">UNAVAILABLE</strong><small>Late labels are dropped</small></div>
-            <div><span class="lm-eyebrow">Last observation</span><strong data-micro-ref="modelObservation">UNAVAILABLE</strong><small data-micro-ref="modelObservationAge">Source time unavailable</small></div>
+            <div>
+              <span class="lm-eyebrow">Label coverage · last 5 minutes</span>
+              <strong data-micro-ref="recentCoverage">—</strong>
+              <progress max="100" value="0" aria-label="Recent label coverage" data-micro-ref="coverageBar" hidden></progress>
+              <small data-micro-ref="recentCounts">Waiting for outcomes</small>
+            </div>
+            <div>
+              <span class="lm-eyebrow"><span data-micro-ref="modelHorizon">5s</span> forecast · paper only</span>
+              <strong data-micro-ref="modelDirection">—</strong>
+              <small data-micro-ref="onlineAction">Waiting for a forecast</small>
+            </div>
+            <div>
+              <span class="lm-eyebrow">Latest book used</span>
+              <strong data-micro-ref="modelObservationAge">—</strong>
+              <small data-micro-ref="modelObservation">Source time unavailable</small>
+            </div>
           </div>
 
-          <section class="lm-panel" aria-label="Lighter paper account summary">
-            <div class="lm-chart-head"><h3>Original run · Lighter paper account</h3><span class="lm-pill">PAPER ONLY</span></div>
-            <div class="lm-grid lm-paper-stats">
-              <div class="lm-card"><span>Starting equity</span><strong data-micro-ref="paperInitial">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Current equity</span><strong data-micro-ref="paperEquity">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Net P&amp;L</span><strong data-micro-ref="paperNet">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Open P&amp;L</span><strong data-micro-ref="paperOpenPnl">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Realized P&amp;L</span><strong data-micro-ref="paperRealized">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Fees</span><strong data-micro-ref="paperFees">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Win rate</span><strong data-micro-ref="paperWinRate">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Open positions</span><strong data-micro-ref="paperOpenPositions">UNAVAILABLE</strong></div>
+          <div class="lm-columns">
+            <section class="lm-panel" aria-label="BTC price chart">
+              <div class="lm-chart-head"><h3>BTC price · Lighter candles</h3><div class="lm-intervals" role="group" aria-label="BTC candle interval">
+                <button class="lm-btn lm-interval" type="button" data-micro-interval="1m" aria-pressed="false">1m</button>
+                <button class="lm-btn lm-interval" type="button" data-micro-interval="5m" aria-pressed="false">5m</button>
+                <button class="lm-btn lm-interval" type="button" data-micro-interval="15m" aria-pressed="false">15m</button>
+              </div></div>
+              <div id="lighterMicro_chartHost" class="lm-chart-host" data-micro-ref="chartHost" aria-label="BTC price with MA7 and MA24 and replay entry-signal markers"></div>
+              <div class="lm-chart-legend"><span><i style="background:#e4edf6"></i>BTC price <b data-micro-ref="chartPrice"></b></span><span><i style="background:#42d6ac"></i>MA7 <b data-micro-ref="chartMA7"></b></span><span><i style="background:#ffbd61"></i>MA24 <b data-micro-ref="chartMA24"></b></span></div>
+              <div class="lm-source" data-micro-ref="chartSource">CHART · source unavailable · time unavailable</div>
+              <div class="lm-error" data-micro-ref="chartError"></div>
+            </section>
+            <section class="lm-panel lm-scoreboard" aria-label="Online quote overturn model">
+            <h3>Prediction results · running totals</h3>
+            <div class="lm-replay">
+              <div class="lm-card"><span>Adaptive accuracy</span><strong data-micro-ref="onlineAdaptiveAccuracy">—</strong><small data-micro-ref="onlineAccuracyDelta"></small></div>
+              <div class="lm-card"><span>Majority baseline</span><strong data-micro-ref="onlineMajority">—</strong><small data-micro-ref="onlineMajorityHelp"></small></div>
+              <div class="lm-card"><span>Scored</span><strong data-micro-ref="onlineLabels">—</strong><small data-micro-ref="onlineRecorded"></small></div>
+              <div class="lm-card"><span>Missed</span><strong data-micro-ref="onlineLate">—</strong><small data-micro-ref="onlineLifetimeCoverage"></small></div>
             </div>
-            <div class="lm-ledger">
-              <div><h4>Paper positions</h4><div class="scroll"><table class="lm-table"><thead><tr><th>Side</th><th>Qty BTC</th><th>Entry</th><th>Mark</th><th>Unrealized</th></tr></thead><tbody data-micro-ref="paperPositionsRows"><tr><td colspan="5" class="lm-unavailable">UNAVAILABLE</td></tr></tbody></table></div></div>
-              <div><h4>Simulated fills &amp; closed trades</h4><div class="scroll"><table class="lm-table"><thead><tr><th>Time · KST</th><th>Event</th><th>Side</th><th>Price</th><th>P&amp;L</th></tr></thead><tbody data-micro-ref="paperLedgerRows"><tr><td colspan="5" class="lm-unavailable">UNAVAILABLE</td></tr></tbody></table></div></div>
+            <div class="lm-safeguard" aria-label="Online learning status">
+              <div><strong data-micro-ref="onlineLearningState">WAITING</strong><small data-micro-ref="onlineLearningStateHelp">No causal labels have been scored yet</small></div>
+              <span class="lm-badge waiting" data-micro-ref="onlineLearningBadge">WAITING</span>
             </div>
-            <div class="lm-source" data-micro-ref="paperAccountSource">PAPER ACCOUNT · source unavailable · time unavailable</div>
+            <div class="scroll" style="margin-top:10px">
+              <table class="lm-table" aria-label="Frozen versus adaptive learning results">
+                <thead><tr><th>Model</th><th>Samples</th><th>Accuracy</th><th>Brier ↓</th><th>Score</th><th>Actions</th><th>Win rate</th></tr></thead>
+                <tbody data-micro-ref="onlineLearningRows"><tr><td colspan="7" class="lm-unavailable">Learning results unavailable</td></tr></tbody>
+              </table>
+            </div>
+            <div class="lm-live-note">The first valid book 5–10 seconds later determines the outcome. Pending forecasts are excluded from coverage. Scores sum overlapping paper actions after crossing the spread. The strategy replay has its own account.</div>
+            <div class="lm-source" data-micro-ref="onlineSource">MODEL · source unavailable · time unavailable</div>
+            <div class="lm-source" data-micro-ref="onlineFeatureSource">MODEL FEATURES · unavailable</div>
           </section>
+
+          </div>
+          <div class="lm-grid" aria-label="Microstructure metrics">
+            <div class="lm-card"><span>Spread</span><strong data-micro-ref="spread">UNAVAILABLE</strong><small data-micro-ref="spreadSource">source unavailable</small></div>
+            <div class="lm-card"><span data-micro-ref="imbalanceLabel">Top-N depth imbalance</span><strong data-micro-ref="imbalance">UNAVAILABLE</strong><small data-micro-ref="imbalanceSource">source unavailable</small></div>
+            <div class="lm-card"><span>Microprice</span><strong data-micro-ref="microprice">UNAVAILABLE</strong><small data-micro-ref="micropriceSource">source unavailable</small></div>
+            <div class="lm-card"><span>Trade flow</span><strong data-micro-ref="tradeFlow">UNAVAILABLE</strong><small data-micro-ref="tradeFlowSource">source unavailable</small></div>
+            <div class="lm-card"><span>Momentum</span><strong data-micro-ref="momentum">UNAVAILABLE</strong><small data-micro-ref="momentumSource">source unavailable</small></div>
+          </div>
 
           <div class="lm-columns">
             <section class="lm-panel" aria-label="Read-only Lighter BTC account">
@@ -721,28 +771,6 @@
               <div class="lm-error" data-micro-ref="accountError"></div>
             </section>
 
-            <section class="lm-panel" aria-label="BTC price chart">
-              <div class="lm-chart-head"><h3>BTC price · Lighter candles</h3><div class="lm-intervals" role="group" aria-label="BTC candle interval">
-                <button class="lm-btn lm-interval" type="button" data-micro-interval="1m" aria-pressed="false">1m</button>
-                <button class="lm-btn lm-interval" type="button" data-micro-interval="5m" aria-pressed="false">5m</button>
-                <button class="lm-btn lm-interval" type="button" data-micro-interval="15m" aria-pressed="false">15m</button>
-              </div></div>
-              <div id="lighterMicro_chartHost" class="lm-chart-host" data-micro-ref="chartHost" aria-label="BTC price with MA7 and MA24 and replay entry-signal markers"></div>
-              <div class="lm-chart-legend"><span><i style="background:#e4edf6"></i>BTC price</span><span><i style="background:#42d6ac"></i>MA7</span><span><i style="background:#ffbd61"></i>MA24</span></div>
-              <div class="lm-source" data-micro-ref="chartSource">CHART · source unavailable · time unavailable</div>
-              <div class="lm-error" data-micro-ref="chartError"></div>
-            </section>
-          </div>
-
-          <div class="lm-grid" aria-label="Microstructure metrics">
-            <div class="lm-card"><span>Spread</span><strong data-micro-ref="spread">UNAVAILABLE</strong><small data-micro-ref="spreadSource">source unavailable</small></div>
-            <div class="lm-card"><span data-micro-ref="imbalanceLabel">Top-N depth imbalance</span><strong data-micro-ref="imbalance">UNAVAILABLE</strong><small data-micro-ref="imbalanceSource">source unavailable</small></div>
-            <div class="lm-card"><span>Microprice</span><strong data-micro-ref="microprice">UNAVAILABLE</strong><small data-micro-ref="micropriceSource">source unavailable</small></div>
-            <div class="lm-card"><span>Trade flow</span><strong data-micro-ref="tradeFlow">UNAVAILABLE</strong><small data-micro-ref="tradeFlowSource">source unavailable</small></div>
-            <div class="lm-card"><span>Momentum</span><strong data-micro-ref="momentum">UNAVAILABLE</strong><small data-micro-ref="momentumSource">source unavailable</small></div>
-          </div>
-
-          <div class="lm-columns">
             <section class="lm-panel" aria-label="Order book ladder">
               <h3>Bid / ask ladder</h3>
               <div class="lm-ladders">
@@ -751,7 +779,8 @@
               </div>
             </section>
 
-            <section class="lm-panel" aria-label="Replay summary">
+          </div>
+            <section class="lm-panel" style="margin-top:14px" aria-label="Replay summary">
               <h3>Paper replay · signals are not fills</h3>
               <div class="lm-replay">
                 <div class="lm-card"><span>Entry signals</span><strong data-micro-ref="entrySignals">UNAVAILABLE</strong></div>
@@ -761,33 +790,23 @@
               </div>
               <div class="lm-source" data-micro-ref="replaySource">PAPER · source unavailable · time unavailable</div>
             </section>
-          </div>
-
-          <section class="lm-panel" style="margin-top:14px" aria-label="Online quote overturn model">
-            <h3>Learning across the 5s quote horizon</h3>
-            <div class="lm-live-note">The model predicts down / flat / up from the current Lighter book and trade tape, then learns only after a quote arrives inside the 5 second horizon window. A later quote is dropped and does not train. No exchange orders are submitted. Live numbers are the running paper model. A replay backtest is a separate walk-forward of the tape.</div>
-            <div class="lm-replay">
-              <div class="lm-card"><span>Recorded events</span><strong data-micro-ref="onlineRecorded">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Labeled samples</span><strong data-micro-ref="onlineLabels">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Frozen accuracy</span><strong data-micro-ref="onlineFrozenAccuracy">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Adaptive accuracy</span><strong data-micro-ref="onlineAdaptiveAccuracy">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Accuracy improvement</span><strong data-micro-ref="onlineAccuracyDelta">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Frozen net P&amp;L</span><strong data-micro-ref="onlineFrozenNet">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Adaptive net P&amp;L</span><strong data-micro-ref="onlineAdaptiveNet">UNAVAILABLE</strong></div>
-              <div class="lm-card"><span>Net improvement</span><strong data-micro-ref="onlineNetDelta">UNAVAILABLE</strong></div>
+          <section class="lm-panel" style="margin-top:14px" aria-label="Lighter paper account summary">
+            <div class="lm-chart-head"><h3>Strategy replay · simulated account</h3><span class="lm-pill">PAPER ONLY</span></div>
+            <div class="lm-grid lm-paper-stats">
+              <div class="lm-card"><span>Starting equity</span><strong data-micro-ref="paperInitial">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Current equity</span><strong data-micro-ref="paperEquity">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Net P&amp;L</span><strong data-micro-ref="paperNet">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Open P&amp;L</span><strong data-micro-ref="paperOpenPnl">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Realized P&amp;L</span><strong data-micro-ref="paperRealized">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Fees</span><strong data-micro-ref="paperFees">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Win rate</span><strong data-micro-ref="paperWinRate">UNAVAILABLE</strong></div>
+              <div class="lm-card"><span>Open positions</span><strong data-micro-ref="paperOpenPositions">UNAVAILABLE</strong></div>
             </div>
-            <div class="lm-safeguard" aria-label="Online learning status">
-              <div><strong data-micro-ref="onlineLearningState">WAITING</strong><small data-micro-ref="onlineLearningStateHelp">No causal labels have been scored yet</small></div>
-              <span class="lm-badge waiting" data-micro-ref="onlineLearningBadge">WAITING</span>
+            <div class="lm-ledger">
+              <div><h4>Paper positions</h4><div class="scroll"><table class="lm-table"><thead><tr><th>Side</th><th>Qty BTC</th><th>Entry</th><th>Mark</th><th>Unrealized</th></tr></thead><tbody data-micro-ref="paperPositionsRows"><tr><td colspan="5" class="lm-unavailable">UNAVAILABLE</td></tr></tbody></table></div></div>
+              <div><h4>Simulated fills &amp; closed trades</h4><div class="scroll"><table class="lm-table"><thead><tr><th>Time · KST</th><th>Event</th><th>Side</th><th>Price</th><th>P&amp;L</th></tr></thead><tbody data-micro-ref="paperLedgerRows"><tr><td colspan="5" class="lm-unavailable">UNAVAILABLE</td></tr></tbody></table></div></div>
             </div>
-            <div class="scroll" style="margin-top:10px">
-              <table class="lm-table" aria-label="Frozen versus adaptive learning results">
-                <thead><tr><th>Model</th><th>Samples</th><th>Accuracy</th><th>Brier ↓</th><th>Net P&amp;L</th><th>Trades</th><th>Win rate</th></tr></thead>
-                <tbody data-micro-ref="onlineLearningRows"><tr><td colspan="7" class="lm-unavailable">Learning results unavailable</td></tr></tbody>
-              </table>
-            </div>
-            <div class="lm-source" data-micro-ref="onlineSource">MODEL · source unavailable · time unavailable</div>
-            <div class="lm-source" data-micro-ref="onlineFeatureSource">MODEL FEATURES · unavailable</div>
+            <div class="lm-source" data-micro-ref="paperAccountSource">PAPER ACCOUNT · source unavailable · time unavailable</div>
           </section>
 
           <section class="lm-panel" style="margin-top:12px" aria-label="Strategy condition status">
@@ -1075,7 +1094,9 @@
           layout: {background: {color: "#111923"}, textColor: "#9aaec2"},
           grid: {vertLines: {color: "#253242"}, horzLines: {color: "#253242"}},
           rightPriceScale: {borderColor: "#31445c"},
-          timeScale: {borderColor: "#31445c", timeVisible: true, secondsVisible: false},
+          timeScale: {borderColor: "#31445c", timeVisible: true, secondsVisible: false,
+            tickMarkFormatter: (time) => new Date(Number(time) * 1000).toLocaleTimeString("en-GB",
+              {timeZone: KST_TIME_ZONE, hour: "2-digit", minute: "2-digit"})},
           localization: {timeFormatter: (time) => formatKstDateTime(Number(time) * 1000)},
         });
         const addLine = (options) => {
@@ -1201,9 +1222,16 @@
       this.intervalChangePending = true;
       try {
         const pendingRefresh = this.refreshPromise;
+        if (this.replayController) {
+          this.replayRecoveryPending = !this.completedReplayAvailable();
+          this.replayController.abort();
+          this.replayController = null;
+          this.replayLoading = false;
+        }
         if (pendingRefresh) {
           if (this.replayLoading && !this.completedReplayAvailable()) {
             this.replayRecoveryPending = true;
+            this.replayLoading = false;
           }
           this.cancelRefresh();
           await pendingRefresh.catch(() => false);
@@ -1531,7 +1559,12 @@
         timestamp_ms: Number(latest) * 1000,
       } : null;
       const ageMs = latest ? sourceAgeMilliseconds({timestamp_ms: Number(latest) * 1000}, this.wallNow()) : null;
-      this.setText("chartSource", `${sourceLine("CHART", sourcePayload, {stale})} · interval ${this.interval} · latest market candle may be forming${ageMs === null ? "" : ` · age ${Math.round(ageMs)} ms`}${loading ? " · refresh pending" : ""}`);
+      const completed = this.bars.findLast((bar) => (bar.time + INTERVAL_SECONDS[this.interval]) * 1000 <= this.wallNow());
+      const forming = latest && completed?.time !== latest;
+      for (const [name, series] of [["chartPrice", this.bars], ["chartMA7", this.ma7], ["chartMA24", this.ma24]]) {
+        this.setText(name, displayValue(series.at(-1)?.value, {digits: 2}));
+      }
+      this.setText("chartSource", `${sourceLine("CHART", sourcePayload, {stale})} · interval ${this.interval} · ${forming ? "forming" : "closed"} · last closed candle started ${formatKstDateTime(completed?.time)}${ageMs === null ? "" : ` · age ${Math.round(ageMs)} ms`}${loading ? " · refresh pending" : ""}`);
       this.setText("chartError", loading && this.errors.chart
         ? `CHART RETRYING · ${this.errors.chart}`
         : loading
@@ -1568,6 +1601,7 @@
       if (key === "snapshot") {
         this.renderMarket();
       } else if (key === "status") {
+        this.renderOnlineModel();
         this.renderMandatoryPrerequisites();
         this.renderConditions();
         this.renderFixedAssumptions();
@@ -1746,9 +1780,14 @@
         if (includeAccount) {
           parts.push(runCritical(() => this.refreshAccount({signal})));
         }
-        const requests = includeMarket ? this.marketRequests(signal) : [];
-        if (includeReplay) requests.push(["replay", () => this.replayRequest({signal})]);
-        requests.forEach(([key, request]) => parts.push(runPart(key, request)));
+        if (includeMarket) {
+          const market = this.marketRequests(signal).map(([key, request]) => runPart(key, request));
+          parts.push(Promise.all(market).then((completed) => {
+            if (this.refreshController === controller) this.fullRefreshOwnsMarket = false;
+            return completed.every(Boolean);
+          }));
+        }
+        if (includeReplay) parts.push(runPart("replay", () => this.replayRequest({signal})));
         results.push(...await Promise.all(parts));
         return results.every(Boolean);
       })();
@@ -1840,11 +1879,24 @@
       );
       const visibleBook = normalizeBook(this.snapshot, this.depth);
       const showBook = !loading && !this.errors.snapshot && visibleBook.bids.length > 0 && visibleBook.asks.length > 0;
-      const metrics = deriveBookMetrics(showBook ? this.snapshot : null, this.depth);
       const depthLevels = Math.max(1, Math.floor(finiteNumber(
         this.snapshot?.metric_context?.depth_levels
           ?? this.status?.config?.raw?.entry?.depth_levels,
       ) ?? this.depth));
+      const decisionAt = this.snapshot?.metrics_timestamp_ms;
+      const differentBook = this.snapshot && "metrics_timestamp_ms" in this.snapshot
+        && decisionAt !== this.snapshot.timestamp_ms;
+      const metrics = deriveBookMetrics(showBook ? this.snapshot : null, this.depth);
+      if (showBook && differentBook) {
+        const current = deriveBookMetrics({order_book: this.snapshot.order_book}, depthLevels);
+        for (const field of ["spread", "spreadBps", "imbalance", "microprice"]) {
+          metrics[field] = current[field];
+          metrics.source[field] = current.source[field];
+        }
+        for (const field of ["tradeFlow", "momentum"]) {
+          if (metrics[field] !== null) metrics.source[field] = `Evaluation · ${formatKstDateTime(decisionAt)}`;
+        }
+      }
       const spreadAbsolute = displayValue(metrics.spread, {digits: 6});
       const spreadBps = displayValue(metrics.spreadBps, {digits: 2, suffix: " bps"});
       this.setText("spread", spreadAbsolute === "UNAVAILABLE" ? spreadBps : `${spreadAbsolute}${spreadBps === "UNAVAILABLE" ? "" : ` · ${spreadBps}`}`);
@@ -1994,25 +2046,64 @@
       this.setText("paperAccountSource", `${sourceLine("PAPER ACCOUNT", sourcePayload)} · replay-only accounting · no exchange orders`);
     }
 
+    renderModelClock() {
+      const model = this.status?.online_model;
+      const observed = timestampMilliseconds(model?.last_observation_timestamp_ms);
+      const updated = timestampMilliseconds(model?.last_update_timestamp_ms);
+      const now = this.wallNow();
+      const age = observed === null ? null : now - observed;
+      const horizon = model?.horizon_ms || 5000;
+      const unavailable = this.statusLoading || this.errors.status || model?.collector_active === false
+        || model?.collector_error || this.status?.stream?.connected === false;
+      const stale = unavailable || age === null || age < -FUTURE_TIMESTAMP_TOLERANCE_MS || age > horizon;
+      const scoring = updated !== null && now - updated <= horizon + (model?.max_label_lag_ms ?? 5000)
+        && updated <= now + FUTURE_TIMESTAMP_TOLERANCE_MS;
+      const state = !model ? "WAITING" : stale ? "STALE" : !scoring ? "WAITING" : model.warmup ? "WARMING" : "LEARNING";
+      this.setText("modelHeadline", state);
+      this.setText("onlineLearningState", state);
+      this.setText("onlineLearningBadge", state);
+      if (this.refs.onlineLearningBadge) {
+        this.refs.onlineLearningBadge.className = `lm-badge ${state === "LEARNING" ? "pass" : "waiting"}`;
+      }
+      this.setText("modelObservationAge", age === null || age < -FUTURE_TIMESTAMP_TOLERANCE_MS
+        ? "—" : `${(Math.max(0, age) / 1000).toFixed(1)}s ago`);
+      this.setText("modelObservation", formatKstDateTime(observed));
+      const recent = model?.recent;
+      const gap = finiteNumber(recent?.max_gap_ms);
+      const info = recent ? `${recent.observations} books${gap === null ? "" : ` · longest gap ${(gap / 1000).toFixed(2)}s`}` : "Waiting for books";
+      this.setText("modelHeadlineHelp", this.errors.status || model?.collector_error
+        || (stale && model ? "Waiting for a fresh book" : info));
+      const prediction = !stale && model?.last_prediction;
+      const predicted = prediction?.class;
+      const probability = finiteNumber(prediction?.probabilities?.[predicted]);
+      this.setText("modelDirection", predicted ? `${predicted.toUpperCase()}${probability === null ? "" : ` · ${(probability * 100).toFixed(1)}%`}` : "—");
+      this.setText("onlineAction", !predicted ? "Forecast unavailable" : prediction.action === 0 ? "No paper action"
+        : prediction.action > 0 ? "Paper long" : prediction.action < 0 ? "Paper short" : "Action unavailable");
+      const scored = finiteNumber(recent?.labeled_samples);
+      const late = finiteNumber(recent?.late_labels);
+      const coverage = scored !== null && late !== null && scored + late > 0
+        ? 100 * scored / (scored + late) : null;
+      this.setText("recentCoverage", coverage === null ? "—" : `${coverage.toFixed(1)}%`);
+      this.setText("recentCounts", coverage === null ? "Waiting for outcomes"
+        : `${scored} scored · ${late} missed${stale ? " · stale" : ""}`);
+      if (this.refs.coverageBar) {
+        this.refs.coverageBar.hidden = coverage === null;
+        this.refs.coverageBar.value = coverage ?? 0;
+      }
+      this.setText("onlineSource", sourceLine("LAST UPDATE", {
+        source: model?.source || "Lighter BTC", timestamp_ms: updated,
+      }, {stale: Boolean(stale || !scoring)}));
+    }
+
     renderOnlineModel() {
-      const statusModel = this.status?.online_model || this.replay?.online_model || null;
-      const backtest = this.replay?.online_model_backtest || null;
-      const model = statusModel?.adaptive ? statusModel : (backtest?.adaptive ? backtest : statusModel);
+      this.renderModelClock();
+      const model = this.status?.online_model;
       if (!model) {
-        ["onlineRecorded", "onlineLabels", "onlineFrozenAccuracy", "onlineAdaptiveAccuracy",
-          "onlineAccuracyDelta", "onlineFrozenNet", "onlineAdaptiveNet", "onlineNetDelta", "onlineAction"]
-          .forEach((ref) => this.setText(ref, "UNAVAILABLE"));
-        this.setText("modelHeadline", "WAITING");
-        this.setText("modelHeadlineHelp", "Waiting for the causal L2/tape model");
-        this.setText("modelHorizon", "UNAVAILABLE");
-        this.setText("modelObservation", "UNAVAILABLE");
-        this.setText("modelObservationAge", "Source time unavailable");
-        this.setText("onlineLearningState", "WAITING");
-        this.setText("onlineLearningStateHelp", "No causal labels have been scored yet");
-        this.setText("onlineLearningBadge", "WAITING");
-        if (this.refs.onlineLearningBadge?.classList) {
-          this.refs.onlineLearningBadge.className = "lm-badge waiting";
-        }
+        ["onlineRecorded", "onlineLabels", "onlineAdaptiveAccuracy", "onlineAccuracyDelta",
+          "onlineLate", "onlineLifetimeCoverage", "onlineMajority", "onlineMajorityHelp"]
+          .forEach((ref) => this.setText(ref, "—"));
+        this.setText("modelHorizon", "—");
+        this.setText("onlineLearningStateHelp", "Waiting for live model status");
         if (this.refs.onlineLearningRows) {
           this.refs.onlineLearningRows.innerHTML = '<tr><td colspan="7" class="lm-unavailable">Learning results unavailable</td></tr>';
         }
@@ -2023,52 +2114,27 @@
       const frozen = model.frozen || {};
       const adaptive = model.adaptive || {};
       const improvement = model.improvement || {};
-      const recorded = model?.recorded_events ?? statusModel?.recorded_events ?? backtest?.source?.event_count;
-      const labels = model?.labeled_samples ?? model?.samples ?? statusModel?.labeled_samples;
-      const pending = statusModel?.pending_labels ?? model?.pending_labels;
-      const pct = (value) => value === null || value === undefined ? "WARMING" : `${(Number(value) * 100).toFixed(2)}%`;
-      const metric = (value, suffix = "") => value === null || value === undefined ? "WARMING" : `${Number(value).toFixed(2)}${suffix}`;
-      const deltaPp = improvement.accuracy_delta_pp;
-      const deltaNet = improvement.net_bps_delta;
-      this.setText("onlineRecorded", displayValue(recorded));
+      const recorded = model.recorded_events;
+      const labels = finiteNumber(model.labeled_samples);
+      const pending = model.pending_labels;
+      const late = finiteNumber(model.late_labels);
+      const pct = (value) => finiteNumber(value) === null ? "—" : `${(Number(value) * 100).toFixed(2)}%`;
+      const metric = (value, suffix = "") => finiteNumber(value) === null ? "—" : `${Number(value).toFixed(2)}${suffix}`;
+      const deltaPp = finiteNumber(improvement.accuracy_delta_pp);
+      this.setText("modelHorizon", model.horizon_ms ? `${model.horizon_ms / 1000}s` : "—");
+      this.setText("onlineRecorded", `${displayValue(pending)} pending`);
       this.setText("onlineLabels", displayValue(labels));
-      this.setText("onlineFrozenAccuracy", pct(frozen.accuracy));
+      this.setText("onlineLate", displayValue(late));
+      this.setText("onlineLifetimeCoverage", labels !== null && late !== null && labels + late > 0
+        ? `${pct(labels / (labels + late))} lifetime coverage` : "Awaiting labels");
+      this.setText("onlineMajority", pct(model.majority_accuracy));
+      this.setText("onlineMajorityHelp", model.majority_class ? `Always predict ${model.majority_class}` : "Waiting for labels");
       this.setText("onlineAdaptiveAccuracy", pct(adaptive.accuracy));
-      this.setText("onlineAccuracyDelta", deltaPp === null || deltaPp === undefined ? "WARMING" : `${deltaPp >= 0 ? "+" : ""}${Number(deltaPp).toFixed(2)} pp`);
-      this.setText("onlineFrozenNet", frozen.net_bps === undefined ? "WARMING" : `${Number(frozen.net_bps).toFixed(2)} bps`);
-      this.setText("onlineAdaptiveNet", adaptive.net_bps === undefined ? "WARMING" : `${Number(adaptive.net_bps).toFixed(2)} bps`);
-      this.setText("onlineNetDelta", deltaNet === null || deltaNet === undefined ? "WARMING" : `${deltaNet >= 0 ? "+" : ""}${Number(deltaNet).toFixed(2)} bps`);
-      const prediction = statusModel?.last_prediction;
-      const actionLabel = prediction?.action > 0
-        ? "LONG"
-        : (prediction?.action < 0 ? "SHORT" : (prediction?.class ? prediction.class.toUpperCase() : "WARMING"));
-      this.setText("onlineAction", actionLabel);
-      const source = backtest?.source || statusModel?.tape || statusModel;
-      const horizon = statusModel?.horizon_ms ?? model?.horizon_ms ?? backtest?.source?.horizon_ms;
-      const warmup = model?.warmup ?? statusModel?.warmup ?? backtest?.warmup;
-      const observedAt = Number(statusModel?.last_observation_timestamp_ms);
-      const observationAge = Number.isFinite(observedAt) ? this.wallNow() - observedAt : null;
-      const feedStale = observationAge !== null && observationAge > 30_000;
-      const learningState = feedStale ? "STALE" : (warmup ? "WARMING" : "LEARNING");
-      const lateLabels = Number(statusModel?.late_labels ?? model?.late_labels);
-      const lateText = Number.isFinite(lateLabels) && lateLabels > 0
-        ? ` · ${lateLabels} late labels dropped`
-        : "";
-      this.setText("onlineLearningState", learningState);
-      const learningHelp = `${displayValue(labels)} labels scored · ${displayValue(pending)} pending · ${displayValue(recorded)} events persisted${lateText}${feedStale ? " · quote feed stale" : ""}`;
-      this.setText("onlineLearningStateHelp", learningHelp);
-      this.setText("modelHeadline", learningState);
-      this.setText("modelHeadlineHelp", learningHelp);
-      this.setText("modelHorizon", horizon ? `${Math.round(Number(horizon) / 1000)}s` : "UNAVAILABLE");
-      this.setText("modelObservation", Number.isFinite(observedAt) ? formatKstDateTime(observedAt) : "UNAVAILABLE");
-      this.setText("modelObservationAge", observationAge === null ? "Source time unavailable" : `age ${Math.max(0, Math.round(observationAge))} ms`);
-      this.setText("onlineLearningBadge", learningState);
-      if (this.refs.onlineLearningBadge?.classList) {
-        this.refs.onlineLearningBadge.className = `lm-badge ${feedStale || warmup ? "waiting" : "pass"}`;
-      }
+      this.setText("onlineAccuracyDelta", deltaPp === null ? "—" : `${deltaPp >= 0 ? "+" : ""}${deltaPp.toFixed(2)} pp vs frozen`);
+      this.setText("onlineLearningStateHelp", `${displayValue(labels)} labels scored · ${displayValue(pending)} pending · ${displayValue(recorded)} events persisted`);
       if (this.refs.onlineLearningRows) {
         const rows = [["Frozen baseline", frozen], ["Adaptive online", adaptive]];
-        const baseRate = statusModel?.majority_accuracy ?? model?.majority_accuracy;
+        const baseRate = model.majority_accuracy;
         if (baseRate !== null && baseRate !== undefined) {
           rows.push(["Class base rate", {
             samples: labels,
@@ -2089,13 +2155,7 @@
           <td>${escapeHtml(name === "Class base rate" ? "—" : pct(metrics.win_rate))}</td>
         </tr>`).join("");
       }
-      const sourceName = source?.type || source?.name || source || "persisted compact tape";
-      this.setText("onlineSource", `${sourceLine("MODEL", {source: sourceName, timestamp_ms: statusModel?.last_update_timestamp_ms}, {stale: false})} · ${horizon ? `${Math.round(Number(horizon) / 1000)}s label horizon` : "horizon unavailable"}${warmup ? " · WARMING" : " · adaptive labels scored"}`);
-      const lag = statusModel?.max_label_lag_ms ?? model?.max_label_lag_ms;
-      const windowText = horizon && Number.isFinite(Number(lag))
-        ? ` · label window ${Math.round(Number(horizon) / 1000)}s–${Math.round((Number(horizon) + Number(lag)) / 1000)}s`
-        : "";
-      this.setText("onlineFeatureSource", `MODEL FEATURES · ${(statusModel?.features || model?.features || []).join(" · ") || "unavailable"} · fee 0 bps · spread included${windowText}`);
+      this.setText("onlineFeatureSource", `MODEL FEATURES · ${(model.features || []).join(" · ") || "unavailable"} · fee ${displayValue(model.exchange_fee_bps)} bps · spread included`);
     }
 
     paperConditionPayload() {
@@ -2450,6 +2510,7 @@
 
     renderFreshnessState(options = {}) {
       if (!this.mounted) return false;
+      this.renderModelClock();
       const signature = this.freshnessSignature();
       if (options.force !== true && signature === this.lastFreshnessSignature) return false;
       this.renderAccount();
@@ -2530,6 +2591,9 @@
       // replay holds the single API worker long enough that a parallel
       // snapshot or account read misses its freshness limit and the cards
       // stay blank.
+      const marketPollingEnabled = this.options.autoMarketPoll === true
+        || (this.options.autoMarketPoll !== false && this.options.autoPoll !== false);
+      if (marketPollingEnabled) this.startMarketPolling();
       const result = await this.refresh({
         includeReplay: false,
         includeChart: true,
@@ -2538,11 +2602,9 @@
       });
       if (this.active && activation === this.activationSequence) {
         if (this.options.autoPoll !== false) this.startPolling();
-        const marketPollingEnabled = this.options.autoMarketPoll === true
-          || (this.options.autoMarketPoll !== false && this.options.autoPoll !== false);
-        if (marketPollingEnabled) this.startMarketPolling();
       }
-      if (!includeReplay || !this.active || activation !== this.activationSequence) return result;
+      if (!includeReplay || !this.active || activation !== this.activationSequence
+          || this.intervalChangePending || this.replayRecoveryPending) return result;
       const replayController = typeof AbortController !== "undefined" ? new AbortController() : null;
       this.replayController = replayController;
       let replayOk = false;
@@ -2561,9 +2623,11 @@
         if (replayController?.signal?.aborted || !this.active) return result;
         this.errors.replay = error?.message || String(error || "Unavailable");
       } finally {
-        if (this.replayController === replayController) this.replayController = null;
-        this.replayLoading = false;
-        this.renderAll();
+        if (this.replayController === replayController) {
+          this.replayController = null;
+          this.replayLoading = false;
+          this.renderAll();
+        }
       }
       return result && replayOk;
     }

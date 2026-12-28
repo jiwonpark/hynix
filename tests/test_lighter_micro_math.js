@@ -27,7 +27,7 @@ const {
 assert.deepEqual(DEFAULT_ENDPOINTS, {
   snapshot: "/api/lighter-micro/snapshot",
   status: "/api/lighter-micro/status",
-  replay: "/api/lighter-micro/replay?limit=500",
+  replay: "/api/lighter-micro/replay?limit=500&compact=true",
   config: "/api/lighter-micro/config",
   account: "/api/lighter-micro/account?symbol=BTC",
   candles: "/api/lighter-crypto/candles",

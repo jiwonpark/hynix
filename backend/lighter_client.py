@@ -4,15 +4,26 @@ import copy
 import json
 import logging
 import math
-from pathlib import Path
+import threading
 import time
 from collections import deque
 from decimal import Decimal, ROUND_DOWN
+from functools import wraps
+from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, List, Optional
 
 import aiohttp
 
 logger = logging.getLogger("skhynix-daemon")
+
+
+def _atomic_micro_read_or_update(method):
+    """Do not hold this lock across awaits, network I/O or model work."""
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._micro_lock:
+            return method(self, *args, **kwargs)
+    return locked
 
 
 class LighterClient:
@@ -61,6 +72,7 @@ class LighterClient:
         # Seconds-level strategies use a dedicated read-only socket.  Keeping
         # this separate prevents recorder/feature work from delaying account
         # updates or the existing pair engine's two order books.
+        self._micro_lock = threading.RLock()
         self._micro_ws_task: Optional[asyncio.Task] = None
         self._micro_market_ids: set[int] = set()
         # Validated full-depth books are kept as price-keyed maps with a
@@ -275,6 +287,7 @@ class LighterClient:
             market_id, self.MICRO_DEFAULT_TRADE_LOOKBACK_MS
         )
 
+    @_atomic_micro_read_or_update
     def _begin_micro_connection(self) -> int:
         self._micro_connection_id += 1
         self._micro_connected = True
@@ -284,6 +297,7 @@ class LighterClient:
             self._reset_micro_market_epoch(market_id)
         return self._micro_connection_id
 
+    @_atomic_micro_read_or_update
     def _end_micro_connection(self) -> None:
         self._micro_connected = False
         for market_id in self._micro_market_ids:
@@ -293,6 +307,7 @@ class LighterClient:
             self._micro_tape_acknowledged[market_id] = False
             self._micro_warmup_started.pop(market_id, None)
 
+    @_atomic_micro_read_or_update
     def _micro_payload_failure(
         self,
         market_id: Optional[int],
@@ -777,6 +792,7 @@ class LighterClient:
             await asyncio.sleep(delay)
             delay = min(30.0, delay * 2.0)
 
+    @_atomic_micro_read_or_update
     def _handle_micro_stream_message(self, payload: Dict[str, Any]) -> None:
         if not isinstance(payload, dict):
             self._micro_payload_failure(None, "Lighter websocket payload must be an object")
@@ -963,17 +979,21 @@ class LighterClient:
                     )
                     continue
                 if len(bucket) >= self.MICRO_TRADE_BUFFER_LIMIT:
-                    bucket.popleft()
+                    evicted = bucket.popleft()
                     self._micro_overflow_counts[market_id] = (
                         self._micro_overflow_counts.get(market_id, 0) + 1
                     )
-                    self._micro_last_overflow_ms[market_id] = received_at_ms
+                    # Evicting an old print only invalidates windows that
+                    # still need that print. A full ring otherwise rejects
+                    # every active market for the rest of the connection.
+                    self._micro_last_overflow_ms[market_id] = evicted["received_at_ms"]
                 bucket.append(row)
                 self._micro_last_trade_times[market_id] = time.monotonic()
             self._micro_trade_nonces[market_id] = nonce
             self._micro_tape_times[market_id] = time.monotonic()
             self._refresh_micro_warmup(market_id)
 
+    @_atomic_micro_read_or_update
     def micro_stream_status(self, market_id: Optional[int] = None) -> Dict[str, Any]:
         now = time.monotonic()
         market_ids = [int(market_id)] if market_id is not None else sorted(self._micro_market_ids)
@@ -1070,6 +1090,7 @@ class LighterClient:
             "markets": markets,
         }
 
+    @_atomic_micro_read_or_update
     def micro_display_book(self, market_id: int, depth: int = 10) -> Dict[str, Any]:
         """Return the current validated book for display, including a stale one.
 
@@ -1130,9 +1151,15 @@ class LighterClient:
         """Return one atomic, JSON-safe view of the validated live L2 and tape."""
         market_id = int(market_id)
         lookback_ms = max(1, int(trade_lookback_ms))
-        self._micro_trade_lookback_ms[market_id] = lookback_ms
         if market_id not in self._micro_market_ids:
             await self.start_micro_streams([market_id])
+        return self._micro_snapshot(market_id, depth, lookback_ms, max_quote_age_ms)
+
+    @_atomic_micro_read_or_update
+    def _micro_snapshot(
+        self, market_id: int, depth: int, lookback_ms: int, max_quote_age_ms: Optional[int]
+    ) -> Dict[str, Any]:
+        self._micro_trade_lookback_ms[market_id] = lookback_ms
         book = self._micro_books.get(market_id)
         prices = self._micro_book_prices.get(market_id)
         received_at_ms = self._micro_book_received_ms.get(market_id)
@@ -1183,7 +1210,7 @@ class LighterClient:
             raise RuntimeError(
                 f"Lighter market {market_id} microstructure price index is invalid"
             ) from error
-        cutoff = int(time.time() * 1000) - lookback_ms
+        cutoff = received_at_ms - lookback_ms
         overflow_at_ms = self._micro_last_overflow_ms.get(market_id)
         if overflow_at_ms is not None and overflow_at_ms >= cutoff:
             raise RuntimeError(
@@ -1574,11 +1601,14 @@ class LighterClient:
             self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10, connect=4))
         return self._session
 
-    async def close(self) -> None:
+    async def stop_micro_streams(self) -> None:
         if self._micro_ws_task is not None:
             self._micro_ws_task.cancel()
             await asyncio.gather(self._micro_ws_task, return_exceptions=True)
             self._micro_ws_task = None
+
+    async def close(self) -> None:
+        await self.stop_micro_streams()
         if self._ws_task is not None:
             self._ws_task.cancel()
             await asyncio.gather(self._ws_task, return_exceptions=True)

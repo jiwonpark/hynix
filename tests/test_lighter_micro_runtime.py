@@ -921,3 +921,61 @@ def test_all_config_sections_validate_unknown_or_unsafe_values(tmp_path, update,
     runtime = LighterMicroRuntime(SnapshotClient([]), tmp_path / "state.json")
     with pytest.raises(ValueError, match=match):
         runtime.update_config(update)
+
+
+def test_collector_grades_during_api_stall_and_has_one_writer(tmp_path, monkeypatch):
+    import backend.lighter_micro_runtime as module
+    monkeypatch.setattr(module, "MODEL_SAMPLE_SECONDS", 0.01)
+    done = threading.Event()
+    delayed = market_snapshot(BASE_TIME + 2_000)
+    delayed["exchange_timestamp_ms"] -= 2_000
+
+    class IndependentFeed(SnapshotClient):
+        async def start_micro_streams(self, ids):
+            self.owner = threading.get_ident()
+            assert ids == [1]
+
+        async def stop_micro_streams(self):
+            assert threading.get_ident() == self.owner
+            self.stopped = True
+
+        async def micro_market_snapshot(self, *args, **kwargs):
+            if threading.get_ident() != self.owner:
+                return market_snapshot(BASE_TIME + 7_000)
+            if not self.snapshots:
+                done.set()
+            return await super().micro_market_snapshot(*args, **kwargs)
+
+    client = IndependentFeed([
+        market_snapshot(BASE_TIME), delayed, market_snapshot(BASE_TIME + 5_000),
+    ])
+    runtime = LighterMicroRuntime(client, tmp_path / "state.json")
+
+    async def exercise():
+        await runtime.start_collector()
+        try:
+            assert client.owner != threading.get_ident()
+            # Block this loop exactly as a synchronous API operation would.
+            assert done.wait(3)
+            assert runtime.online_model.status()["labeled_samples"] == 1
+            await runtime.run_once(evaluated_at_ms=BASE_TIME + 7_000)
+            assert runtime.online_model.status()["recorded_events"] == 2
+            assert runtime.public_state()["recorder"]["total_snapshots"] == 1
+        finally:
+            await runtime.stop_collector()
+            runtime.flush()
+        assert client.stopped
+        assert client.exchange_order_calls == 0
+
+    run(exercise())
+
+
+def test_compact_replay_keeps_all_signals_and_fills(tmp_path):
+    client = SnapshotClient([market_snapshot(BASE_TIME + 500 * i) for i in range(12)])
+    runtime = LighterMicroRuntime(client, tmp_path / "state.json")
+    for i in range(12):
+        run(runtime.tick(evaluated_at_ms=BASE_TIME + 500 * i))
+    full = runtime.replay()
+    compact = run(runtime.replay_async(compact=True))
+    assert compact.pop("evaluations") == full.pop("evaluations")[-1:]
+    assert compact == full

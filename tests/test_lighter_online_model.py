@@ -124,3 +124,46 @@ def test_version_one_state_is_reset(tmp_path):
     assert status["pending_labels"] == 0
     assert model.adaptive_weights == [[0.0] * 6 for _ in range(3)]
     assert json.loads(path.read_text(encoding="utf-8"))["version"] == 2
+
+
+def test_later_trades_are_absent_from_features_and_tape(tmp_path):
+    from dataclasses import replace
+    base = 1_800_000_000_000
+    book = snapshot(base, 100)
+    model = LighterOnlineQuoteModel(tmp_path / "model.json", tmp_path / "events.jsonl")
+    model.observe(replace(book, trades=book.trades + (TradePrint(base + 1, 99, 200, "sell"),)))
+    row = json.loads(model.tape_path.read_text())
+    assert row["trade_count"] == len(row["trades"]) == 1
+    assert row["features"][2] == 1
+    assert row["flow_sell"] == 0
+
+
+def test_coverage_counts_only_resolved_forecasts_and_expires(tmp_path, monkeypatch):
+    import backend.lighter_online_model as module
+    base = 1_800_000_000_000
+    monkeypatch.setattr(module.time, "time", lambda: (base + 20_000) / 1000)
+    model = LighterOnlineQuoteModel(tmp_path / "model.json", tmp_path / "events.jsonl")
+    for offset in (0, 5_000, 20_000):
+        model.observe(snapshot(base + offset, 100))
+    status = model.status()
+    assert status["pending_labels"] == 1
+    assert status["recent"] == dict(window_ms=300_000, observations=3,
+                                    labeled_samples=1, late_labels=1, max_gap_ms=15_000)
+    monkeypatch.setattr(module.time, "time", lambda: base / 1000 + 321)
+    assert model.status()["recent"]["observations"] == 0
+    assert model.status()["labeled_samples"] == 1
+
+
+def test_rotation_and_tail_replay_are_bounded(tmp_path, monkeypatch):
+    import backend.lighter_online_model as module
+    monkeypatch.setattr(module, "MAX_TAPE_ROWS", 100)
+    monkeypatch.setattr(module, "TAPE_COMPACTION_BATCH", 10)
+    model = LighterOnlineQuoteModel(tmp_path / "model.json", tmp_path / "events.jsonl")
+    base = 1_800_000_000_000
+    for i in range(132):
+        model.observe(snapshot(base + i * 1000, 100 + i / 10))
+    assert len(model.tape_path.read_text().splitlines()) == model.status()["recorded_events"] == 102
+    assert model.status()["dropped_events"] == 30
+    tail = model.backtest(95)
+    assert tail["source"]["first_timestamp_ms"] == base + 37_000
+    assert tail["samples"] == 90

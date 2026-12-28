@@ -175,6 +175,12 @@ const fetchImpl = async (url, options = {}) => {
     online_model: {
       mode: "PAPER_ONLY",
       recorded_events: 42,
+      late_labels: 4,
+      recent: {observations: 12, labeled_samples: 8, late_labels: 2, max_gap_ms: 1350},
+      last_observation_timestamp_ms: wallNow - 200,
+      horizon_ms: 5000,
+      frozen: {samples: 36, accuracy: 0.52},
+      adaptive: {samples: 36, accuracy: 0.57},
       labeled_samples: 36,
       pending_labels: 2,
       warmup: false,
@@ -367,7 +373,7 @@ async function run() {
   assert.equal(host.intervals.find((button) => button.getAttribute("data-micro-interval") === "1m").getAttribute("aria-pressed"), "true");
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/snapshot?depth=10"));
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/status"));
-  assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/replay?limit=500"));
+  assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/replay?limit=500&compact=true"));
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-micro/account?symbol=BTC"));
   assert.ok(calls.some((call) => call.url === "/skhynix/api/lighter-crypto/candles?symbol=BTC&interval=1m&limit=180"));
   assert.ok(calls.every((call) => !call.url.includes("/order")), "read-only refresh exposes no order route");
@@ -407,6 +413,7 @@ async function run() {
     "a slow account request cannot block the L2 snapshot");
   assert.equal(tab.status.source, "lighter bot",
     "a slow account request cannot block live status");
+  assert.equal(await tab.refreshMarket(), true, "the model continues polling while the account is waiting");
   releaseSlowAccount();
   assert.equal(await partialRefresh, true);
   tab.fetchImpl = fetchBeforePartialRefresh;
@@ -483,6 +490,21 @@ async function run() {
     "the aborted fast generation cannot overwrite the full refresh result");
   tab.fetchImpl = normalFastFetch;
 
+  assert.equal(tab.refs.recentCoverage.textContent, "80.0%");
+  assert.equal(tab.refs.onlineLifetimeCoverage.textContent, "90.00% lifetime coverage");
+  assert.match(tab.refs.modelHeadlineHelp.textContent, /longest gap 1.35s/);
+  assert.match(tab.refs.modelDirection.textContent, /UP · 70.0%/);
+  tab.status.online_model.last_prediction.action = 0;
+  tab.status.online_model.labeled_samples = 37;
+  tab.renderMarketLiveState("status");
+  assert.equal(tab.refs.onlineLabels.textContent, "37");
+  assert.equal(tab.refs.onlineAction.textContent, "No paper action");
+  const liveModel = tab.status.online_model;
+  tab.status.online_model = null;
+  tab.renderMarketLiveState("status");
+  assert.equal(tab.refs.modelHeadline.textContent, "WAITING", "a replay must never masquerade as the running learner");
+  tab.status.online_model = liveModel;
+  tab.renderMarketLiveState("status");
   const baseWallNow = wallNow;
   wallNow = baseWallNow + 501;
   assert.equal(tab.renderFreshnessState(), true,
@@ -500,6 +522,11 @@ async function run() {
     "historical replay markers remain visible during ordinary live-feed aging");
   assert.doesNotMatch(tab.refs.replaySource.textContent, /UPDATING/);
 
+  wallNow = baseWallNow + 5001;
+  tab.renderFreshnessState();
+  assert.equal(tab.refs.modelHeadline.textContent, "STALE");
+  assert.equal(tab.refs.modelDirection.textContent, "—");
+  assert.match(tab.refs.onlineSource.textContent, /STALE/);
   wallNow = baseWallNow + 14_501;
   tab.renderFreshnessState();
   assert.equal(tab.refs.accountCollateral.textContent, "$250.50 USD",
@@ -1125,8 +1152,8 @@ async function run() {
     "preemption settles the cancelled ancillary loading flag");
   assert.ok(queuedAccountRefresh,
     "an ordinary account refresh owns the request slot when the selected chart finishes");
-  assert.equal(resumedReplayCalls, 1,
-    "the independent activation replay may already be in flight while the ordinary refresh is active");
+  assert.equal(resumedReplayCalls, 0,
+    "the cancelled activation cannot start a replay while interval recovery is pending");
   assert.equal(interleavedTab.replayRecoveryPending, true);
   releaseQueuedAccount();
   assert.equal(await queuedAccountRefresh, true);

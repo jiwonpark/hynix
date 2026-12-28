@@ -933,7 +933,7 @@ async def lifespan(app: FastAPI):
     background_tasks: List[asyncio.Task] = []
     try:
         await lighter_client.start_streams()
-        await lighter_client.start_micro_streams([1])
+        await lighter_micro_runtime.start_collector()
         await crypto_bot.verify_startup()
         await lighter_crypto_bot.verify_startup()
         await forecast_bot.verify_startup()
@@ -963,6 +963,7 @@ async def lifespan(app: FastAPI):
         await asyncio.gather(*background_tasks, return_exceptions=True)
         _lighter_account_refresh_task = None
         try:
+            await lighter_micro_runtime.stop_collector()
             lighter_micro_runtime.flush()
         except Exception:
             logger.exception("Failed to flush Lighter micro runtime during shutdown")
@@ -2805,6 +2806,7 @@ def _lighter_micro_snapshot_payload(depth: int) -> Dict[str, Any]:
         stream_connected = live_book.get("connected") is True
         book_valid = live_book.get("book_valid") is True
         source = live_book.get("source") or source
+        metadata = live_book
     evaluation = state.get("latest_entry_evaluation") or {}
     evaluation_valid = evaluation.get("feed_ready") is not False
     stale = bool(
@@ -2835,6 +2837,7 @@ def _lighter_micro_snapshot_payload(depth: int) -> Dict[str, Any]:
             "trade_flow_lookback_ms": state["config"]["entry"]["trade_flow_lookback_ms"],
             "momentum_lookback_ms": state["config"]["entry"]["momentum_lookback_ms"],
         },
+        "metrics_timestamp_ms": (evaluation.get("source") or {}).get("timestamp_ms"),
         "metrics": copy.deepcopy(evaluation.get("metrics") or {}),
         "paper_conditions": _lighter_micro_decorated_conditions(
             conditions, evaluation.get("source") or state.get("source")
@@ -3035,9 +3038,19 @@ async def get_lighter_micro_status() -> Dict[str, Any]:
 @app.get("/api/lighter-micro/replay")
 async def get_lighter_micro_replay(
     limit: int = Query(500, ge=1, le=2_000),
+    compact: bool = False,
 ) -> Dict[str, Any]:
     async with backtest_compute_lock:
-        result = await lighter_micro_runtime.replay_async(limit)
+        result = await lighter_micro_runtime.replay_async(limit, compact=compact)
+        if compact:
+            # Preserve every signal and its marker fields without sending the
+            # same nested condition details hundreds of times per tab load.
+            for key in ("entry_signals", "exit_signals"):
+                result[key] = [
+                    {k: v for k, v in row.items() if k not in ("conditions", "condition_details")}
+                    for row in result[key]
+                ]
+            result["evaluation_scope"] = "LATEST_ONLY"
         online_model = getattr(lighter_micro_runtime, "online_model", None)
         online_model_status = online_model.status() if online_model is not None else None
         online_model_backtest = (
