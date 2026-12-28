@@ -30,7 +30,12 @@ class LighterClient:
     MICRO_BOOK_MAX_AGE_MS = 500
     STREAM_FAIRNESS_MESSAGES = 32
     STREAM_FAIRNESS_SECONDS = 0.005
-    MICRO_SUBSCRIPTION_TIMEOUT_SECONDS = 5.0
+    # The shared REST session connects in 4 seconds. Under CPU steal that
+    # expires before this socket's TLS handshake finishes, and the quote model
+    # then receives nothing. The subscription window has to cover the same stall
+    # so both channel acknowledgements can still land.
+    MICRO_CONNECT_TIMEOUT_SECONDS = 20.0
+    MICRO_SUBSCRIPTION_TIMEOUT_SECONDS = 15.0
     MICRO_STREAM_FAIRNESS_MESSAGES = 32
     MICRO_STREAM_FAIRNESS_SECONDS = 0.005
     MICRO_TRADE_BUFFER_LIMIT = 5_000
@@ -640,14 +645,35 @@ class LighterClient:
             "connection_id": self._micro_connection_id,
         }
 
+    def _micro_socket_timeout(self) -> aiohttp.ClientTimeout:
+        """Connect budget for the dedicated microstructure socket.
+
+        ``total`` stays unset so a live socket is not closed by the REST
+        session's 10 second request budget.
+        """
+
+        connect = float(self.MICRO_CONNECT_TIMEOUT_SECONDS)
+        return aiohttp.ClientTimeout(
+            total=None,
+            connect=connect,
+            sock_connect=connect,
+            sock_read=None,
+        )
+
     async def _micro_stream_loop(self) -> None:
         delay = 1.0
         base = self.base_url.replace("https://", "wss://").replace("http://", "ws://").rstrip("/")
         ws_url = base + "/stream?readonly=true"
         while True:
+            session: Optional[aiohttp.ClientSession] = None
             try:
-                session = await self.get_session()
-                async with session.ws_connect(ws_url, heartbeat=20, receive_timeout=None) as ws:
+                session = aiohttp.ClientSession(timeout=self._micro_socket_timeout())
+                async with session.ws_connect(
+                    ws_url,
+                    heartbeat=20,
+                    receive_timeout=None,
+                    timeout=self.MICRO_CONNECT_TIMEOUT_SECONDS,
+                ) as ws:
                     self._begin_micro_connection()
                     subscribed = False
                     messages_since_yield = 0
@@ -738,10 +764,16 @@ class LighterClient:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                self._micro_last_error = str(error)[:300]
-                logger.warning("Lighter microstructure stream reconnecting after error: %s", error)
+                detail = f"{type(error).__name__}: {error}".strip()
+                self._micro_last_error = detail[:300]
+                logger.warning(
+                    "Lighter microstructure stream reconnecting after error: %s",
+                    detail,
+                )
             finally:
                 self._end_micro_connection()
+                if session is not None and not session.closed:
+                    await session.close()
             await asyncio.sleep(delay)
             delay = min(30.0, delay * 2.0)
 
@@ -1039,7 +1071,11 @@ class LighterClient:
         }
 
     async def micro_market_snapshot(
-        self, market_id: int, depth: int = 20, trade_lookback_ms: int = 5_000,
+        self,
+        market_id: int,
+        depth: int = 20,
+        trade_lookback_ms: int = 5_000,
+        max_quote_age_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Return one atomic, JSON-safe view of the validated live L2 and tape."""
         market_id = int(market_id)
@@ -1071,10 +1107,15 @@ class LighterClient:
         if not book or not prices or received_at_ms is None or updated is None:
             raise RuntimeError(f"Lighter market {market_id} microstructure snapshot is not ready")
         quote_age_ms = max(0, int((time.monotonic() - updated) * 1000))
-        if quote_age_ms > self.MICRO_BOOK_MAX_AGE_MS:
+        age_limit = (
+            self.MICRO_BOOK_MAX_AGE_MS
+            if max_quote_age_ms is None
+            else max(0, int(max_quote_age_ms))
+        )
+        if quote_age_ms > age_limit:
             raise RuntimeError(
                 f"Lighter market {market_id} microstructure book is stale: "
-                f"{quote_age_ms}ms > {self.MICRO_BOOK_MAX_AGE_MS}ms"
+                f"{quote_age_ms}ms > {age_limit}ms"
             )
         remaining_ms = self._micro_warmup_remaining_ms(market_id)
         if remaining_ms > 0:

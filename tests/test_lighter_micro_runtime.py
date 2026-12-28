@@ -95,8 +95,8 @@ class SnapshotClient:
         self.calls = []
         self.exchange_order_calls = 0
 
-    async def micro_market_snapshot(self, market_id, depth, trade_lookback_ms):
-        self.calls.append((market_id, depth, trade_lookback_ms))
+    async def micro_market_snapshot(self, market_id, depth, trade_lookback_ms, max_quote_age_ms=None):
+        self.calls.append((market_id, depth, trade_lookback_ms, max_quote_age_ms))
         if not self.snapshots:
             raise RuntimeError("no more snapshots")
         return self.snapshots.pop(0)
@@ -259,7 +259,7 @@ def test_entry_signals_continue_when_paper_position_uses_all_capacity(tmp_path):
     assert len(second["paper_positions"]) == 1
     assert len(second["paper_fills"]) == 1
     assert second["paper_safeguards"]["safeguard_pass"]["account_capacity_ok"] is False
-    assert client.calls == [(1, 20, 1_000), (1, 20, 1_000)]
+    assert client.calls == [(1, 20, 1_000, 5_000), (1, 20, 1_000, 5_000)]
 
 
 def test_paper_ioc_walk_charges_fees_and_realizes_exit_pnl(tmp_path):
@@ -758,6 +758,60 @@ def test_missing_or_invalid_feed_metadata_is_unavailable_and_never_signals(
     assert state["recorder"]["invalid_snapshots"] == 1
     assert state["recorder"]["snapshots_in_memory"] == 0
     assert state["paper_safeguards"]["execution_allowed"] is False
+
+
+def test_stale_quote_inside_the_horizon_trains_without_a_strategy_fill(tmp_path):
+    payload = market_snapshot(BASE_TIME)
+    payload["quote_age_ms"] = 1_800
+    payload["stream"]["markets"]["1"]["quote_age_ms"] = 1_800
+    runtime = LighterMicroRuntime(
+        SnapshotClient([payload]), tmp_path / "state.json"
+    )
+    configure_for_signals(runtime)
+
+    state = run(runtime.tick(evaluated_at_ms=BASE_TIME))
+
+    assert state["latest_entry_evaluation"]["feed_ready"] is False
+    assert "quote is stale" in state["latest_entry_evaluation"]["unavailable_reason"]
+    assert state["recorder"]["total_snapshots"] == 0
+    assert state["recorder"]["invalid_snapshots"] == 1
+    assert state["recorder"]["snapshots_in_memory"] == 0
+    assert not state["paper_fills"]
+    assert not state["entry_signals"]
+    assert state["online_model"]["recorded_events"] == 1
+    assert state["online_model"]["mode"] == "PAPER_ONLY"
+    assert runtime.client.calls[0][3] >= 5_000
+
+
+def test_quote_older_than_the_model_horizon_does_not_train(tmp_path):
+    payload = market_snapshot(BASE_TIME)
+    payload["quote_age_ms"] = 6_000
+    payload["stream"]["markets"]["1"]["quote_age_ms"] = 6_000
+    runtime = LighterMicroRuntime(
+        SnapshotClient([payload]), tmp_path / "state.json"
+    )
+    configure_for_signals(runtime)
+
+    state = run(runtime.tick(evaluated_at_ms=BASE_TIME))
+
+    assert state["recorder"]["total_snapshots"] == 0
+    assert state["online_model"]["recorded_events"] == 0
+    assert not state["entry_signals"]
+
+
+def test_disconnected_feed_does_not_train_the_quote_model(tmp_path):
+    payload = market_snapshot(BASE_TIME)
+    payload["stream"]["connected"] = False
+    payload["stream"]["subscriptions_ready"] = False
+    runtime = LighterMicroRuntime(
+        SnapshotClient([payload]), tmp_path / "state.json"
+    )
+    configure_for_signals(runtime)
+
+    state = run(runtime.tick(evaluated_at_ms=BASE_TIME))
+
+    assert state["online_model"]["recorded_events"] == 0
+    assert state["latest_entry_evaluation"]["feed_ready"] is False
 
 
 def test_structurally_invalid_or_unready_client_payload_clears_current_verdict(tmp_path):

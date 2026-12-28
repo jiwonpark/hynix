@@ -39,10 +39,16 @@ from .lighter_microstructure import (
     evaluate_execution_safeguards,
     evaluate_exit,
 )
-from .lighter_online_model import LighterOnlineQuoteModel
+from .lighter_online_model import (
+    MODEL_OBSERVE_MAX_AGE_MS,
+    LighterOnlineQuoteModel,
+)
 
 
 STATE_VERSION = 1
+PAYLOAD_QUOTE_STALE = "payload quote is stale"
+STREAM_QUOTE_STALE = "current stream quote is stale"
+MODEL_QUOTE_STALE_REASONS = frozenset({PAYLOAD_QUOTE_STALE, STREAM_QUOTE_STALE})
 LIVE_CONFIRMATION = "ENABLE LIGHTER MICRO LIVE"
 SUPPORTED_MARKETS = {"BTC": 1}
 ENTRY_SIGNAL_LIMIT = 1_000
@@ -596,7 +602,7 @@ class LighterMicroRuntime:
         ):
             reasons.append("payload quote_age_ms is missing or invalid")
         elif float(quote_age) > float(self.runtime_config.max_quote_age_ms):
-            reasons.append("payload quote is stale")
+            reasons.append(PAYLOAD_QUOTE_STALE)
 
         stream = metadata.get("stream")
         if not isinstance(stream, Mapping):
@@ -649,7 +655,7 @@ class LighterMicroRuntime:
         ):
             reasons.append("current stream quote age is missing or invalid")
         elif float(market_age) > float(self.runtime_config.max_quote_age_ms):
-            reasons.append("current stream quote is stale")
+            reasons.append(STREAM_QUOTE_STALE)
         buffered_trades = market.get("trade_count_buffered")
         if type(buffered_trades) is not int or buffered_trades < 0:
             reasons.append("current stream trade readiness is missing or invalid")
@@ -775,6 +781,29 @@ class LighterMicroRuntime:
         await asyncio.to_thread(self.online_model.flush_if_due)
         return self.public_state() if include_public_state else {}
 
+    def _model_quote_acceptable(self, metadata: Mapping[str, Any]) -> bool:
+        """True when the only execution failure is quote age inside the horizon."""
+
+        reasons = metadata.get("feed_integrity_reasons") or []
+        if any(reason not in MODEL_QUOTE_STALE_REASONS for reason in reasons):
+            return False
+        age = metadata.get("quote_age_ms")
+        if isinstance(age, bool) or not isinstance(age, (int, float)):
+            return False
+        if not math.isfinite(float(age)) or float(age) < 0:
+            return False
+        return float(age) <= float(MODEL_OBSERVE_MAX_AGE_MS)
+
+    def _observe_model_quote(
+        self, snapshot: OrderBookSnapshot, metadata: Mapping[str, Any]
+    ) -> bool:
+        """Record one paper-model quote. Does not create a strategy signal or fill."""
+
+        if not self._model_quote_acceptable(metadata):
+            return False
+        self.online_model.observe(snapshot)
+        return True
+
     async def tick(
         self,
         *,
@@ -794,6 +823,10 @@ class LighterMicroRuntime:
                     max(
                         self.entry_config.trade_flow_lookback_ms,
                         self.entry_config.momentum_lookback_ms,
+                    ),
+                    max_quote_age_ms=max(
+                        int(self.runtime_config.max_quote_age_ms),
+                        int(MODEL_OBSERVE_MAX_AGE_MS),
                     ),
                 )
                 now_ms = (
@@ -815,6 +848,10 @@ class LighterMicroRuntime:
                 # same quote-freshness verdict instead of assuming zero age.
                 metadata["evaluated_at_ms"] = now_ms
                 if metadata.get("feed_ready") is not True:
+                    # A book that is only past the execution freshness gate can
+                    # still be a causal 5 second training quote. Strategy
+                    # signals, fills, and safeguards stay rejected below.
+                    self._observe_model_quote(snapshot, metadata)
                     self._reject_feed_snapshot(
                         snapshot,
                         metadata,
@@ -836,7 +873,7 @@ class LighterMicroRuntime:
                 self._snapshots.append(snapshot)
                 self._snapshot_metadata.append(copy.deepcopy(metadata))
                 self._latest_snapshot_metadata = metadata
-                self.online_model.observe(snapshot)
+                self._observe_model_quote(snapshot, metadata)
                 self._state["recorder_total_snapshots"] += 1
                 self._state["recorder_total_trade_prints"] += len(snapshot.trades)
                 self._state["recorder_truncated_trade_prints"] += int(

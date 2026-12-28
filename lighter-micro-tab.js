@@ -718,7 +718,7 @@
 
           <section class="lm-panel" style="margin-top:12px" aria-label="Online quote overturn model">
             <h3>Online quote-overturn model · paper only</h3>
-            <div class="lm-live-note">The model predicts down / flat / up from the current Lighter book and trade tape, then learns only after the future label arrives. No exchange orders are submitted. Backtest numbers compare the frozen baseline with the adaptive model on the persisted tape.</div>
+            <div class="lm-live-note">The model predicts down / flat / up from the current Lighter book and trade tape, then learns only after a quote arrives inside the 5 second horizon window. A later quote is dropped and does not train. No exchange orders are submitted. Live numbers are the running paper model. A replay backtest is a separate walk-forward of the tape.</div>
             <div class="lm-replay">
               <div class="lm-card"><span>Recorded events</span><strong data-micro-ref="onlineRecorded">UNAVAILABLE</strong></div>
               <div class="lm-card"><span>Labeled samples</span><strong data-micro-ref="onlineLabels">UNAVAILABLE</strong></div>
@@ -1839,7 +1839,7 @@
     renderOnlineModel() {
       const statusModel = this.status?.online_model || this.replay?.online_model || null;
       const backtest = this.replay?.online_model_backtest || null;
-      const model = backtest?.adaptive ? backtest : statusModel;
+      const model = statusModel?.adaptive ? statusModel : (backtest?.adaptive ? backtest : statusModel);
       if (!model) {
         ["onlineRecorded", "onlineLabels", "onlineFrozenAccuracy", "onlineAdaptiveAccuracy",
           "onlineAccuracyDelta", "onlineFrozenNet", "onlineAdaptiveNet", "onlineNetDelta", "onlineAction"]
@@ -1860,9 +1860,9 @@
       const frozen = model.frozen || {};
       const adaptive = model.adaptive || {};
       const improvement = model.improvement || {};
-      const recorded = statusModel?.recorded_events ?? backtest?.source?.event_count;
-      const labels = backtest?.samples ?? statusModel?.labeled_samples;
-      const pending = statusModel?.pending_labels;
+      const recorded = model?.recorded_events ?? statusModel?.recorded_events ?? backtest?.source?.event_count;
+      const labels = model?.labeled_samples ?? model?.samples ?? statusModel?.labeled_samples;
+      const pending = statusModel?.pending_labels ?? model?.pending_labels;
       const pct = (value) => value === null || value === undefined ? "WARMING" : `${(Number(value) * 100).toFixed(2)}%`;
       const metric = (value, suffix = "") => value === null || value === undefined ? "WARMING" : `${Number(value).toFixed(2)}${suffix}`;
       const deltaPp = improvement.accuracy_delta_pp;
@@ -1881,30 +1881,52 @@
         : (prediction?.action < 0 ? "SHORT" : (prediction?.class ? prediction.class.toUpperCase() : "WARMING"));
       this.setText("onlineAction", actionLabel);
       const source = backtest?.source || statusModel?.tape || statusModel;
-      const horizon = statusModel?.horizon_ms ?? backtest?.source?.horizon_ms;
-      const warmup = backtest?.warmup ?? statusModel?.warmup;
-      const learningState = warmup ? "WARMING" : "LEARNING";
+      const horizon = statusModel?.horizon_ms ?? model?.horizon_ms ?? backtest?.source?.horizon_ms;
+      const warmup = model?.warmup ?? statusModel?.warmup ?? backtest?.warmup;
+      const observedAt = Number(statusModel?.last_observation_timestamp_ms);
+      const observationAge = Number.isFinite(observedAt) ? this.wallNow() - observedAt : null;
+      const feedStale = observationAge !== null && observationAge > 30_000;
+      const learningState = feedStale ? "STALE" : (warmup ? "WARMING" : "LEARNING");
+      const lateLabels = Number(statusModel?.late_labels ?? model?.late_labels);
+      const lateText = Number.isFinite(lateLabels) && lateLabels > 0
+        ? ` · ${lateLabels} late labels dropped`
+        : "";
       this.setText("onlineLearningState", learningState);
-      this.setText("onlineLearningStateHelp", `${displayValue(labels)} labels scored · ${displayValue(pending)} pending · ${displayValue(recorded)} events persisted`);
+      this.setText("onlineLearningStateHelp", `${displayValue(labels)} labels scored · ${displayValue(pending)} pending · ${displayValue(recorded)} events persisted${lateText}${feedStale ? " · quote feed stale" : ""}`);
       this.setText("onlineLearningBadge", learningState);
       if (this.refs.onlineLearningBadge?.classList) {
-        this.refs.onlineLearningBadge.className = `lm-badge ${warmup ? "waiting" : "pass"}`;
+        this.refs.onlineLearningBadge.className = `lm-badge ${feedStale || warmup ? "waiting" : "pass"}`;
       }
       if (this.refs.onlineLearningRows) {
         const rows = [["Frozen baseline", frozen], ["Adaptive online", adaptive]];
+        const baseRate = statusModel?.majority_accuracy ?? model?.majority_accuracy;
+        if (baseRate !== null && baseRate !== undefined) {
+          rows.push(["Class base rate", {
+            samples: labels,
+            accuracy: baseRate,
+            brier: null,
+            net_bps: null,
+            trades: null,
+            win_rate: null,
+          }]);
+        }
         this.refs.onlineLearningRows.innerHTML = rows.map(([name, metrics]) => `<tr>
           <td>${escapeHtml(name)}</td>
           <td>${escapeHtml(displayValue(metrics.samples))}</td>
           <td>${escapeHtml(pct(metrics.accuracy))}</td>
-          <td>${escapeHtml(metric(metrics.brier))}</td>
-          <td>${escapeHtml(metric(metrics.net_bps, " bps"))}</td>
-          <td>${escapeHtml(displayValue(metrics.trades))}</td>
-          <td>${escapeHtml(pct(metrics.win_rate))}</td>
+          <td>${escapeHtml(name === "Class base rate" ? "—" : metric(metrics.brier))}</td>
+          <td>${escapeHtml(name === "Class base rate" ? "—" : metric(metrics.net_bps, " bps"))}</td>
+          <td>${escapeHtml(name === "Class base rate" ? "—" : displayValue(metrics.trades))}</td>
+          <td>${escapeHtml(name === "Class base rate" ? "—" : pct(metrics.win_rate))}</td>
         </tr>`).join("");
       }
       const sourceName = source?.type || source?.name || source || "persisted compact tape";
       this.setText("onlineSource", `${sourceLine("MODEL", {source: sourceName, timestamp_ms: statusModel?.last_update_timestamp_ms}, {stale: false})} · ${horizon ? `${Math.round(Number(horizon) / 1000)}s label horizon` : "horizon unavailable"}${warmup ? " · WARMING" : " · adaptive labels scored"}`);
-      this.setText("onlineFeatureSource", `MODEL FEATURES · ${(statusModel?.features || []).join(" · ") || "unavailable"} · fee 0 bps · spread included`);
+      const lag = statusModel?.max_label_lag_ms ?? model?.max_label_lag_ms;
+      const windowText = horizon && Number.isFinite(Number(lag))
+        ? ` · label window ${Math.round(Number(horizon) / 1000)}s–${Math.round((Number(horizon) + Number(lag)) / 1000)}s`
+        : "";
+      this.setText("onlineFeatureSource", `MODEL FEATURES · ${(statusModel?.features || model?.features || []).join(" · ") || "unavailable"} · fee 0 bps · spread included${windowText}`);
     }
 
     paperConditionPayload() {

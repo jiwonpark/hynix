@@ -324,6 +324,22 @@ class LighterMicroClientTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(RuntimeError, "stale"):
             self._snapshot()
+        self.client._micro_book_times[1] = time.monotonic() - 1.8
+        widened = asyncio.run(
+            self.client.micro_market_snapshot(
+                1, depth=5, trade_lookback_ms=1, max_quote_age_ms=5_000
+            )
+        )
+        self.assertGreater(widened["quote_age_ms"], 500)
+        self.assertLessEqual(widened["quote_age_ms"], 5_000)
+
+    def test_micro_socket_uses_a_dedicated_slow_handshake_budget(self):
+        timeout = self.client._micro_socket_timeout()
+        self.assertIsNone(timeout.total)
+        self.assertGreaterEqual(timeout.connect, 15)
+        self.assertGreaterEqual(timeout.sock_connect, 15)
+        self.assertGreaterEqual(self.client.MICRO_SUBSCRIPTION_TIMEOUT_SECONDS, 15)
+        self.assertIsNone(timeout.sock_read)
 
     def test_snapshot_and_delta_schema_validation_is_fail_closed(self):
         malformed_snapshots = [

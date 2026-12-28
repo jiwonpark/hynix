@@ -2,9 +2,11 @@
 
 This module is deliberately independent of account state and order execution.
 It records a compact top-of-book/trade feature tape, predicts the next quote
-move, and updates only after the configured future horizon has elapsed.  The
-same tape can be replayed walk-forward to compare a frozen baseline with the
-adaptive classifier without using future features or simulated positions.
+move, and updates only after a later quote lands inside the horizon window.
+A quote older than that window is dropped instead of being trained as a
+5 second label.  The same tape can be replayed walk-forward to compare a
+frozen baseline with the adaptive classifier without using future features
+or simulated positions.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 
-MODEL_VERSION = 1
+MODEL_VERSION = 2
 CLASS_NAMES = ("down", "flat", "up")
 FEATURE_NAMES = (
     "depth_imbalance",
@@ -31,6 +33,13 @@ FEATURE_NAMES = (
     "top_size_balance",
 )
 HORIZON_MS = 5_000
+# A realizing quote later than this past the horizon is a different move.
+# It is counted and dropped, not trained as a 5 second label.
+MAX_LABEL_LAG_MS = 5_000
+# The paper learner can record a validated book this old. Execution freshness
+# stays stricter in the runtime; this cap only keeps a stalled tick from
+# erasing the quote the horizon is supposed to learn from.
+MODEL_OBSERVE_MAX_AGE_MS = HORIZON_MS
 MIN_MOVE_BPS = 0.20
 CONFIDENCE_THRESHOLD = 0.45
 LEARNING_RATE = 0.05
@@ -145,6 +154,40 @@ def _label(base_mid: float, future_mid: float) -> Tuple[int, float]:
     return 1, move_bps
 
 
+def _pop_mature(
+    pending: Deque[Dict[str, Any]], future_timestamp_ms: int
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Separate on-time 5 second labels from quotes that arrived too late."""
+
+    ready: List[Dict[str, Any]] = []
+    late = 0
+    now = int(future_timestamp_ms)
+    while pending and now - int(pending[0]["timestamp_ms"]) >= HORIZON_MS:
+        sample = pending.popleft()
+        elapsed = now - int(sample["timestamp_ms"])
+        if elapsed > HORIZON_MS + MAX_LABEL_LAG_MS:
+            late += 1
+            continue
+        ready.append(sample)
+    return ready, late
+
+
+def _label_counts(state: Dict[str, Any]) -> List[int]:
+    raw = state.get("label_counts")
+    if not isinstance(raw, list) or len(raw) != len(CLASS_NAMES):
+        raw = [0, 0, 0]
+        state["label_counts"] = raw
+    return raw
+
+
+def _majority(counts: Sequence[int]) -> Tuple[Optional[str], Optional[float]]:
+    total = sum(int(count) for count in counts)
+    if total <= 0:
+        return None, None
+    best = max(range(len(counts)), key=lambda index: int(counts[index]))
+    return CLASS_NAMES[best], int(counts[best]) / total
+
+
 def _action(probabilities: Sequence[float]) -> int:
     best = max(range(len(probabilities)), key=probabilities.__getitem__)
     if best == 1 or probabilities[best] < CONFIDENCE_THRESHOLD:
@@ -220,6 +263,8 @@ class LighterOnlineQuoteModel:
             "last_update_timestamp_ms": None,
             "recorded_events": 0,
             "dropped_events": 0,
+            "late_labels": 0,
+            "label_counts": [0, 0, 0],
             "adaptive_weights": [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES],
             "frozen_metrics": _empty_metrics(),
             "adaptive_metrics": _empty_metrics(),
@@ -227,6 +272,7 @@ class LighterOnlineQuoteModel:
         }
 
     def _load(self) -> None:
+        reset = False
         if self.state_path.exists():
             try:
                 loaded = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -237,8 +283,16 @@ class LighterOnlineQuoteModel:
                 weights = loaded.get("adaptive_weights")
                 if not isinstance(weights, list) or len(weights) != len(CLASS_NAMES):
                     raise ValueError("adaptive weights have the wrong shape")
+                _label_counts(self._state)
             except Exception:
+                # Version 1 learned on whatever quote arrived after 5 seconds,
+                # including gaps of minutes. Those weights are not a 5 second model.
                 self._state = self._default_state()
+                self._pending.clear()
+                reset = True
+        if reset:
+            self._dirty = True
+            self._save()
         if self.tape_path.exists():
             try:
                 with self.tape_path.open("rb") as stream:
@@ -273,17 +327,23 @@ class LighterOnlineQuoteModel:
                 )
 
     def _mature(self, future: Mapping[str, Any]) -> None:
-        now = int(future["timestamp_ms"])
-        while self._pending and now - int(self._pending[0]["timestamp_ms"]) >= HORIZON_MS:
-            sample = self._pending.popleft()
+        ready, late = _pop_mature(self._pending, int(future["timestamp_ms"]))
+        if late:
+            self._state["late_labels"] = int(self._state.get("late_labels") or 0) + late
+            self._dirty = True
+        if not ready:
+            return
+        counts = _label_counts(self._state)
+        for sample in ready:
             label, move_bps = _label(_finite(sample["mid"]), _finite(future["mid"]))
             _score(self._state["frozen_metrics"], sample["frozen_probabilities"], label, sample, future)
             _score(self._state["adaptive_metrics"], sample["adaptive_probabilities"], label, sample, future)
             self._update(sample["features"], label)
-            self._state["last_update_timestamp_ms"] = now
+            counts[label] = int(counts[label]) + 1
             sample["label"] = CLASS_NAMES[label]
             sample["move_bps"] = move_bps
-            self._dirty = True
+        self._state["last_update_timestamp_ms"] = int(future["timestamp_ms"])
+        self._dirty = True
 
     def _append_tape(self, quote: Mapping[str, Any], features: Sequence[float]) -> None:
         if int(self._state.get("recorded_events", 0)) >= MAX_TAPE_ROWS + TAPE_COMPACTION_BATCH:
@@ -310,6 +370,9 @@ class LighterOnlineQuoteModel:
         with self._lock:
             quote = _quote_from_snapshot(snapshot)
             if quote is None:
+                return self.status()
+            previous = self._state.get("last_observation_timestamp_ms")
+            if previous is not None and int(quote["timestamp_ms"]) <= int(previous):
                 return self.status()
             self._mature(quote)
             features = _features(quote, self._previous_mid)
@@ -349,6 +412,8 @@ class LighterOnlineQuoteModel:
             frozen = _public_metrics(self._state["frozen_metrics"])
             adaptive = _public_metrics(self._state["adaptive_metrics"])
             samples = min(frozen["samples"], adaptive["samples"])
+            counts = [int(value) for value in _label_counts(self._state)]
+            majority_class, majority_accuracy = _majority(counts)
             return {
                 "name": "online_quote_overturn",
                 "version": MODEL_VERSION,
@@ -357,6 +422,8 @@ class LighterOnlineQuoteModel:
                 "features": list(FEATURE_NAMES),
                 "classes": list(CLASS_NAMES),
                 "horizon_ms": HORIZON_MS,
+                "max_label_lag_ms": MAX_LABEL_LAG_MS,
+                "observe_max_age_ms": MODEL_OBSERVE_MAX_AGE_MS,
                 "min_move_bps": MIN_MOVE_BPS,
                 "confidence_threshold": CONFIDENCE_THRESHOLD,
                 "exchange_fee_bps": 0.0,
@@ -365,6 +432,12 @@ class LighterOnlineQuoteModel:
                 "dropped_events": int(self._state.get("dropped_events", 0)),
                 "pending_labels": len(self._pending),
                 "labeled_samples": samples,
+                "late_labels": int(self._state.get("late_labels") or 0),
+                "label_counts": {
+                    name: counts[index] for index, name in enumerate(CLASS_NAMES)
+                },
+                "majority_class": majority_class,
+                "majority_accuracy": majority_accuracy,
                 "last_observation_timestamp_ms": self._state.get("last_observation_timestamp_ms"),
                 "last_update_timestamp_ms": self._state.get("last_update_timestamp_ms"),
                 "last_prediction": copy.deepcopy(self._state.get("last_prediction")),
@@ -410,6 +483,8 @@ class LighterOnlineQuoteModel:
         frozen_metrics = _empty_metrics()
         adaptive_metrics = _empty_metrics()
         pending: Deque[Dict[str, Any]] = deque()
+        late_labels = 0
+        label_counts = [0, 0, 0]
 
         def update(features: Sequence[float], label: int) -> None:
             probabilities = _softmax(adaptive_weights, features)
@@ -420,12 +495,14 @@ class LighterOnlineQuoteModel:
 
         for row in rows:
             timestamp = int(row["timestamp_ms"])
-            while pending and timestamp - int(pending[0]["timestamp_ms"]) >= HORIZON_MS:
-                sample = pending.popleft()
+            ready, late = _pop_mature(pending, timestamp)
+            late_labels += late
+            for sample in ready:
                 label, _ = _label(_finite(sample["mid"]), _finite(row["mid"]))
                 _score(frozen_metrics, sample["frozen_probabilities"], label, sample, row)
                 _score(adaptive_metrics, sample["adaptive_probabilities"], label, sample, row)
                 update(sample["features"], label)
+                label_counts[label] += 1
             features = [float(value) for value in row["features"]]
             pending.append({
                 "timestamp_ms": timestamp,
@@ -436,8 +513,16 @@ class LighterOnlineQuoteModel:
                 "frozen_probabilities": _softmax(frozen_weights, features),
                 "adaptive_probabilities": _softmax(adaptive_weights, features),
             })
+        majority_class, majority_accuracy = _majority(label_counts)
         return {
             "samples": min(int(frozen_metrics["samples"]), int(adaptive_metrics["samples"])),
+            "late_labels": late_labels,
+            "max_label_lag_ms": MAX_LABEL_LAG_MS,
+            "label_counts": {
+                name: label_counts[index] for index, name in enumerate(CLASS_NAMES)
+            },
+            "majority_class": majority_class,
+            "majority_accuracy": majority_accuracy,
             "frozen": _public_metrics(frozen_metrics),
             "adaptive": _public_metrics(adaptive_metrics),
             "improvement": {
@@ -465,6 +550,7 @@ class LighterOnlineQuoteModel:
                 "first_timestamp_ms": rows[0]["timestamp_ms"] if rows else None,
                 "latest_timestamp_ms": rows[-1]["timestamp_ms"] if rows else None,
                 "horizon_ms": HORIZON_MS,
+                "max_label_lag_ms": MAX_LABEL_LAG_MS,
             }
             return result
 

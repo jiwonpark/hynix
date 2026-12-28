@@ -3011,6 +3011,7 @@ async def get_lighter_micro_status() -> Dict[str, Any]:
         "recorder": state.get("recorder"),
         "stream": stream,
         "last_error": state.get("last_error"),
+        "online_model": state.get("online_model"),
     }
 
 

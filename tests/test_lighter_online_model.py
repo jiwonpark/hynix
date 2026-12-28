@@ -58,3 +58,69 @@ def test_backtest_is_walk_forward_and_reports_adaptive_vs_frozen(tmp_path):
     assert set(report["frozen"]) >= {"samples", "accuracy", "brier", "net_bps"}
     assert set(report["adaptive"]) >= {"samples", "accuracy", "brier", "net_bps"}
     assert report["improvement"]["net_bps_delta"] == report["adaptive"]["net_bps"] - report["frozen"]["net_bps"]
+
+
+def test_quote_inside_the_label_window_is_scored(tmp_path):
+    model = LighterOnlineQuoteModel(
+        tmp_path / "model.json", tmp_path / "events.jsonl"
+    )
+    base = 1_800_000_000_000
+    model.observe(snapshot(base, 100))
+    model.observe(snapshot(base + 7_000, 100.05))
+    status = model.status()
+    assert status["labeled_samples"] == 1
+    assert status["late_labels"] == 0
+    assert status["pending_labels"] == 1
+    assert sum(status["label_counts"].values()) == 1
+
+
+def test_quote_after_the_label_window_does_not_train(tmp_path):
+    model = LighterOnlineQuoteModel(
+        tmp_path / "model.json", tmp_path / "events.jsonl"
+    )
+    base = 1_800_000_000_000
+    model.observe(snapshot(base, 100))
+    model.observe(snapshot(base + 1_000, 100.01))
+    before = model.adaptive_weights
+    model.observe(snapshot(base + 30_000, 110))
+    status = model.status()
+    assert status["labeled_samples"] == 0
+    assert status["late_labels"] == 2
+    assert status["pending_labels"] == 1
+    assert model.adaptive_weights == before
+    assert status["adaptive"]["samples"] == 0
+
+    model.observe(snapshot(base + 36_000, 110.02))
+    model.observe(snapshot(base + 42_000, 110.04))
+    status = model.status()
+    assert status["labeled_samples"] == 2
+    assert status["late_labels"] == 2
+    assert status["majority_accuracy"] is not None
+
+
+def test_duplicate_timestamp_does_not_record_another_event(tmp_path):
+    model = LighterOnlineQuoteModel(
+        tmp_path / "model.json", tmp_path / "events.jsonl"
+    )
+    base = 1_800_000_000_000
+    model.observe(snapshot(base, 100))
+    model.observe(snapshot(base, 101))
+    assert model.status()["recorded_events"] == 1
+    assert len((tmp_path / "events.jsonl").read_text().splitlines()) == 1
+
+
+def test_version_one_state_is_reset(tmp_path):
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps({
+        "version": 1,
+        "adaptive_weights": [[1, 0, 0, 0, 0, 0]] * 3,
+        "pending": [{"timestamp_ms": 1}],
+        "recorded_events": 40,
+    }), encoding="utf-8")
+    model = LighterOnlineQuoteModel(path, tmp_path / "events.jsonl")
+    status = model.status()
+    assert status["version"] == 2
+    assert status["recorded_events"] == 0
+    assert status["pending_labels"] == 0
+    assert model.adaptive_weights == [[0.0] * 6 for _ in range(3)]
+    assert json.loads(path.read_text(encoding="utf-8"))["version"] == 2
