@@ -483,6 +483,7 @@ def test_micro_routes_expose_no_order_or_arm_endpoint():
     assert paths == {
         "/api/lighter-micro/snapshot",
         "/api/lighter-micro/status",
+        "/api/lighter-micro/model-stream",
         "/api/lighter-micro/account",
         "/api/lighter-micro/replay",
         "/api/lighter-micro/config",
@@ -1232,3 +1233,32 @@ def test_dashboard_only_enlarges_opt_in_status(tmp_path, monkeypatch):
     assert payload["market_trades"][0]["trade_id_str"] == "9007199254740999"
     assert payload["online_model"]["comparison"] is None
     assert payload["order_submission_implemented"] is False
+
+
+def test_forecast_sse_sends_incremental_batches_and_stops_on_disconnect(monkeypatch):
+    import json
+
+    class Request:
+        async def is_disconnected(self):
+            return len(cursors) >= 2
+
+    cursors = []
+
+    def batch(cursor):
+        cursors.append(cursor)
+        return {"as_of_ms": cursor + 500, "predictions": []}
+
+    monkeypatch.setattr(server.lighter_micro_runtime.online_model, "forecast_batch", batch)
+
+    async def consume():
+        response = await server.lighter_micro_model_stream(Request())
+        assert response.media_type == "text/event-stream"
+        assert response.headers["x-accel-buffering"] == "no"
+        assert "no-store" in response.headers["cache-control"]
+        chunks = [chunk async for chunk in response.body_iterator]
+        assert chunks[0].startswith("retry:")
+        assert all(chunk.endswith(chr(10)*2) for chunk in chunks)
+        assert [json.loads(chunk[6:])["as_of_ms"] for chunk in chunks[1:]] == [500, 1000]
+
+    asyncio.run(consume())
+    assert cursors == [0, 500]

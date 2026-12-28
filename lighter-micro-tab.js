@@ -38,6 +38,7 @@
   const DEFAULT_ENDPOINTS = Object.freeze({
     snapshot: "/api/lighter-micro/snapshot",
     status: "/api/lighter-micro/status",
+    modelStream: "/api/lighter-micro/model-stream",
     replay: "/api/lighter-micro/replay?limit=500&compact=true",
     config: "/api/lighter-micro/config",
     account: "/api/lighter-micro/account?symbol=BTC",
@@ -204,6 +205,281 @@
       <text x="${left}" y="164">${kstClock(start, false)}</text>
       <text x="${(left+end)/2}" y="164" text-anchor="middle">KST</text>
       <text x="${end}" y="164" text-anchor="end">${kstClock(last, false)}</text></svg>`;
+  }
+
+  const MODEL_INPUTS = [
+    ["depth_imbalance", "Depth balance", "Depth"],
+    ["microprice_displacement", "Microprice gap", "Microprice"],
+    ["trade_flow_imbalance", "Trade flow", "Trade flow"],
+    ["spread_bps", "Spread", "Spread"],
+    ["recent_mid_move", "Midprice move", "Mid move"],
+    ["top_size_balance", "Top size balance", "Top size"],
+  ];
+  const MOVE_CLASSES = ["Down", "Flat", "Up"];
+  const signed = (v, places = 3) => (Math.abs(v) < 0.5 * 10 ** -places ? 0 : v)
+    .toLocaleString("en-US", {signDisplay: "exceptZero", minimumFractionDigits: places, maximumFractionDigits: places});
+  const isVector = (v, size) => Array.isArray(v) && v.length === size && v.every(Number.isFinite);
+  const isMatrix = W => Array.isArray(W) && W.length === 3 && W.every(w => isVector(w, MODEL_INPUTS.length));
+
+  function modelDiagram(width, features, weights, prediction, raw) {
+    const w = Math.max(230, Math.floor(width || 500));
+    const small = w < 496, height = small ? 279 : 243;
+    const left = small ? 88 : 185, right = w - (small ? 72 : 129);
+    const row = i => 41 + i * (height - 65) / 5;
+    const output = j => 59 + j * (height - 110) / 2;
+    const text = (x, y, value, align = "start", style = "") =>
+      `<text x="${x}" y="${y}" text-anchor="${align}" class="${style}">${escapeHtml(value)}</text>`;
+    const wires = weights.flatMap((matrixRow, j) => matrixRow.map((weight, i) =>
+      ({i, j, weight, value: raw ? weight : weight * features[i]})
+    )).sort((a,b) => Math.abs(a.value) - Math.abs(b.value));
+    const peak = wires.at(-1);
+    const label = raw ? "weight" : "contribution";
+    const links = wires.map(({i, j, weight, value}) => {
+      if (!value) return "";
+      const magnitude = Math.abs(value), bend = (right - left) * .4;
+      const path = `M${left},${row(i)} C${left+bend},${row(i)} ${right-bend},${output(j)} ${right},${output(j)}`;
+      const tip = `${MODEL_INPUTS[i][1]} → ${MOVE_CLASSES[j]} · weight ${signed(weight,4)} · score contribution ${signed(weight*features[i],4)}`;
+      return `<path d="${path}" fill="none" stroke="var(--wire-${value > 0 ? "plus" : "minus"})"
+        stroke-opacity="${Math.min(.98,.24 + magnitude * 2.7)}" stroke-width="${Math.min(12,Math.max(.55,magnitude * (raw ? 7.5 : 10)))}"
+        ${value < 0 ? 'stroke-dasharray="5 3"' : ""}><title>${tip}</title></path>`;
+    }).join("");
+    const inputs = features.map((v,i) => {
+      const y = row(i);
+      return text(0,y+(small ? -3 : 4),MODEL_INPUTS[i][small ? 2 : 1])
+        + text(small ? 0 : left - 16,y+(small ? 12 : 4),signed(v),small ? "start" : "end","axis")
+        + `<circle cx="${left}" cy="${y}" r="6" fill="#0c1520" stroke="#b1c6dc" stroke-width="1.4"/>`
+        + (i === peak.i && peak.value ? `<circle cx="${left}" cy="${y}" r="3" fill="#dce8f7"/>` : "");
+    }).join("");
+    const outputs = prediction.probabilities.map((p,j) => {
+      const y = output(j), top = prediction.class === j;
+      return `<circle cx="${right}" cy="${y}" r="7" fill="${top ? "#e4edf6" : "#0c1520"}" stroke="#c6daed" stroke-width="1.5"/>`
+        + text(right+15,y+(small ? -4 : 4),MOVE_CLASSES[j])
+        + text(small ? right+15 : w-1,y+(small ? 13 : 4),pctScore(p),small ? "start" : "end",top ? "top" : "");
+    }).join("");
+    const description = MOVE_CLASSES.map((c,j) => `${c} ${pctScore(prediction.probabilities[j])}`).join(", ");
+    const largest = peak.value ? `Largest ${label} · ${MODEL_INPUTS[peak.i][1]} → ${MOVE_CLASSES[peak.j]} ${signed(peak.value)}` : `All ${label}s zero`;
+    return `<svg viewBox="0 0 ${w} ${height}" aria-label="${description}" role="img">
+      ${text(0,16,"Scaled inputs","start","axis")}${text(w-1,16,"Probabilities","end","axis")}
+      ${links}${inputs}${outputs}</svg><div class="lm-source">${largest}</div>`;
+  }
+
+  // The two panes share one clock and one immutable forecast. Only its
+  // eventual outcome can change while the user is inspecting a past book.
+  class ForecastInspector {
+    constructor(tab) {
+      this.tab = tab;
+      this.r = tab.refs;
+      this.frames = new Map();
+      this.rows = [];
+      this.held = null;
+      this.raw = false;
+      this.stream = null;
+      this.streamTime = 0;
+      this.waitStarted = tab.wallNow();
+      this.horizon = 5000;
+      this.lag = 5000;
+      const r = this.r;
+      r.traceEffects.addEventListener("click", () => { this.raw = false; this.render(); });
+      r.traceWeights.addEventListener("click", () => { this.raw = true; this.render(); });
+      r.traceTime.addEventListener("input", () => this.select(Number(r.traceTime.value)));
+      r.tracePrev.addEventListener("click", () => this.select(this.index - 1));
+      r.traceNext.addEventListener("click", () => this.select(this.index + 1));
+      r.traceResult.addEventListener("click", () => {
+        if (this.latestScored >= 0) {
+          this.held = this.rows;
+          this.select(this.latestScored);
+        }
+      });
+      r.tracePause.addEventListener("click", () => {
+        if (!this.held) return this.select(this.rows.length - 1);
+        this.held = null;
+        this.render();
+      });
+      r.historyRows.addEventListener("click", e => {
+        const time = Number(e.target.closest?.("[data-trace-time]")?.dataset.traceTime);
+        if (!time) return;
+        const rows = this.historyFrames || this.rows;
+        const index = rows.findIndex(row => row.time_ms === time);
+        if (index < 0) return;
+        this.held = rows;
+        this.select(index);
+        r.inspector.scrollIntoView?.({block:"center"});
+      });
+      const Observer = tab.options.ResizeObserver || root.ResizeObserver;
+      if (Observer) {
+        this.observer = new Observer(() => { if (tab.active) this.draw(); });
+        this.observer.observe?.(r.traceAdaptive);
+        this.observer.observe?.(r.traceFrozen);
+      }
+      this.render();
+    }
+
+    start() {
+      this.stop();
+      this.waitStarted = this.tab.wallNow();
+      const Feed = this.tab.options.EventSource || root.EventSource;
+      if (!Feed) return;
+      let stream;
+      try {
+        stream = new Feed(this.tab.apiPrefix + this.tab.endpoints.modelStream);
+      } catch {
+        return; // The dashboard status request supplies the same latest forecast.
+      }
+      this.stream = stream;
+      stream.onmessage = event => {
+        if (this.stream !== stream || !this.tab.active) return;
+        let batch;
+        try { batch = JSON.parse(event.data); } catch { return; }
+        this.accept(batch, true);
+        this.tab.renderModelClock();
+      };
+      stream.onerror = () => {
+        if (this.stream !== stream) return;
+        this.streamTime = 0;
+        this.clock(); // EventSource reconnects automatically on transient errors.
+      };
+    }
+
+    stop() {
+      this.stream?.close();
+      this.stream = null;
+      this.streamTime = 0;
+    }
+
+    destroy() {
+      this.stop();
+      this.observer?.disconnect();
+    }
+
+    fromStatus(model) {
+      const d = model?.comparison;
+      if (!d || this.lastStatus === d) return;
+      this.lastStatus = d;
+      this.accept({...d, features:model.features, horizon_ms:model.horizon_ms, max_label_lag_ms:model.max_label_lag_ms}, false);
+    }
+
+    accept(batch, streamed) {
+      if (!batch || !Array.isArray(batch.predictions) || !isMatrix(batch.anchor_weights)
+          || !Number.isFinite(batch.started_ms) || batch.started_ms < (this.started || 0)
+          || !MODEL_INPUTS.every(([key],i) => batch.features?.[i] === key)) return;
+      if (batch.started_ms !== this.started) {
+        this.started = batch.started_ms;
+        this.anchor = batch.anchor_weights;
+        this.frames.clear();
+        this.held = this.historyFrames = null;
+        this.streamTime = 0;
+      }
+      this.horizon = batch.horizon_ms ?? this.horizon;
+      this.lag = batch.max_label_lag_ms ?? this.lag;
+      for (const row of batch.predictions) {
+        const time = row?.time_ms;
+        if (!Number.isFinite(time) || time < this.started || time > batch.as_of_ms) continue;
+        const prior = this.frames.get(time);
+        if (prior) {
+          if (row.resolved_ms && !prior.resolved_ms) {
+            prior.resolved_ms = row.resolved_ms;
+            prior.actual = row.actual;
+            prior.move_bps = row.move_bps;
+          }
+          continue;
+        }
+        if (!isVector(row.trace?.features, MODEL_INPUTS.length) || !isMatrix(row.trace.weights)
+            || !Number.isFinite(row.mid) || !["adaptive","anchor","frozen"].every(k => isVector(row[k]?.probabilities,3))) continue;
+        this.frames.set(time, {...row});
+      }
+      this.rows = [...this.frames.values()].sort((a,b) => a.time_ms-b.time_ms);
+      for (const old of this.rows.splice(0, Math.max(0,this.rows.length-1000))) this.frames.delete(old.time_ms);
+      if (streamed && this.frames.has(batch.as_of_ms)) this.streamTime = Math.max(this.streamTime, batch.as_of_ms);
+      this.render();
+    }
+
+    select(index) {
+      if (!this.rows.length) return;
+      if (!this.held) this.held = this.rows;
+      this.index = Math.max(0, Math.min(this.held.length-1, index));
+      this.render();
+    }
+
+    clock() {
+      const current = this.rows.at(-1);
+      const age = current ? this.tab.wallNow()-current.time_ms : null;
+      const streamed = !!current && current.time_ms === this.streamTime;
+      const model = this.tab.status?.online_model;
+      const stale = age === null || age < -FUTURE_TIMESTAMP_TOLERANCE_MS || age > this.horizon
+        || (!streamed && (this.tab.errors.status || this.tab.statusLoading || !model
+          || model.collector_active === false || model.collector_error || this.tab.status?.stream?.connected === false));
+      const waiting = this.tab.wallNow() - this.waitStarted < 15000 && !this.tab.errors.status;
+      const state = this.held ? "PAUSED" : !current ? (waiting ? "WAITING" : "UNAVAILABLE") : stale ? "STALE" : streamed ? "LIVE" : "POLLING";
+      if (!current) this.tab.setText("traceBook", waiting ? "Waiting for a matched forecast" : "No model inputs yet · retrying automatically");
+      this.tab.setText("traceState", state);
+      this.r.traceState.className = `lm-badge ${["LIVE","POLLING"].includes(state) ? "pass" : "waiting"}`;
+      const ageText = age === null || age < -FUTURE_TIMESTAMP_TOLERANCE_MS ? "waiting for data" : `${(Math.max(0,age)/1000).toFixed(1)}s ago`;
+      this.tab.setText("traceSource", `Lighter BTC · book + tape · latest ${ageText}${this.held && stale ? " · stale" : ""}`);
+      if (this.selected) {
+        const row = this.selected;
+        const elapsed = this.tab.wallNow() - row.time_ms;
+        let outcome = elapsed > this.horizon + this.lag ? "Awaiting resolution · delayed" : "Outcome pending";
+        if (row.resolved_ms) outcome = row.actual === null ? "Missed label" :
+          `Actual ${MOVE_CLASSES[row.actual]} · ${signed(row.move_bps,2)} bps in ${((row.resolved_ms-row.time_ms)/1000).toFixed(2)}s`;
+        this.tab.setText("traceOutcome", outcome);
+      }
+    }
+
+    draw() {
+      const row = this.selected;
+      for (const [key, target] of [["adaptive",this.r.traceAdaptive],["anchor",this.r.traceFrozen]]) {
+        if (!row) {
+          target.innerHTML = '<div class="lm-wait">Waiting for model inputs</div>';
+          continue;
+        }
+        const width = target.clientWidth;
+        if (target.frame === row && target.raw === this.raw && target.drawWidth === width) continue;
+        const weights = key === "adaptive" ? row.trace.weights : this.anchor;
+        target.innerHTML = modelDiagram(width,row.trace.features,weights,row[key],this.raw);
+        target.frame = row;
+        target.raw = this.raw;
+        target.drawWidth = width;
+      }
+    }
+
+    render() {
+      const r = this.r, rows = this.held || this.rows;
+      if (!this.held) this.index = rows.length-1;
+      this.selected = rows[this.index];
+      const row = this.selected;
+      r.traceEffects.setAttribute("aria-pressed", String(!this.raw));
+      r.traceWeights.setAttribute("aria-pressed", String(this.raw));
+      r.tracePrev.disabled = this.index <= 0;
+      r.traceNext.disabled = this.index >= rows.length-1;
+      r.traceTime.disabled = rows.length < 2;
+      r.traceTime.max = String(Math.max(0,rows.length-1));
+      r.traceTime.value = String(Math.max(0,this.index));
+      r.tracePause.disabled = !row;
+      this.tab.setText("traceCount", row ? `${this.index+1} / ${rows.length}` : "—");
+      this.tab.setText("tracePause", this.held ? "Go live" : "Pause view");
+      this.latestScored = this.rows.findLastIndex(item => Number.isInteger(item.actual));
+      const scored = this.rows[this.latestScored];
+      r.traceResult.hidden = !scored || !!this.held;
+      if (scored && !this.held) {
+        const result = key => MOVE_CLASSES[scored[key].class] + (scored[key].class === scored.actual ? " ✓" : " ×");
+        this.tab.setText("traceResult", `Inspect last scored · ${kstClock(scored.time_ms)} KST · Actual ${MOVE_CLASSES[scored.actual]} · Adaptive ${result("adaptive")} · Frozen ${result("anchor")}`);
+      }
+      this.tab.setText("traceExplanation", this.raw ? "Weight of each input in the class score" : "Contribution to class score · scaled input × weight");
+      this.clock();
+      this.draw();
+      if (!row) return;
+      r.traceTime.setAttribute("aria-valuetext", `${kstClock(row.time_ms)} KST`);
+      this.tab.setText("traceBook", `${this.horizon/1000}s forecast · ${kstClock(row.time_ms)} KST · BTC ${usd(row.mid,2)}`);
+      this.tab.setText("traceTraining", `${displayValue(row.trace.updates)} lifetime updates at forecast time`);
+      this.tab.setText("traceLaunch", `Weights fixed ${formatKstDateTime(this.started)}`);
+      this.tab.setText("traceUniform", `Uniform control · ${pctScore(row.frozen.probabilities[0])} per class · no signal`);
+      const decision = call => {
+        const reason = {filled:"filled",occupied:"wallet busy",depth:"thin book",capacity:"capacity",stale:"stale book"};
+        return call.action ? `${sideText(call.action)} signal · ${reason[call.execution] || "unfilled"}` : "No signal";
+      };
+      r.traceAdaptiveAction.innerHTML = decision(row.adaptive);
+      r.traceFrozenAction.innerHTML = decision(row.anchor);
+    }
   }
 
   function displayValue(value, options = {}) {
@@ -765,6 +1041,36 @@
           .lm-wallet-head b{font-size:14px;margin-right:6px}.lm-wallet small{font-size:11px;color:#9aaec2}
           .lm-wallet-values{display:grid;grid-template-columns:1.3fr 1.05fr 1.05fr 1fr;gap:5px;margin:6px 0;font-size:13px}
           .lm-wallet-values small,.lm-wallet .lm-delayed{display:block}.lm-wallet .lm-delayed{color:#ffbd61}
+          .lm-inspector{margin-top:14px;min-width:0;--wire-plus:#56d9c1;--wire-minus:#ff9b7e}
+          .lm-inspector h3,.lm-inspector h4{margin:0}.lm-inspector .lm-chart-head{gap:8px 16px}
+          .lm-inspector .lm-btn{font-size:12px;padding:6px 10px;line-height:18px}
+          .lm-inspector-title{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+          .lm-inspector .lm-source{margin:0}.lm-inspector-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+          .lm-frame{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;margin:10px 0 0;padding:9px 0;border-top:1px solid #29394a;font-size:12px}
+          .lm-frame strong{color:#e4edf6}.lm-frame .lm-source{margin-left:auto}
+          .lm-scrub{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+          .lm-frame-nav{display:flex;align-items:center;gap:8px;flex:1 1 260px;min-width:0}
+          .lm-inspector .lm-frame-nav .lm-btn{padding:4px 8px;font-size:15px}
+          .lm-inspector input[type=range]{min-width:0;flex:1;width:100%;margin:0;accent-color:#76baff;cursor:pointer}
+          .lm-inspector .lm-wire-key{font-size:11px;color:#b5c6d7;display:flex;align-items:center;gap:11px;flex-wrap:wrap}
+          .lm-wire-key i{display:inline-block;vertical-align:middle;margin-right:4px;width:20px;border-top:3px solid var(--wire-plus)}
+          .lm-wire-key i.negative{border-color:var(--wire-minus);border-top-style:dashed}
+          .lm-diagrams{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:10px 0}
+          .lm-diagram{background:#0c1520;border:1px solid #29394a;border-radius:8px;padding:12px;min-width:0}
+          .lm-diagram h4{font-size:14px}.lm-diagram .lm-chart-head{gap:6px}
+          .lm-diagram .lm-decision{font-size:12px;font-weight:600}
+          .lm-wires svg{display:block;width:100%;height:auto;overflow:visible}
+          .lm-wires text{font-family:inherit;font-size:12px;fill:#dae7f3;font-weight:500}
+          .lm-wires .axis{fill:#9aaec2;font-size:11px;font-weight:400}
+          .lm-wires .top{fill:#f4f9ff;font-size:14px;font-weight:700}
+          .lm-wires path:hover{stroke-opacity:1}
+          .lm-inspector .lm-wait{display:grid;min-height:155px;place-items:center;font-size:12px;color:#9aaec2}
+          .lm-inspector .lm-footer{font-size:11px;color:#9aaec2;display:flex;justify-content:space-between;gap:8px 16px;flex-wrap:wrap}
+          .lm-inspector .lm-result{width:auto;max-width:100%;white-space:normal;text-align:left;font-size:12px;margin-top:9px;padding:6px 0 0;color:#9acaff;background:transparent;border:0;cursor:pointer}
+          .lm-inspector .lm-result:hover{text-decoration:underline}.lm-inspector [hidden]{display:none}
+          .lm-history .lm-trace-link{font:inherit;color:#89c8ff;border:none;border-bottom:1px dotted #6898c4;border-radius:0;background:transparent;cursor:pointer;width:auto;min-width:0;padding:0}
+          @media(max-width:850px){.lm-diagrams{grid-template-columns:minmax(0,1fr)}.lm-frame .lm-source{margin:0}.lm-diagram{padding:10px}}
+          @media(max-width:480px){.lm-inspector .lm-btn{font-size:11px;padding:6px 7px}.lm-inspector-tools{gap:5px}.lm-frame{font-size:11px}}
           .lm-compare-heading{margin:16px 0 8px}.lm-compare-heading h3,.lm-comparison h3{margin:0;font-size:15px}
           .lm-compare-heading select,.lm-history select{background:#162332;border:1px solid #31445c;color:#e4edf6;border-radius:6px;padding:6px 8px;width:auto;font-size:12px}
           .lm-comparison .lm-columns{margin:8px 0 14px;grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -857,6 +1163,46 @@
             </section>
           </div>
 
+          <section class="lm-panel lm-inspector" data-micro-ref="inspector" aria-label="Live model comparison">
+            <div class="lm-chart-head">
+              <div class="lm-inspector-title"><h3>Inside the models</h3><span class="lm-badge waiting" data-micro-ref="traceState">WAITING</span></div>
+              <div class="lm-inspector-tools">
+                <div class="lm-intervals" role="group" aria-label="Connection display">
+                  <button type="button" class="lm-btn lm-interval" data-micro-ref="traceEffects" aria-pressed="true">Contributions</button>
+                  <button type="button" class="lm-btn lm-interval" data-micro-ref="traceWeights" aria-pressed="false">Raw weights</button>
+                </div>
+                <button type="button" class="lm-btn" data-micro-ref="tracePause" disabled>Pause view</button>
+              </div>
+            </div>
+            <div class="lm-frame">
+              <strong data-micro-ref="traceBook">Waiting for a matched forecast</strong>
+              <span data-micro-ref="traceOutcome"></span>
+              <span class="lm-source" data-micro-ref="traceSource">Lighter BTC · book + tape</span>
+            </div>
+            <div class="lm-scrub">
+              <div class="lm-frame-nav">
+                <button type="button" class="lm-btn" data-micro-ref="tracePrev" aria-label="Previous model forecast" disabled>←</button>
+                <input type="range" data-micro-ref="traceTime" min="0" max="0" value="0" step="1" aria-label="Matched forecast timeline" disabled>
+                <button type="button" class="lm-btn" data-micro-ref="traceNext" aria-label="Next model forecast" disabled>→</button>
+                <span class="lm-source" data-micro-ref="traceCount">—</span>
+              </div>
+              <div class="lm-wire-key"><span><i></i>Positive</span><span><i class="negative"></i>Negative</span><span>Width · magnitude</span></div>
+            </div>
+            <div class="lm-diagrams">
+              <section class="lm-diagram" aria-label="Adaptive model">
+                <div class="lm-chart-head"><h4 style="color:${PAPER_MODELS.adaptive.color}">Adaptive</h4><div class="lm-decision" data-micro-ref="traceAdaptiveAction"></div></div>
+                <div class="lm-source" data-micro-ref="traceTraining">Online learning</div>
+                <div class="lm-wires" data-micro-ref="traceAdaptive"></div>
+              </section>
+              <section class="lm-diagram" aria-label="Frozen model">
+                <div class="lm-chart-head"><h4 style="color:${PAPER_MODELS.anchor.color}">Frozen at launch</h4><div class="lm-decision" data-micro-ref="traceFrozenAction"></div></div>
+                <div class="lm-source" data-micro-ref="traceLaunch">Fixed weights</div>
+                <div class="lm-wires" data-micro-ref="traceFrozen"></div>
+              </section>
+            </div>
+            <div class="lm-footer"><span data-micro-ref="traceExplanation"></span><span data-micro-ref="traceUniform"></span></div>
+            <button class="lm-result" type="button" data-micro-ref="traceResult" hidden></button>
+          </section>
           <section class="lm-comparison" aria-label="Model comparison">
             <div class="lm-compare-heading">
               <div><h3>Model comparison</h3><div class="lm-source" data-micro-ref="comparisonSummary"></div></div>
@@ -1041,6 +1387,7 @@
       this.host.querySelectorAll?.("[data-micro-ref]").forEach((element) => {
         this.refs[element.getAttribute("data-micro-ref")] = element;
       });
+      this.inspector = new ForecastInspector(this);
       this.historyView = "predictions";
       this.heldHistory = null;
       this.refs.modelFilter.addEventListener("change", () => this.renderComparison());
@@ -1058,6 +1405,7 @@
       }
       this.refs.holdHistory.addEventListener("click", () => {
         this.heldHistory = this.heldHistory ? null : this.status;
+        this.inspector.historyFrames = this.heldHistory ? this.inspector.rows : null;
         this.renderHistory();
       });
       this.refs.refreshButton?.addEventListener("click", () => {
@@ -2362,7 +2710,9 @@
               const action = call.action ? `${sideText(call.action)} · ${reason[call.execution] || "—"}` : "No signal";
               return `${hit} ${labels[call.class]} ${pctScore(call.probabilities[call.class])}<small>${action}</small>`;
             });
-            return [kstClock(p.time_ms), scored ? labels[p.actual] : p.resolved_ms ? "Missed" : "Pending",
+            const clock = kstClock(p.time_ms);
+            const stamp = (this.inspector.historyFrames || this.inspector.rows).some(r => r.time_ms === p.time_ms) ? `<button class="lm-trace-link" type="button" data-trace-time="${Number(p.time_ms)}" aria-label="Inspect forecast at ${clock} KST">${clock}</button>` : clock;
+            return [stamp, scored ? labels[p.actual] : p.resolved_ms ? "Missed" : "Pending",
               scored ? p.move_bps.toFixed(3) : "—", ...cells, usd(p.mid, 2), kstClock(p.resolved_ms)];
           }), d ? "No forecasts match this filter yet" : "Waiting for the first forecast");
       }
@@ -2372,20 +2722,29 @@
 
     renderModelClock() {
       const model = this.status?.online_model;
-      const observed = timestampMilliseconds(model?.last_observation_timestamp_ms);
+      // Quote and forecast tiles follow the streamed book. Account, wallet and
+      // learning summaries keep their own status response freshness checks.
+      const statusObserved = timestampMilliseconds(model?.last_observation_timestamp_ms);
+      const lastFrame = this.inspector.rows.at(-1);
+      const pushed = lastFrame && this.inspector.streamTime === lastFrame.time_ms
+        && lastFrame.time_ms >= (statusObserved || 0);
+      const observed = pushed ? lastFrame.time_ms : statusObserved;
       const updated = timestampMilliseconds(model?.last_update_timestamp_ms);
       const now = this.wallNow();
       const age = observed === null ? null : now - observed;
       const horizon = model?.horizon_ms || 5000;
       const unavailable = this.statusLoading || this.errors.status || model?.collector_active === false
         || model?.collector_error || this.status?.stream?.connected === false;
-      const stale = unavailable || age === null || age < -FUTURE_TIMESTAMP_TOLERANCE_MS || age > horizon;
+      const stale = unavailable || statusObserved === null || statusObserved - now > FUTURE_TIMESTAMP_TOLERANCE_MS
+        || now - statusObserved > horizon;
+      const forecastStale = pushed ? age < -FUTURE_TIMESTAMP_TOLERANCE_MS || age > horizon : stale;
       const scoring = updated !== null && now - updated <= horizon + (model?.max_label_lag_ms ?? 5000)
         && updated <= now + FUTURE_TIMESTAMP_TOLERANCE_MS;
       const state = !model ? "WAITING" : stale ? "STALE" : !scoring ? "WAITING" : model.warmup ? "WARMING" : "LEARNING";
-      this.setText("modelHeadline", !model || stale ? state : "CONNECTED");
+      this.setText("modelHeadline", forecastStale ? state : "CONNECTED");
       this.setText("onlineLearningState", state);
       this.comparisonStale = Boolean(stale);
+      this.inspector.clock();
       this.renderHistoryHealth();
       const comparison = model?.comparison;
       const walletState = !comparison ? "WAITING" : stale ? "STALE"
@@ -2401,11 +2760,12 @@
       const recent = model?.recent;
       const gap = finiteNumber(recent?.max_gap_ms);
       const info = recent ? `${recent.observations} books${gap === null ? "" : ` · longest gap ${(gap / 1000).toFixed(2)}s`}` : "Waiting for books";
-      this.setText("modelHeadlineHelp", this.errors.status || model?.collector_error
-        || (stale && model ? "Waiting for a fresh book" : info));
-      const prediction = !stale && model?.last_prediction;
-      const predicted = prediction?.class;
-      const probability = finiteNumber(prediction?.probabilities?.[predicted]);
+      this.setText("modelHeadlineHelp", pushed && !forecastStale && stale ? "Forecast stream · awaiting summary"
+        : this.errors.status || model?.collector_error || (stale && model ? "Waiting for a fresh book" : info));
+      const prediction = !forecastStale && (pushed ? lastFrame.adaptive : model?.last_prediction);
+      const predicted = prediction && (pushed ? MOVE_CLASSES[prediction.class] : prediction.class);
+      const probability = finiteNumber(prediction?.probabilities?.[prediction?.class]);
+      if (pushed) this.setText("modelHorizon", `${this.inspector.horizon / 1000}s`);
       this.setText("modelDirection", predicted ? `${predicted.toUpperCase()}${probability === null ? "" : ` · ${(probability * 100).toFixed(1)}%`}` : "—");
       this.setText("onlineAction", !predicted ? "Forecast unavailable" : prediction.action === 0 ? "No paper action"
         : prediction.action > 0 ? "Long signal" : prediction.action < 0 ? "Short signal" : "Action unavailable");
@@ -2426,6 +2786,7 @@
     }
 
     renderOnlineModel() {
+      this.inspector.fromStatus(this.status?.online_model);
       this.renderModelClock();
       this.renderComparison();
       const model = this.status?.online_model;
@@ -2881,6 +3242,7 @@
 
     startMarketPolling() {
       if (this.marketPollTimer) return;
+      this.inspector.start();
       this.marketPollTimer = setInterval(() => {
         if (this.active && !this.fullRefreshOwnsMarket && !this.marketRefreshPromise) {
           this.refreshMarket().catch(() => false);
@@ -2889,6 +3251,7 @@
     }
 
     stopMarketPolling() {
+      this.inspector?.stop();
       if (this.marketPollTimer) clearInterval(this.marketPollTimer);
       this.marketPollTimer = null;
       this.cancelMarketRefresh();
@@ -2989,6 +3352,7 @@
       this.stopMarketPolling();
       this.stopFreshnessTimer();
       this.cancelRefresh();
+      this.inspector?.destroy();
       this.resizeObserver?.disconnect?.();
       this.resizeObserver = null;
       this.chart?.remove?.();

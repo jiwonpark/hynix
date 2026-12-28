@@ -261,7 +261,98 @@ const fetchImpl = async (url, options = {}) => {
   return response({error: "unknown endpoint"}, 404);
 };
 
+function testForecastInspector() {
+  const feeds = [];
+  class Feed {
+    constructor(url) { this.url = url; feeds.push(this); }
+    close() { this.closed = true; }
+    emit(batch) { this.onmessage({data:JSON.stringify(batch)}); }
+  }
+  let now = wallNow;
+  const tab = new LighterMicroTab(new FakeHost(), {
+    apiPrefix: "/skhynix", EventSource: Feed, wallNowProvider: () => now,
+    autoPoll: false, chartLibrary,
+  });
+  tab.mount();
+  tab.active = true;
+  const r = tab.refs, view = tab.inspector;
+  const press = key => r[key].listeners.get("click")();
+  const t = now, zeros = [0,0,0,0,0,0];
+  const w = [[1,0,0,0,0,0],zeros,zeros];
+  const blank = {class:0, action:0, probabilities:[1/3,1/3,1/3]};
+  const row = {
+    time_ms:t, mid:12345,
+    trace:{features:[.5,0,0,0,0,0], weights:[zeros,zeros,w[0]], updates:17},
+    adaptive:{class:2, probabilities:[.274,.274,.452], action:1, execution:"occupied"},
+    anchor:{class:0, probabilities:[.452,.274,.274], action:-1, execution:"filled"},
+    frozen:blank,
+  };
+  const batch = {
+    features:["depth_imbalance","microprice_displacement","trade_flow_imbalance","spread_bps","recent_mid_move","top_size_balance"],
+    started_ms:t, as_of_ms:t, predictions:[row], anchor_weights:w, horizon_ms:5000, max_label_lag_ms:5000,
+  };
+  tab.startMarketPolling();
+  const stream = feeds[0];
+  assert.equal(stream.url,"/skhynix/api/lighter-micro/model-stream");
+  stream.emit(batch);
+  assert.equal(r.traceState.textContent,"LIVE");
+  assert.match(r.traceAdaptive.innerHTML,/Depth balance → Up .*0.500/);
+  assert.match(r.traceFrozen.innerHTML,/Depth balance → Down .*0.500/);
+  assert.match(r.traceAdaptiveAction.innerHTML,/wallet busy/);
+  assert.match(r.traceFrozenAction.innerHTML,/filled/);
+  assert.match(r.modelDirection.textContent,/UP · 45.2%/);
+  press("traceWeights");
+  assert.match(r.traceAdaptive.innerHTML,/Depth balance → Up .*1.000/);
+  press("traceEffects");
+  press("tracePause");
+  const original = r.traceAdaptive.innerHTML;
+  now += 5100;
+  const next = {...row, time_ms:now, trace:{...row.trace,updates:18,weights:w},adaptive:row.anchor};
+  const resolved = {...row, resolved_ms:now,actual:0,move_bps:-1.25};
+  const update = {...batch, as_of_ms:now,predictions:[next,resolved]};
+  stream.emit(update);
+  assert.equal(r.traceState.textContent,"PAUSED");
+  assert.equal(r.traceAdaptive.innerHTML,original);
+  assert.match(r.traceOutcome.textContent,/Actual Down/);
+  assert.match(r.modelDirection.textContent,/DOWN · 45.2%/);
+  press("tracePause");
+  assert.equal(view.selected.time_ms,now);
+  assert.match(r.traceTraining.textContent,/18 lifetime/);
+  assert.match(r.traceResult.textContent,/Frozen Down ✓/);
+  view.fromStatus({...batch,comparison:batch});
+  assert.equal(view.selected.time_ms,now, "a delayed poll cannot rewind the forecast");
+  assert.equal(view.rows.length,2);
+  press("traceResult");
+  assert.equal(view.selected.time_ms,t);
+  assert.equal(view.selected.actual,0, "a delayed pending frame cannot undo a resolution");
+  press("traceNext");
+  assert.equal(view.selected.time_ms,now);
+  r.traceTime.value="0";
+  r.traceTime.listeners.get("input")();
+  assert.equal(view.selected.time_ms,t);
+  press("tracePause");
+  stream.emit({...update,as_of_ms:now+500,predictions:[{...next,time_ms:now+500,trace:{}}]});
+  assert.equal(view.rows.length,2);
+  now += 5100;
+  tab.renderModelClock();
+  assert.equal(r.traceState.textContent,"STALE");
+  stream.onerror();
+  tab.status = {online_model:{...batch,comparison:{...batch,as_of_ms:now,predictions:[{...row,time_ms:now}]}}};
+  view.fromStatus(tab.status.online_model);
+  assert.equal(r.traceState.textContent,"POLLING");
+  tab.onTabDeactivated();
+  assert.equal(stream.closed,true);
+  stream.emit({...update,as_of_ms:now+100,predictions:[{...row,time_ms:now+100}]});
+  assert.equal(view.selected.time_ms,now);
+  tab.active=true;
+  tab.startMarketPolling();
+  assert.equal(feeds.length,2);
+  tab.destroy();
+  assert.equal(feeds[1].closed,true);
+}
+
 async function run() {
+  testForecastInspector();
   const host = new FakeHost();
   let elapsed = 0;
   const tab = new LighterMicroTab(host, {

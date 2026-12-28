@@ -82,6 +82,23 @@ balances, positions, counters, 60 recent results, 30 closed trades per model and
 180 sampled curve points. Public market prints come from the current validated
 connection. Pausing the displayed history leaves collection and learning active.
 
+Inside the models compares adaptive and launch-frozen forecasts on a shared
+book timestamp. Both diagrams show the original six scaled features and
+the same three output classes. Line width represents the absolute weight or
+its absolute contribution to the class score on a shared scale. Positive
+links are solid and negative links are dashed. The read-only model-stream
+endpoint sends up to 60 recent forecasts on connection, then new calls and
+resolutions. The tab keeps up to 1,000 received frames. Historical inputs
+and weights are captured at issue time. Earlier records without weights
+remain in prediction history without an inspection link.
+
+Pausing the model view pins its timeline while new books arrive. A pending
+call can resolve in place. History timestamps and the last scored result
+open the corresponding forecast. Go live returns to the latest received book.
+Closing the tab stops streaming. If delivery stalls, the status poll supplies
+the latest full frame and the panel labels delayed data using the book clock.
+The graph controls have no effect on predictions or execution.
+
 The Order-Flow Lab candle caption follows the latest candle open, not the
 response cache. Label the chart `STALE` when that open is missing or older than
 three selected intervals. The shared candle route sets `stale` while a refresh

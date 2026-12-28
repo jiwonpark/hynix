@@ -155,12 +155,21 @@ def record(state, quote, forecasts, executable, horizon, lag):
     return row
 
 
+def forecast_rows(state, pending):
+    """Return newest first, including unresolved calls, within the model lock."""
+    outstanding = [p["comparison"] for p in pending if "comparison" in p]
+    return list(reversed(state["predictions"] + outstanding))[:HISTORY]
+
+
 def report(state, pending):
     """Return a bounded snapshot. Caller owns the lock and copies for transport."""
     if not state:
         return None
-    outstanding = [p["comparison"] for p in pending if "comparison" in p]
-    predictions = list(reversed(state["predictions"] + outstanding))[:HISTORY]
+    # The fast status poll carries one complete fallback frame. Historical
+    # matrices go over the stream once, not in every dashboard response.
+    predictions = forecast_rows(state, pending)
+    predictions[1:] = [{k: v for k, v in row.items() if k != "trace"}
+                       for row in predictions[1:]]
     models = {}
     for name, wallet in state["models"].items():
         recent = wallet["recent"]
@@ -183,7 +192,9 @@ def report(state, pending):
     return {
         "started_ms": state["started_ms"], "as_of_ms": state["as_of_ms"],
         "initial_usd": INITIAL_USD, "stake_usd": STAKE_USD, "window": WINDOW,
-        "scored": scored, "missed": state["missed"], "pending": len(outstanding),
+        "anchor_weights": state["anchor_weights"],
+        "scored": scored, "missed": state["missed"],
+        "pending": sum("comparison" in p for p in pending),
         "predictions": predictions, "models": models, "curve": curve,
         "entry_signals": [
             {"time_ms": p["time_ms"], "model": name, "side": p[name]["action"]}

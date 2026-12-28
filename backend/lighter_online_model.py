@@ -430,6 +430,13 @@ class LighterOnlineQuoteModel:
                 sample["comparison"] = paper.record(
                     comparison, quote, forecasts, executable, HORIZON_MS, MAX_LABEL_LAG_MS,
                 )
+                # Freeze the parameters that issued this forecast. The live matrix
+                # mutates in place as soon as another label arrives.
+                sample["comparison"]["trace"] = {
+                    "features": features,
+                    "weights": self.adaptive_weights,
+                    "updates": int(self._state["adaptive_metrics"]["samples"]),
+                }
             self._pending.append(sample)
             if self._state["started_timestamp_ms"] is None:
                 self._state["started_timestamp_ms"] = quote["timestamp_ms"]
@@ -446,6 +453,27 @@ class LighterOnlineQuoteModel:
             self._previous_mid = quote["mid"]
             self._dirty = True
             return self.status()
+
+    def forecast_batch(self, after_ms: int = 0) -> Optional[Dict[str, Any]]:
+        """One atomic cut of newly issued and newly resolved matched forecasts."""
+        with self._lock:
+            state = self._state.get("comparison")
+            if not state or state["as_of_ms"] <= after_ms:
+                return None
+            rows = [
+                row for row in paper.forecast_rows(state, self._pending)
+                if "trace" in row and (
+                    row["time_ms"] > after_ms or row.get("resolved_ms", 0) > after_ms
+                )
+            ]
+            if not rows:
+                return None
+            return copy.deepcopy({
+                "started_ms": state["started_ms"], "as_of_ms": state["as_of_ms"],
+                "anchor_weights": state["anchor_weights"], "predictions": rows,
+                "horizon_ms": HORIZON_MS, "max_label_lag_ms": MAX_LABEL_LAG_MS,
+                "features": list(FEATURE_NAMES),
+            })
 
     def status(self, *, dashboard: bool = False) -> Dict[str, Any]:
         with self._lock:

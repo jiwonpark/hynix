@@ -79,7 +79,7 @@ from .lighter_strategy import (
 )
 from .upbit_client import UpbitClient
 from .terminal_auth import router as terminal_auth_router, authorized as terminal_authorized
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, StreamingResponse
 from .strategy_lab import run_ma_stack_backtest, strategy_execution_engine
 from .upbit_scanner import forecast_coin, rank_universe, walk_forward_trades
 from .upbit_book_monitor import UpbitBookMonitor, accepted_market
@@ -3039,6 +3039,29 @@ async def get_lighter_micro_status(dashboard: bool = False) -> Any:
         payload["market_trades"] = lighter_client.micro_recent_trades(1)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
     return payload
+
+
+@app.get("/api/lighter-micro/model-stream")
+async def lighter_micro_model_stream(request: Request) -> StreamingResponse:
+    """Public paper forecasts only. Each connection starts with a bounded replay."""
+    async def events():
+        cursor = 0
+        last_sent = time.monotonic()
+        yield "retry: 2000\n\n"
+        while not await request.is_disconnected():
+            batch = lighter_micro_runtime.online_model.forecast_batch(cursor)
+            if batch:
+                cursor = batch["as_of_ms"]
+                yield "data: " + json.dumps(batch, separators=(",", ":"), allow_nan=False) + "\n\n"
+                last_sent = time.monotonic()
+            elif time.monotonic() - last_sent >= 10:
+                yield ": keep-alive\n\n"
+                last_sent = time.monotonic()
+            await asyncio.sleep(0.25)
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache, no-store, no-transform", "X-Accel-Buffering": "no",
+    })
 
 
 @app.get("/api/lighter-micro/replay")

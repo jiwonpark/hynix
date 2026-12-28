@@ -257,3 +257,70 @@ def test_legacy_model_migrates_without_retroactive_wallet_or_lost_updates(tmp_pa
     assert report["models"]["adaptive"]["closed"] == 214
     report["models"]["adaptive"]["trades"].clear()
     assert len(_comparison(restored)["models"]["adaptive"]["trades"]) == 30
+
+
+def test_stream_traces_match_original_forecasts_through_updates_and_restart(tmp_path):
+    from backend.lighter_online_model import _softmax
+
+    paths = (tmp_path / "model.json", tmp_path / "tape.jsonl")
+    model = LighterOnlineQuoteModel(*paths)
+    assert model.forecast_batch() is None
+    model._weights()[2][2] = 1.5
+    model.observe(snapshot(1000, 100))
+    first = model.forecast_batch()
+    initial = first["predictions"][0]
+    assert initial["trace"]["weights"] == first["anchor_weights"]
+    assert initial["trace"]["updates"] == 0
+    assert "resolved_ms" not in initial
+    assert model.forecast_batch(1000) is None
+    model.observe(snapshot(2000, 101))
+    assert [r["time_ms"] for r in model.forecast_batch(1000)["predictions"]] == [2000]
+    model.observe(snapshot(6000, 102))
+    batch = model.forecast_batch(2000)
+    new, resolved = batch["predictions"]
+    assert resolved["trace"] == initial["trace"]
+    assert resolved["actual"] == 2 and resolved["resolved_ms"] == 6000
+    assert new["trace"]["weights"] != batch["anchor_weights"]
+    assert new["trace"]["updates"] == 1
+    assert batch["anchor_weights"] == first["anchor_weights"]
+    for row in model.forecast_batch()["predictions"]:
+        trace = row["trace"]
+        for key, weights in (("adaptive", trace["weights"]), ("anchor", batch["anchor_weights"])):
+            assert row[key]["probabilities"] == _softmax(weights, trace["features"])
+    new["trace"]["weights"][0][0] = 555
+    assert model.forecast_batch()["predictions"][0]["trace"]["weights"] == model.adaptive_weights
+    dashboard = _comparison(model)
+    assert dashboard["predictions"][0]["trace"]["weights"] == model.adaptive_weights
+    assert "trace" not in dashboard["predictions"][-1]
+    model.flush()
+    restored = LighterOnlineQuoteModel(*paths)
+    assert restored.forecast_batch() == model.forecast_batch()
+    restored.observe(snapshot(20000, 105))
+    missed = restored.forecast_batch(6000)["predictions"]
+    assert len(missed) == 3 and missed[1]["actual"] is None and missed[2]["actual"] is None
+    assert missed[1]["resolved_ms"] == 20000
+
+
+def test_traces_do_not_invent_old_weights_or_reset_existing_wallets(tmp_path):
+    paths = (tmp_path / "model.json", tmp_path / "tape.jsonl")
+    model = LighterOnlineQuoteModel(*paths)
+    model._weights()[2][2] = 2
+    for i in range(80):
+        model.observe(snapshot(1000 * (i+1), 100+i))
+    assert len(model.forecast_batch()["predictions"]) == 60
+    model.flush()
+    doc = json.loads(paths[0].read_text())
+    for row in doc["comparison"]["predictions"]:
+        row.pop("trace")
+    for item in doc["pending"]:
+        item["comparison"].pop("trace")
+    paths[0].write_text(json.dumps(doc))
+    restored = LighterOnlineQuoteModel(*paths)
+    assert restored.forecast_batch() is None
+    assert _comparison(restored)["models"] == _comparison(model)["models"]
+    restored.observe(snapshot(81000, 180))
+    batch = restored.forecast_batch()
+    assert len(batch["predictions"]) == 1
+    assert batch["anchor_weights"] == doc["comparison"]["anchor_weights"]
+    assert batch["predictions"][0]["trace"]["updates"] == 76
+    assert _comparison(restored)["scored"] == 76
