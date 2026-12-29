@@ -85,6 +85,15 @@ def test_select_cheapest_open_network_excludes_bsc_when_unverified_and_intersect
     none_match = select_cheapest_open_network(nets, coin_price_usd=2000.0, direction="withdraw", upbit_net_types=["SOL"])
     assert none_match["open"] is False
 
+    # Audited Upbit net_type aliases (BASENET=BASE, GRAM=TON, NEO=NEO3, CHZ=CHZ2, WAXP=WAX)
+    for up_net, bn_net in [("BASENET", "BASE"), ("GRAM", "TON"), ("NEO", "NEO3"), ("CHZ", "CHZ2"), ("WAXP", "WAX")]:
+        m = select_cheapest_open_network(
+            [{"network": bn_net, "withdrawEnable": True, "depositEnable": True, "withdrawFee": "0.1"}],
+            coin_price_usd=1.0,
+            upbit_net_types=[up_net],
+        )
+        assert m["open"] is True and m["network_verified"] is True and m["network"] == bn_net
+
 
 def _sample_inputs(symbol="SOL", up_bid=137000.0, bn_ask=100.0, wallet_state="working", warning=False, up_en="Solana", bn_name="Solana"):
     return dict(

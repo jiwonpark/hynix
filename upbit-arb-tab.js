@@ -189,10 +189,11 @@
     .uab-kpi-val.warn { color: #b45309; }
     .uab-panel { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; }
     .uab-panel h3 { margin: 0 0 6px; font-size: 14px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .uab-controls { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end; margin-top: 8px; }
+    .uab-controls { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: flex-end; margin-top: 8px; }
     .uab-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #334155; }
-    .uab-field label { font-weight: 600; display: flex; align-items: center; gap: 6px; }
-    .uab-field input[type="number"] { width: 92px; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-family: inherit; }
+    .uab-field label { font-weight: 600; display: inline-flex !important; flex-direction: row !important; align-items: center !important; gap: 6px !important; width: auto !important; margin: 0 !important; text-transform: none !important; letter-spacing: 0 !important; white-space: nowrap; cursor: pointer; }
+    .uab-field input[type="number"] { width: 92px !important; min-width: 92px; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-family: inherit; }
+    .uab-field input[type="checkbox"] { width: 15px !important; min-width: 15px !important; height: 15px !important; margin: 0 !important; padding: 0 !important; flex: 0 0 auto !important; display: inline-block !important; accent-color: #0f766e; cursor: pointer; }
     .uab-presets { display: flex; gap: 4px; margin-top: 2px; }
     .uab-btn { padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: #0f172a; font-size: 12px; font-weight: 600; cursor: pointer; }
     .uab-btn:hover { background: #e2e8f0; }
@@ -202,10 +203,11 @@
     .uab-alert-banner { background: #ecfdf5; border: 1px solid #6ee7b7; color: #065f46; padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; font-weight: 600; }
     .uab-table-wrap { overflow-x: auto; }
     .uab-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-    .uab-table th { text-align: left; padding: 8px 8px; border-bottom: 2px solid #e2e8f0; color: #475569; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; }
-    .uab-table td { padding: 8px 8px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; white-space: nowrap; }
+    .uab-table th { text-align: left !important; padding: 8px 8px; border-bottom: 2px solid #e2e8f0; color: #475569; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; }
+    .uab-table th.uab-num { text-align: right !important; }
+    .uab-table td { text-align: left !important; padding: 8px 8px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; white-space: nowrap; }
+    .uab-table td.uab-num { text-align: right !important; font-variant-numeric: tabular-nums; }
     .uab-table tr.uab-row-hit { background: #ecfdf5; }
-    .uab-num { text-align: right; font-variant-numeric: tabular-nums; }
     .uab-pos { color: #059669; font-weight: 700; }
     .uab-neg { color: #dc2626; }
     .uab-muted { color: #64748b; }
@@ -219,7 +221,7 @@
     .uab-pill.muted { background: #f1f5f9; color: #64748b; }
     .uab-fr { font-size: 11px; color: #475569; font-variant-numeric: tabular-nums; }
     .uab-fr.warn { color: #b91c1c; font-weight: 700; }
-    .uab-reasons { white-space: normal; max-width: 380px; font-size: 11.5px; color: #991b1b; }
+    .uab-table td.uab-reasons { text-align: left !important; white-space: normal !important; max-width: none !important; min-width: 260px; font-size: 11.5px; color: #991b1b; line-height: 1.4; }
     .uab-footnote { font-size: 11.5px; color: #64748b; line-height: 1.55; margin-top: 8px; }
   `;
 
