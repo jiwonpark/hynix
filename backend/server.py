@@ -85,6 +85,7 @@ from .upbit_scanner import forecast_coin, rank_universe, walk_forward_trades
 from .upbit_book_monitor import UpbitBookMonitor, accepted_market
 from .upbit_arb_scanner import ArbStrategyConfig, UpbitArbScanner
 from .polymarket_arb_scanner import PolyStrategyConfig, PolymarketArbScanner
+from .ema_trend_engine import EmaTrendConfig, EmaTrendEngine
 from .forecast_validation import update_forward_validation
 
 STATE_FILE = Path(__file__).parent / "auto_tranche_state.json"
@@ -219,6 +220,9 @@ upbit_client = UpbitClient()
 upbit_book_monitor = UpbitBookMonitor()
 upbit_arb_scanner = UpbitArbScanner()
 polymarket_arb_scanner = PolymarketArbScanner()
+polymarket_refresh_lock = asyncio.Lock()
+ema_trend_engine = EmaTrendEngine()
+ema_trend_lock = asyncio.Lock()
 lighter_client = LighterClient()
 lighter_pair_bot = LighterPairBot(lighter_client)
 lighter_crypto_bot = LighterCryptoBot(lighter_client)
@@ -955,7 +959,6 @@ async def lifespan(app: FastAPI):
             asyncio.create_task(lighter_micro_worker()),
             asyncio.create_task(upbit_book_monitor.run()),
             asyncio.create_task(upbit_arb_scanner.run()),
-            asyncio.create_task(polymarket_arb_scanner.run()),
             asyncio.create_task(realized_history_worker(_refresh_crypto_history_snapshot)),
             asyncio.create_task(realized_history_worker(_refresh_lighter_crypto_history_snapshot)),
         ]
@@ -5508,8 +5511,21 @@ async def get_polymarket_mispricing(
     maker_zero_fee_only: bool = Query(True),
     show_blocked: bool = Query(True),
     limit: int = Query(30, ge=1, le=80),
+    refresh: bool = Query(False),
 ) -> Dict[str, Any]:
-    """Live Polymarket structural mispricing & maker-rebate scanner. Read only: never places orders."""
+    """On-demand Polymarket structural mispricing & maker-rebate scanner. Read only: never places orders."""
+    needs_scan = refresh or polymarket_arb_scanner._last_events is None
+    if needs_scan:
+        async with polymarket_refresh_lock:
+            still_needs = refresh or polymarket_arb_scanner._last_events is None
+            if still_needs:
+                try:
+                    await asyncio.to_thread(polymarket_arb_scanner.poll_once)
+                except Exception as exc:
+                    logger.warning("On-demand PolymarketArbScanner poll error: %s", exc)
+                    with polymarket_arb_scanner._lock:
+                        polymarket_arb_scanner._last_error = str(exc)
+                        polymarket_arb_scanner._connected = False
     cfg = PolyStrategyConfig(
         trade_size_usd=trade_size_usd,
         min_dutch_net_pct=min_dutch_net_pct,
@@ -5521,7 +5537,72 @@ async def get_polymarket_mispricing(
         min_liq_usd=min_liq_usd,
         maker_zero_fee_only=maker_zero_fee_only,
     )
-    return polymarket_arb_scanner.snapshot(cfg, show_blocked=show_blocked, limit=limit)
+    snap = polymarket_arb_scanner.snapshot(cfg, show_blocked=show_blocked, limit=limit)
+    snap["mode"] = "on_demand"
+    return snap
+
+
+@app.get("/api/ema-trend/replay")
+async def get_ema_trend_replay(
+    symbol: str = Query("BTC"),
+    lookback_days: int = Query(30, ge=14, le=60),
+    capital_usd: float = Query(1000.0, ge=50.0, le=1000000.0),
+    leverage: float = Query(1.0, ge=0.5, le=3.0),
+    fee_bps_per_side: float = Query(0.0, ge=0.0, le=25.0),
+    use_ema_gate: bool = Query(True),
+    ema_fast: int = Query(50, ge=5, le=150),
+    ema_slow: int = Query(200, ge=20, le=400),
+    use_adx_filter: bool = Query(False),
+    min_adx: float = Query(22.0, ge=5.0, le=60.0),
+    use_ema_sep: bool = Query(False),
+    min_ema_sep_pct: float = Query(1.5, ge=0.0, le=20.0),
+    use_hard_sl: bool = Query(True),
+    sl_pct: float = Query(6.0, ge=1.0, le=25.0),
+    use_breakeven: bool = Query(False),
+    be_trigger_pct: float = Query(8.0, ge=1.0, le=40.0),
+    be_lock_pct: float = Query(0.3, ge=0.0, le=10.0),
+    use_cooldown: bool = Query(False),
+    cooldown_hours: float = Query(48.0, ge=0.0, le=168.0),
+    use_vol_target: bool = Query(False),
+    vol_target_pct: float = Query(35.0, ge=10.0, le=100.0),
+    refresh: bool = Query(False),
+) -> Dict[str, Any]:
+    """Read-only / paper-only 4H EMA(50/200) + 3-TF MACD trend replay. Never places orders."""
+    cfg = EmaTrendConfig(
+        symbol=symbol,
+        lookback_days=lookback_days,
+        capital_usd=capital_usd,
+        leverage=leverage,
+        fee_bps_per_side=fee_bps_per_side,
+        use_ema_gate=use_ema_gate,
+        ema_fast=ema_fast,
+        ema_slow=ema_slow,
+        use_adx_filter=use_adx_filter,
+        min_adx=min_adx,
+        use_ema_sep=use_ema_sep,
+        min_ema_sep_pct=min_ema_sep_pct,
+        use_hard_sl=use_hard_sl,
+        sl_pct=sl_pct,
+        use_breakeven=use_breakeven,
+        be_trigger_pct=be_trigger_pct,
+        be_lock_pct=be_lock_pct,
+        use_cooldown=use_cooldown,
+        cooldown_hours=cooldown_hours,
+        use_vol_target=use_vol_target,
+        vol_target_pct=vol_target_pct,
+    )
+    async with ema_trend_lock:
+        try:
+            return await asyncio.to_thread(ema_trend_engine.get_replay, cfg, refresh)
+        except Exception as exc:
+            logger.warning("EMA Trend replay error for %s: %s", symbol, exc)
+            return {
+                "ok": False,
+                "read_only": True,
+                "paper_only": True,
+                "error": str(exc),
+                "config": cfg.normalized().__dict__,
+            }
 
 
 @app.get("/api/upbit/coin-rankings")

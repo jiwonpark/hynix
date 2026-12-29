@@ -61,4 +61,11 @@ assert.strictEqual(tab.blockedCount, 4);
 assert.strictEqual(tab.qualifiedCount, 1);
 assert.strictEqual(tab.streamError, "");
 
+// 5. Futures basis pill (backwardation warning vs clean basis)
+const backwardBadge = tab.hedgeBadgeHtml("BINANCE_FUT", -0.19, -6.28);
+assert.ok(backwardBadge.includes("uab-pill bad"), "deep backwardation must show red bad pill");
+assert.ok(backwardBadge.includes("-6.3% basis"), "backwardation must render formatted basis %");
+const cleanBadge = tab.hedgeBadgeHtml("LIGHTER_0BP", 0.005, -0.12);
+assert.ok(cleanBadge.includes("clean -0.1%"), "tight basis (<0.5%) must show green clean pill");
+
 console.log("test_upbit_arb_tab.js: ALL PASSED");

@@ -185,11 +185,14 @@ def test_spike_recorder_lifecycle_and_jsonl_persistence(tmp_path: Path):
     assert "SOL" in rec.active and "ETH" not in rec.active
     assert rec.active["SOL"]["peak_net_pct"] > r1["net_pct"]
     assert rec.active["SOL"]["duration_sec"] == 90
+    assert "bn_fut_basis_pct" in rec.active["SOL"]
     assert len(rec.history) == 1
     assert rec.history[0]["symbol"] == "ETH"
     assert rec.history[0]["duration_sec"] == 90
+    assert "bn_fut_basis_pct" in rec.history[0]
 
     # Reload from persisted JSONL
     rec2 = SpikeRecorder(storage_path=log_path, min_net_pct=0.50)
     assert len(rec2.history) == 1
     assert rec2.history[0]["symbol"] == "ETH"
+    assert "bn_fut_basis_pct" in rec2.history[0]

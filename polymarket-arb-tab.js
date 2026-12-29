@@ -104,8 +104,8 @@
     return `${Math.round(n / 60000)}m ago`;
   }
 
-  function buildQueryParams(cfg) {
-    return new URLSearchParams({
+  function buildQueryParams(cfg, opts) {
+    const params = new URLSearchParams({
       trade_size_usd: String(cfg.trade_size_usd),
       min_dutch_net_pct: String(cfg.min_dutch_net_pct),
       min_ladder_net_pct: String(cfg.min_ladder_net_pct),
@@ -117,7 +117,9 @@
       maker_zero_fee_only: String(cfg.maker_zero_fee_only),
       show_blocked: String(cfg.show_blocked),
       limit: "30",
-    }).toString();
+    });
+    if (opts && opts.refresh) params.set("refresh", "true");
+    return params.toString();
   }
 
   function condPillHtml(status, label) {
@@ -264,8 +266,8 @@
       wrap.innerHTML = `
         <div class="pmb-head">
           <div>
-            <h2>Polymarket Structural &amp; Maker Scanner <span class="pmb-badge-ro">READ ONLY · NO ORDERS</span></h2>
-            <div class="pmb-sub">Live Polymarket Gamma top-of-book monitor: 0%-maker-fee rebate spreads, exhaustive negRisk Dutch books, and exact-endDate ladders.</div>
+            <h2>Polymarket Structural &amp; Maker Scanner <span class="pmb-badge-ro">READ ONLY · ON-DEMAND</span></h2>
+            <div class="pmb-sub">On-demand Polymarket Gamma top-of-book monitor (24/7 loop paused to keep EC2 RAM free for Upbit Arb). Click Refresh now for a live fetch.</div>
           </div>
           <div class="pmb-meta" id="polymarketArbMeta">Connecting…</div>
         </div>
@@ -325,7 +327,7 @@
       if (field === "use_min_vol_usd" || field === "use_min_liq_usd") {
         this.renderControls();
       }
-      this.refresh();
+      this.refresh(false);
     }
 
     onClick(event) {
@@ -338,11 +340,11 @@
         }));
         saveStoredConfig(this.config);
         this.renderControls();
-        this.refresh();
+        this.refresh(false);
         return;
       }
       if (target.closest("[data-action='refresh']")) {
-        this.refresh();
+        this.refresh(true);
         return;
       }
       if (target.closest("[data-action='test-chime']")) {
@@ -381,21 +383,24 @@
       this.checkChime(this.payload);
     }
 
-    async refresh() {
+    async refresh(forceRefresh = false) {
       if (this.inflight || typeof fetch !== "function") return;
       this.inflight = true;
+      const btn = typeof document !== "undefined" ? document.querySelector("#polymarketArbControlsWrap [data-action='refresh']") : null;
+      if (btn) btn.textContent = forceRefresh ? "Scanning…" : "Loading…";
       try {
-        const resp = await fetch(`api/polymarket/mispricing?${buildQueryParams(this.config)}`, {
-          signal: AbortSignal.timeout(10000),
+        const resp = await fetch(`api/polymarket/mispricing?${buildQueryParams(this.config, { refresh: Boolean(forceRefresh) })}`, {
+          signal: AbortSignal.timeout(20000),
         });
         if (!resp.ok) throw new Error(`Polymarket scanner HTTP ${resp.status}`);
         this.applyPayload(await resp.json());
       } catch (error) {
         this.streamError = error && error.name === "TimeoutError"
-          ? "Polymarket scan timed out (10s)"
+          ? "Polymarket scan timed out (20s)"
           : String((error && error.message) || error);
       } finally {
         this.inflight = false;
+        if (btn) btn.textContent = "Refresh now";
       }
       this.renderLive();
       if (typeof window !== "undefined" && window.updateMainTabLoading) {
@@ -411,10 +416,10 @@
 
       const body = this.payload || {};
       const sum = body.summary || {};
-      const stale = Number(body.data_age_ms) > 120000;
+      const stale = Number(body.data_age_ms) > 300000;
       if (metaEl) {
         metaEl.innerHTML = `
-          <div>${esc(body.server_time_kst || "Waiting for KST clock")}</div>
+          <div>${esc(body.server_time_kst || "Waiting for KST clock")} · ON-DEMAND</div>
           <div class="${stale ? "pmb-stale" : ""}">Last scan: ${esc(fmtAge(body.data_age_ms))} (${Number(body.scan_duration_ms) || 0}ms · #${Number(body.scan_count) || 0})</div>
           <div>${Number(sum.events_scanned) || 0} events · ${(Number(sum.markets_scanned) || 0).toLocaleString()} active markets</div>
         `;
@@ -647,8 +652,8 @@
 
         <div class="pmb-panel">
           <h3>
-            <span>4. 24/7 Recorded Verified Structural Dislocation Log (≥ +${Number(sum.recorder_min_net_pct || 0.3).toFixed(2)}% Net)</span>
-            <span class="pmb-sub" style="margin:0;">Tracks how often and how long real Polymarket Dutch-book / ladder mispricings survive</span>
+            <span>4. Recorded Verified Structural Dislocation Log (≥ +${Number(sum.recorder_min_net_pct || 0.3).toFixed(2)}% Net)</span>
+            <span class="pmb-sub" style="margin:0;">On-demand mode: click Refresh now to sample live Gamma mispricings (24/7 loop paused to keep EC2 RAM low)</span>
           </h3>
           <div class="pmb-table-wrap">
             <table class="pmb-table">
@@ -673,8 +678,7 @@
 
     start() {
       this.stop();
-      this.refresh();
-      this.timer = setInterval(() => this.refresh(), 10000);
+      this.refresh(false);
     }
 
     stop() {

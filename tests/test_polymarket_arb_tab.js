@@ -19,6 +19,8 @@ const qs = tab.buildQueryParams(cfg);
 assert.ok(qs.includes("trade_size_usd=250"));
 assert.ok(qs.includes("min_dutch_net_pct=0.75"));
 assert.ok(qs.includes("min_maker_spread_cents=4.5"));
+assert.ok(!qs.includes("refresh=true"));
+assert.ok(tab.buildQueryParams(cfg, { refresh: true }).includes("refresh=true"));
 
 assert.strictEqual(tab.fmtCompactUsd(1520000), "$1.52M");
 assert.strictEqual(tab.fmtCompactUsd(24800), "$24.8k");

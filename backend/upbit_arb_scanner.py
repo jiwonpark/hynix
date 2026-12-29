@@ -779,6 +779,7 @@ class SpikeRecorder:
                     "withdraw_fee_usd": row["withdraw_fee_usd"],
                     "hedge_venue": row["hedge_venue"],
                     "bn_funding_8h_pct": row["bn_funding_8h_pct"],
+                    "bn_fut_basis_pct": row.get("bn_fut_basis_pct"),
                     "upbit_vwap_krw": row["upbit_vwap_krw"],
                     "binance_ask_usd": row["binance_ask_usd"],
                     "upbit_l15_depth_usd": row["upbit_l15_depth_usd"],
@@ -802,6 +803,7 @@ class SpikeRecorder:
                 ev["withdraw_fee_usd"] = row["withdraw_fee_usd"]
                 ev["hedge_venue"] = row["hedge_venue"]
                 ev["bn_funding_8h_pct"] = row["bn_funding_8h_pct"]
+                ev["bn_fut_basis_pct"] = row.get("bn_fut_basis_pct")
 
         return newly_opened
 

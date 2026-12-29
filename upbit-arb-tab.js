@@ -120,7 +120,7 @@
     return params.toString();
   }
 
-  function hedgeBadgeHtml(venue, funding8h) {
+  function hedgeBadgeHtml(venue, funding8h, futBasisPct) {
     let cls = "uab-pill muted";
     let label = "NO HEDGE";
     if (venue === "LIGHTER_0BP") {
@@ -131,12 +131,26 @@
       label = "BN FUT";
     }
     let frHtml = "";
-    if (Number.isFinite(Number(funding8h))) {
+    if (funding8h !== null && funding8h !== undefined && funding8h !== "" && Number.isFinite(Number(funding8h))) {
       const fr = Number(funding8h);
       const warn = fr <= -0.05 ? " warn" : "";
       frHtml = ` <span class="uab-fr${warn}" title="Binance Futures 8h funding rate">${fr > 0 ? "+" : ""}${fr.toFixed(3)}%/8h</span>`;
     }
-    return `<span class="${cls}">${label}</span>${frHtml}`;
+    let basisHtml = "";
+    if (futBasisPct !== null && futBasisPct !== undefined && futBasisPct !== "" && Number.isFinite(Number(futBasisPct))) {
+      const b = Number(futBasisPct);
+      const signed = `${b >= 0 ? "+" : ""}${b.toFixed(1)}%`;
+      if (b <= -1.0) {
+        basisHtml = ` <span class="uab-pill bad" title="Backwardated Binance Futures vs Spot (${b.toFixed(2)}%) — shorting perp locks in basis loss; spot-only transit risk or spot-margin hedge">${signed} basis</span>`;
+      } else if (b >= 1.0) {
+        basisHtml = ` <span class="uab-pill good" title="Contango Binance Futures vs Spot (${signed}) — favorable short-perp hedge tailwind">${signed} basis</span>`;
+      } else if (Math.abs(b) < 0.5) {
+        basisHtml = ` <span class="uab-pill good" title="Clean futures basis (${b.toFixed(2)}%) — perp-hedgeable without large basis drag">clean ${signed}</span>`;
+      } else {
+        basisHtml = ` <span class="uab-pill wait" title="Moderate futures basis vs Spot (${b.toFixed(2)}%)">${signed} basis</span>`;
+      }
+    }
+    return `<span class="${cls}">${label}</span>${frHtml}${basisHtml}`;
   }
 
   function condPillHtml(status, label) {
@@ -240,6 +254,7 @@
       this.chimeSeenIds = new Set();
       this.normalizeConfig = normalizeConfig;
       this.buildQueryParams = buildQueryParams;
+      this.hedgeBadgeHtml = hedgeBadgeHtml;
       this.fmtDuration = fmtDuration;
       this.fmtSignedPct = fmtSignedPct;
       this.fmtSignedUsd = fmtSignedUsd;
@@ -477,7 +492,7 @@
               <td class="uab-num ${netCls}">${fmtSignedPct(r.net_pct)}</td>
               <td class="uab-num ${netCls}">${fmtSignedUsd(r.net_usd)}</td>
               <td class="uab-num uab-muted">${r.rev_net_pct !== null ? fmtSignedPct(r.rev_net_pct) : "—"}</td>
-              <td>${hedgeBadgeHtml(r.hedge_venue, r.bn_funding_8h_pct)}</td>
+              <td>${hedgeBadgeHtml(r.hedge_venue, r.bn_funding_8h_pct, r.bn_fut_basis_pct)}</td>
               <td>${statusHtml}</td>
             </tr>`;
           }).join("")
@@ -493,7 +508,7 @@
             <td class="uab-num uab-pos">${fmtSignedPct(s.peak_net_pct)}</td>
             <td class="uab-num uab-pos">${fmtSignedUsd(s.peak_net_usd)}</td>
             <td>${esc(s.cheapest_network || "—")} ($${Number(s.withdraw_fee_usd || 0).toFixed(2)})</td>
-            <td>${hedgeBadgeHtml(s.hedge_venue, s.bn_funding_8h_pct)}</td>
+            <td>${hedgeBadgeHtml(s.hedge_venue, s.bn_funding_8h_pct, s.bn_fut_basis_pct)}</td>
           </tr>`).join("")
         : `<tr><td colspan="8" class="uab-muted">No verified open-wallet spikes ≥ +${Number(sum.recorder_min_net_pct || 0.5).toFixed(2)}% recorded yet. The EC2 daemon logs every spike 24/7 automatically.</td></tr>`;
 
@@ -576,7 +591,7 @@
                   <th class="uab-num">Net %</th>
                   <th class="uab-num">Net $</th>
                   <th class="uab-num">Rev Net %</th>
-                  <th>Short Hedge &amp; FR</th>
+                  <th>Hedge, FR &amp; Basis</th>
                   <th>Conditions</th>
                 </tr>
               </thead>
@@ -604,7 +619,7 @@
                   <th class="uab-num">Peak Net %</th>
                   <th class="uab-num">Peak $</th>
                   <th>Rail &amp; Gas</th>
-                  <th>Short Hedge &amp; FR</th>
+                  <th>Hedge, FR &amp; Basis</th>
                 </tr>
               </thead>
               <tbody>${spikeRowsHtml}</tbody>
