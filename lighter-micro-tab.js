@@ -1386,6 +1386,7 @@
               <summary>Lifetime prediction scores · includes forecasts before the wallets started</summary>
             <div class="lm-replay">
               <div class="lm-card"><span>Adaptive accuracy</span><strong data-micro-ref="onlineAdaptiveAccuracy">—</strong><small data-micro-ref="onlineAccuracyDelta"></small></div>
+              <div class="lm-card"><span>Sequence MLP · shadow</span><strong data-micro-ref="onlineMlpAccuracy">—</strong><small data-micro-ref="onlineMlpDelta"></small></div>
               <div class="lm-card"><span>Majority baseline</span><strong data-micro-ref="onlineMajority">—</strong><small data-micro-ref="onlineMajorityHelp"></small></div>
               <div class="lm-card"><span>Scored</span><strong data-micro-ref="onlineLabels">—</strong><small data-micro-ref="onlineRecorded"></small></div>
               <div class="lm-card"><span>Missed</span><strong data-micro-ref="onlineLate">—</strong><small data-micro-ref="onlineLifetimeCoverage"></small></div>
@@ -2954,7 +2955,7 @@
       const model = this.status?.online_model;
       if (!model) {
         ["onlineRecorded", "onlineLabels", "onlineAdaptiveAccuracy", "onlineAccuracyDelta",
-          "onlineLate", "onlineLifetimeCoverage", "onlineMajority", "onlineMajorityHelp"]
+          "onlineMlpAccuracy", "onlineMlpDelta", "onlineLate", "onlineLifetimeCoverage", "onlineMajority", "onlineMajorityHelp"]
           .forEach((ref) => this.setText(ref, "—"));
         this.setText("modelHorizon", "—");
         this.setText("onlineLearningStateHelp", "Waiting for live model status");
@@ -2967,6 +2968,7 @@
       }
       const frozen = model.frozen || {};
       const adaptive = model.adaptive || {};
+      const sequenceMlp = model.sequence_mlp || {};
       const improvement = model.improvement || {};
       const recorded = model.recorded_events;
       const labels = finiteNumber(model.labeled_samples);
@@ -2985,9 +2987,13 @@
       this.setText("onlineMajorityHelp", model.majority_class ? `Always predict ${model.majority_class}` : "Waiting for labels");
       this.setText("onlineAdaptiveAccuracy", pct(adaptive.accuracy));
       this.setText("onlineAccuracyDelta", deltaPp === null ? "—" : `${deltaPp >= 0 ? "+" : ""}${deltaPp.toFixed(2)} pp vs uniform`);
+      this.setText("onlineMlpAccuracy", pct(sequenceMlp.accuracy));
+      const mlpDelta = finiteNumber(improvement.sequence_mlp_accuracy_delta_pp);
+      this.setText("onlineMlpDelta", mlpDelta === null ? "shadow · awaiting comparison" : `${mlpDelta >= 0 ? "+" : ""}${mlpDelta.toFixed(2)} pp vs linear`);
       this.setText("onlineLearningStateHelp", `${displayValue(labels)} labels scored · ${displayValue(pending)} pending · ${displayValue(recorded)} events persisted`);
       if (this.refs.onlineLearningRows) {
         const rows = [["Frozen baseline · uniform", frozen], ["Adaptive online", adaptive]];
+        if (sequenceMlp.samples !== undefined) rows.push(["Sequence MLP · shadow", sequenceMlp]);
         const baseRate = model.majority_accuracy;
         if (baseRate !== null && baseRate !== undefined) {
           rows.push(["Class base rate", {
@@ -3010,7 +3016,8 @@
         </tr>`).join("");
       }
       const edge = model.edge_filter || {};
-      this.setText("onlineFeatureSource", `MODEL FEATURES · ${(model.features || []).join(" · ") || "unavailable"} · fee ${displayValue(model.exchange_fee_bps)} bps · spread included · expected-edge gate ${edge.enabled ? `ON ≥ ${displayValue(edge.min_expected_edge_bps)} bps` : "OFF"}`);
+      const architecture = model.architecture || {};
+      this.setText("onlineFeatureSource", `LINEAR · ${(model.features || []).join(" · ") || "unavailable"} · SHADOW · ${architecture.sequence_mlp || "sequence MLP unavailable"} · fee ${displayValue(model.exchange_fee_bps)} bps · spread included · expected-edge gate ${edge.enabled ? `ON ≥ ${displayValue(edge.min_expected_edge_bps)} bps` : "OFF"}`);
     }
 
     paperConditionPayload() {

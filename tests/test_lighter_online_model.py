@@ -60,6 +60,19 @@ def test_backtest_is_walk_forward_and_reports_adaptive_vs_frozen(tmp_path):
     assert report["improvement"]["net_bps_delta"] == report["adaptive"]["net_bps"] - report["frozen"]["net_bps"]
 
 
+def test_sequence_mlp_is_causal_and_reported_separately(tmp_path):
+    model = LighterOnlineQuoteModel(tmp_path / "model.json", tmp_path / "events.jsonl")
+    base = 1_800_000_000_000
+    for index in range(18):
+        model.observe(snapshot(base + index * 1_000, 100 + index * 0.03))
+    status = model.status()
+    assert status["architecture"]["sequence_length"] == 16
+    assert status["architecture"]["hidden_units"] == 24
+    assert status["sequence_mlp"]["samples"] == status["adaptive"]["samples"]
+    assert "sequence_mlp" in model.backtest(limit=100)
+    assert len(model.status()["last_prediction"]["sequence_mlp"]["probabilities"]) == 3
+
+
 def test_quote_inside_the_label_window_is_scored(tmp_path):
     model = LighterOnlineQuoteModel(
         tmp_path / "model.json", tmp_path / "events.jsonl"

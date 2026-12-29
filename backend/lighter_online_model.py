@@ -48,6 +48,10 @@ CONFIDENCE_THRESHOLD = 0.45
 DEFAULT_MIN_EXPECTED_EDGE_BPS = 0.50
 LEARNING_RATE = 0.05
 L2 = 0.0005
+SEQUENCE_LENGTH = 16
+MLP_HIDDEN_UNITS = 24
+MLP_LEARNING_RATE = 0.01
+MLP_L2 = 0.0005
 MAX_TAPE_ROWS = 100_000
 MAX_TRADE_ROWS = 50
 TAPE_COMPACTION_BATCH = 10_000
@@ -85,6 +89,109 @@ def _empty_metrics() -> Dict[str, float]:
 
 def _copy_weights(weights: Sequence[Sequence[float]]) -> List[List[float]]:
     return [[float(value) for value in row] for row in weights]
+
+
+def _initial_mlp_state() -> Dict[str, Any]:
+    """Deterministic, symmetry-broken starting point for the shadow MLP."""
+
+    input_size = SEQUENCE_LENGTH * len(FEATURE_NAMES)
+    input_weights = [
+        [0.02 * math.sin((hidden + 1) * 0.73 + (index + 1) * 1.19)
+         for index in range(input_size)]
+        for hidden in range(MLP_HIDDEN_UNITS)
+    ]
+    output_weights = [
+        [0.02 * math.cos((klass + 1) * 0.91 + (hidden + 1) * 0.47)
+         for hidden in range(MLP_HIDDEN_UNITS)]
+        for klass in range(len(CLASS_NAMES))
+    ]
+    return {
+        "input_weights": input_weights,
+        "hidden_bias": [0.0] * MLP_HIDDEN_UNITS,
+        "output_weights": output_weights,
+        "output_bias": [0.0] * len(CLASS_NAMES),
+    }
+
+
+def _valid_mlp_state(state: Any) -> bool:
+    if not isinstance(state, dict):
+        return False
+    input_weights = state.get("input_weights")
+    output_weights = state.get("output_weights")
+    return (
+        isinstance(input_weights, list)
+        and len(input_weights) == MLP_HIDDEN_UNITS
+        and all(isinstance(row, list) and len(row) == SEQUENCE_LENGTH * len(FEATURE_NAMES)
+                for row in input_weights)
+        and isinstance(state.get("hidden_bias"), list)
+        and len(state["hidden_bias"]) == MLP_HIDDEN_UNITS
+        and isinstance(output_weights, list)
+        and len(output_weights) == len(CLASS_NAMES)
+        and all(isinstance(row, list) and len(row) == MLP_HIDDEN_UNITS
+                for row in output_weights)
+        and isinstance(state.get("output_bias"), list)
+        and len(state["output_bias"]) == len(CLASS_NAMES)
+    )
+
+
+def _copy_mlp_state(state: Mapping[str, Any]) -> Dict[str, Any]:
+    return {
+        "input_weights": _copy_weights(state["input_weights"]),
+        "hidden_bias": [float(value) for value in state["hidden_bias"]],
+        "output_weights": _copy_weights(state["output_weights"]),
+        "output_bias": [float(value) for value in state["output_bias"]],
+    }
+
+
+def _sequence_with_current(history: Sequence[Sequence[float]], current: Sequence[float]) -> List[float]:
+    rows = [list(map(float, row)) for row in list(history)[-(SEQUENCE_LENGTH - 1):]]
+    rows.append([float(value) for value in current])
+    padding = [[0.0] * len(FEATURE_NAMES) for _ in range(SEQUENCE_LENGTH - len(rows))]
+    return [value for row in padding + rows for value in row]
+
+
+def _mlp_forward(state: Mapping[str, Any], sequence: Sequence[float]) -> Tuple[List[float], List[float], List[float]]:
+    flat = [float(value) for value in sequence]
+    hidden_pre = [
+        sum(float(weight) * value for weight, value in zip(row, flat)) + float(bias)
+        for row, bias in zip(state["input_weights"], state["hidden_bias"])
+    ]
+    hidden = [max(0.0, value) for value in hidden_pre]
+    scores = [
+        sum(float(weight) * value for weight, value in zip(row, hidden)) + float(bias)
+        for row, bias in zip(state["output_weights"], state["output_bias"])
+    ]
+    maximum = max(scores)
+    exponentials = [math.exp(max(-60.0, min(60.0, score - maximum))) for score in scores]
+    total = sum(exponentials) or 1.0
+    return [value / total for value in exponentials], hidden_pre, hidden
+
+
+def _mlp_update(state: Dict[str, Any], sequence: Sequence[float], label: int) -> None:
+    probabilities, hidden_pre, hidden = _mlp_forward(state, sequence)
+    flat = [float(value) for value in sequence]
+    output_errors = [
+        (1.0 if klass == label else 0.0) - probabilities[klass]
+        for klass in range(len(CLASS_NAMES))
+    ]
+    hidden_errors = [0.0] * MLP_HIDDEN_UNITS
+    for hidden_index in range(MLP_HIDDEN_UNITS):
+        hidden_errors[hidden_index] = sum(
+            output_errors[klass] * float(state["output_weights"][klass][hidden_index])
+            for klass in range(len(CLASS_NAMES))
+        ) * (1.0 if hidden_pre[hidden_index] > 0 else 0.0)
+    for klass, row in enumerate(state["output_weights"]):
+        for hidden_index, value in enumerate(hidden):
+            row[hidden_index] = float(row[hidden_index]) + MLP_LEARNING_RATE * (
+                output_errors[klass] * value - MLP_L2 * float(row[hidden_index])
+            )
+        state["output_bias"][klass] = float(state["output_bias"][klass]) + MLP_LEARNING_RATE * output_errors[klass]
+    for hidden_index, row in enumerate(state["input_weights"]):
+        for feature_index, value in enumerate(flat):
+            row[feature_index] = float(row[feature_index]) + MLP_LEARNING_RATE * (
+                hidden_errors[hidden_index] * value - MLP_L2 * float(row[feature_index])
+            )
+        state["hidden_bias"][hidden_index] = float(state["hidden_bias"][hidden_index]) + MLP_LEARNING_RATE * hidden_errors[hidden_index]
 
 
 def _quote_from_snapshot(snapshot: Any, depth_levels: int = 5) -> Optional[Dict[str, Any]]:
@@ -266,6 +373,7 @@ class LighterOnlineQuoteModel:
         # the runtime wires this gate to the authenticated evaluator condition.
         self._edge_filter_enabled = False
         self._min_expected_edge_bps = DEFAULT_MIN_EXPECTED_EDGE_BPS
+        self._feature_history: Deque[List[float]] = deque(maxlen=SEQUENCE_LENGTH - 1)
         self._state = self._default_state()
         self._recent: Deque[Tuple[int, int, int]] = deque()
         self._load()
@@ -284,8 +392,10 @@ class LighterOnlineQuoteModel:
             "move_bps_sums": [0.0, 0.0, 0.0],
             "move_bps_counts": [0, 0, 0],
             "adaptive_weights": [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES],
+            "sequence_mlp": _initial_mlp_state(),
             "frozen_metrics": _empty_metrics(),
             "adaptive_metrics": _empty_metrics(),
+            "sequence_mlp_metrics": _empty_metrics(),
             "last_prediction": None,
         }
 
@@ -301,6 +411,22 @@ class LighterOnlineQuoteModel:
                 weights = loaded.get("adaptive_weights")
                 if not isinstance(weights, list) or len(weights) != len(CLASS_NAMES):
                     raise ValueError("adaptive weights have the wrong shape")
+                if not _valid_mlp_state(self._state.get("sequence_mlp")):
+                    self._state["sequence_mlp"] = _initial_mlp_state()
+                    self._dirty = True
+                if not isinstance(self._state.get("sequence_mlp_metrics"), dict):
+                    self._state["sequence_mlp_metrics"] = _empty_metrics()
+                    self._dirty = True
+                for sample in self._pending:
+                    if "sequence_mlp_probabilities" not in sample:
+                        sequence = _sequence_with_current([], sample.get("features", []))
+                        probabilities, _hidden_pre, _hidden = _mlp_forward(
+                            self._state["sequence_mlp"], sequence
+                        )
+                        sample["sequence_mlp"] = sequence
+                        sample["sequence_mlp_probabilities"] = probabilities
+                        sample["sequence_mlp_action"] = 0
+                        self._dirty = True
                 _label_counts(self._state)
                 if paper.migrate_class_stats(self._state.get("comparison")):
                     self._dirty = True
@@ -322,6 +448,11 @@ class LighterOnlineQuoteModel:
                     if stream.tell():
                         stream.seek(max(0, stream.tell() - 16_384))
                         tail = stream.read().splitlines()
+                        for raw in tail[-SEQUENCE_LENGTH:]:
+                            row = json.loads(raw.decode("utf-8"))
+                            features = row.get("features")
+                            if isinstance(features, list) and len(features) == len(FEATURE_NAMES):
+                                self._feature_history.append([_finite(value) for value in features])
                         if tail:
                             row = json.loads(tail[-1].decode("utf-8"))
                             self._previous_mid = _finite(row.get("mid")) or None
@@ -429,8 +560,13 @@ class LighterOnlineQuoteModel:
                 self._state["adaptive_metrics"], sample["adaptive_probabilities"],
                 label, sample, future, sample.get("adaptive_action"),
             )
+            _score(
+                self._state["sequence_mlp_metrics"], sample["sequence_mlp_probabilities"],
+                label, sample, future, sample.get("sequence_mlp_action"),
+            )
             paper.resolve(comparison, sample, now, label, move_bps)
             self._update(sample["features"], label)
+            _mlp_update(self._state["sequence_mlp"], sample["sequence_mlp"], label)
             counts[label] = int(counts[label]) + 1
             move_sums[label] = float(move_sums[label]) + move_bps
             move_counts[label] = int(move_counts[label]) + 1
@@ -473,15 +609,23 @@ class LighterOnlineQuoteModel:
             # A failed append must not score or enqueue the same quote twice.
             self._append_tape(quote, features)
             self._mature(quote)
+            sequence = _sequence_with_current(self._feature_history, features)
+            self._feature_history.append(list(features))
             frozen_probabilities = self._predict(
                 [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES], features
             )
             adaptive_probabilities = self._predict(self._weights(), features)
+            sequence_mlp_probabilities, _hidden_pre, _hidden = _mlp_forward(
+                self._state["sequence_mlp"], sequence
+            )
             frozen_action, frozen_expected_move, frozen_expected_edge, frozen_edge_passed = (
                 self._action_with_edge(frozen_probabilities, quote)
             )
             adaptive_action, adaptive_expected_move, adaptive_expected_edge, adaptive_edge_passed = (
                 self._action_with_edge(adaptive_probabilities, quote)
+            )
+            sequence_mlp_action, sequence_mlp_expected_move, sequence_mlp_expected_edge, sequence_mlp_edge_passed = (
+                self._action_with_edge(sequence_mlp_probabilities, quote)
             )
             best_class = max(range(3), key=adaptive_probabilities.__getitem__)
             comparison = self._state.get("comparison")
@@ -496,8 +640,11 @@ class LighterOnlineQuoteModel:
                 "features": features,
                 "frozen_probabilities": frozen_probabilities,
                 "adaptive_probabilities": adaptive_probabilities,
+                "sequence_mlp": sequence,
+                "sequence_mlp_probabilities": sequence_mlp_probabilities,
                 "frozen_action": frozen_action,
                 "adaptive_action": adaptive_action,
+                "sequence_mlp_action": sequence_mlp_action,
             }
             if comparison:
                 probabilities = {
@@ -553,6 +700,18 @@ class LighterOnlineQuoteModel:
                     name: float(probability)
                     for name, probability in zip(CLASS_NAMES, adaptive_probabilities)
                 },
+                "sequence_mlp": {
+                    "class": CLASS_NAMES[max(range(3), key=sequence_mlp_probabilities.__getitem__)],
+                    "action": sequence_mlp_action,
+                    "raw_action": _action(sequence_mlp_probabilities),
+                    "expected_move_bps": sequence_mlp_expected_move,
+                    "expected_edge_bps": sequence_mlp_expected_edge,
+                    "edge_filter_passed": sequence_mlp_edge_passed,
+                    "probabilities": {
+                        name: float(probability)
+                        for name, probability in zip(CLASS_NAMES, sequence_mlp_probabilities)
+                    },
+                },
             }
             self._previous_mid = quote["mid"]
             self._dirty = True
@@ -583,7 +742,8 @@ class LighterOnlineQuoteModel:
         with self._lock:
             frozen = _public_metrics(self._state["frozen_metrics"])
             adaptive = _public_metrics(self._state["adaptive_metrics"])
-            samples = min(frozen["samples"], adaptive["samples"])
+            sequence_mlp = _public_metrics(self._state["sequence_mlp_metrics"])
+            samples = min(frozen["samples"], adaptive["samples"], sequence_mlp["samples"])
             counts = [int(value) for value in _label_counts(self._state)]
             majority_class, majority_accuracy = _majority(counts)
             cutoff = int(time.time() * 1000) - RECENT_WINDOW_MS
@@ -632,6 +792,15 @@ class LighterOnlineQuoteModel:
                 "last_prediction": copy.deepcopy(self._state.get("last_prediction")),
                 "frozen": frozen,
                 "adaptive": adaptive,
+                "sequence_mlp": sequence_mlp,
+                "architecture": {
+                    "linear": f"{len(FEATURE_NAMES)} features → {len(CLASS_NAMES)} softmax logits",
+                    "sequence_mlp": f"{SEQUENCE_LENGTH} snapshots × {len(FEATURE_NAMES)} features → {MLP_HIDDEN_UNITS} ReLU units → {len(CLASS_NAMES)} logits",
+                    "sequence_length": SEQUENCE_LENGTH,
+                    "hidden_units": MLP_HIDDEN_UNITS,
+                    "update": "causal online SGD after each matured label",
+                    "role": "shadow comparison; adaptive linear model remains the paper wallet",
+                },
                 "improvement": {
                     "accuracy_delta_pp": (
                         (adaptive["accuracy"] - frozen["accuracy"]) * 100.0
@@ -642,6 +811,11 @@ class LighterOnlineQuoteModel:
                         if adaptive["brier"] is not None and frozen["brier"] is not None else None
                     ),
                     "net_bps_delta": adaptive["net_bps"] - frozen["net_bps"],
+                    "sequence_mlp_accuracy_delta_pp": (
+                        (sequence_mlp["accuracy"] - adaptive["accuracy"]) * 100.0
+                        if sequence_mlp["accuracy"] is not None and adaptive["accuracy"] is not None else None
+                    ),
+                    "sequence_mlp_net_bps_delta": sequence_mlp["net_bps"] - adaptive["net_bps"],
                 },
                 "warmup": samples < 20,
                 "tape": {
@@ -687,9 +861,12 @@ class LighterOnlineQuoteModel:
     def _backtest_rows(self, rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
         frozen_weights = [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES]
         adaptive_weights = [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES]
+        sequence_mlp_state = _initial_mlp_state()
         frozen_metrics = _empty_metrics()
         adaptive_metrics = _empty_metrics()
+        sequence_mlp_metrics = _empty_metrics()
         pending: Deque[Dict[str, Any]] = deque()
+        feature_history: Deque[List[float]] = deque(maxlen=SEQUENCE_LENGTH - 1)
         late_labels = 0
         label_counts = [0, 0, 0]
         move_bps_sums = [0.0, 0.0, 0.0]
@@ -716,21 +893,35 @@ class LighterOnlineQuoteModel:
                     adaptive_metrics, sample["adaptive_probabilities"], label,
                     sample, row, sample.get("adaptive_action"),
                 )
+                _score(
+                    sequence_mlp_metrics, sample["sequence_mlp_probabilities"], label,
+                    sample, row, sample.get("sequence_mlp_action"),
+                )
                 update(sample["features"], label)
+                _mlp_update(sequence_mlp_state, sample["sequence_mlp"], label)
                 label_counts[label] += 1
                 move_bps_sums[label] += move_bps
                 move_bps_counts[label] += 1
             features = [float(value) for value in row["features"]]
+            sequence = _sequence_with_current(feature_history, features)
+            feature_history.append(list(features))
             frozen_probabilities = _softmax(frozen_weights, features)
             adaptive_probabilities = _softmax(adaptive_weights, features)
+            sequence_mlp_probabilities, _hidden_pre, _hidden = _mlp_forward(
+                sequence_mlp_state, sequence
+            )
             frozen_expected_move, frozen_expected_edge = self._expected_edge(
                 frozen_probabilities, row, move_bps_sums, move_bps_counts
             )
             adaptive_expected_move, adaptive_expected_edge = self._expected_edge(
                 adaptive_probabilities, row, move_bps_sums, move_bps_counts
             )
+            sequence_mlp_expected_move, sequence_mlp_expected_edge = self._expected_edge(
+                sequence_mlp_probabilities, row, move_bps_sums, move_bps_counts
+            )
             frozen_raw_action = _action(frozen_probabilities)
             adaptive_raw_action = _action(adaptive_probabilities)
+            sequence_mlp_raw_action = _action(sequence_mlp_probabilities)
             frozen_action = (
                 frozen_raw_action
                 if (
@@ -747,6 +938,14 @@ class LighterOnlineQuoteModel:
                     or adaptive_expected_edge >= self._min_expected_edge_bps
                 ) else 0
             )
+            sequence_mlp_action = (
+                sequence_mlp_raw_action
+                if (
+                    not self._edge_filter_enabled
+                    or not sequence_mlp_raw_action
+                    or sequence_mlp_expected_edge >= self._min_expected_edge_bps
+                ) else 0
+            )
             pending.append({
                 "timestamp_ms": timestamp,
                 "mid": _finite(row["mid"]),
@@ -755,12 +954,22 @@ class LighterOnlineQuoteModel:
                 "features": features,
                 "frozen_probabilities": frozen_probabilities,
                 "adaptive_probabilities": adaptive_probabilities,
+                "sequence_mlp": sequence,
+                "sequence_mlp_probabilities": sequence_mlp_probabilities,
                 "frozen_action": frozen_action,
                 "adaptive_action": adaptive_action,
+                "sequence_mlp_action": sequence_mlp_action,
             })
         majority_class, majority_accuracy = _majority(label_counts)
+        public_frozen = _public_metrics(frozen_metrics)
+        public_adaptive = _public_metrics(adaptive_metrics)
+        public_mlp = _public_metrics(sequence_mlp_metrics)
         return {
-            "samples": min(int(frozen_metrics["samples"]), int(adaptive_metrics["samples"])),
+            "samples": min(
+                int(frozen_metrics["samples"]),
+                int(adaptive_metrics["samples"]),
+                int(sequence_mlp_metrics["samples"]),
+            ),
             "late_labels": late_labels,
             "max_label_lag_ms": MAX_LABEL_LAG_MS,
             "label_counts": {
@@ -768,20 +977,37 @@ class LighterOnlineQuoteModel:
             },
             "majority_class": majority_class,
             "majority_accuracy": majority_accuracy,
-            "frozen": _public_metrics(frozen_metrics),
-            "adaptive": _public_metrics(adaptive_metrics),
+            "frozen": public_frozen,
+            "adaptive": public_adaptive,
+            "sequence_mlp": public_mlp,
+            "architecture": {
+                "linear": f"{len(FEATURE_NAMES)} features → {len(CLASS_NAMES)} softmax logits",
+                "sequence_mlp": f"{SEQUENCE_LENGTH} snapshots × {len(FEATURE_NAMES)} features → {MLP_HIDDEN_UNITS} ReLU units → {len(CLASS_NAMES)} logits",
+                "sequence_length": SEQUENCE_LENGTH,
+                "hidden_units": MLP_HIDDEN_UNITS,
+                "update": "causal walk-forward SGD after each matured label",
+            },
             "improvement": {
                 "accuracy_delta_pp": (
-                    (_public_metrics(adaptive_metrics)["accuracy"] - _public_metrics(frozen_metrics)["accuracy"]) * 100.0
+                    (public_adaptive["accuracy"] - public_frozen["accuracy"]) * 100.0
                     if frozen_metrics["samples"] and adaptive_metrics["samples"] else None
                 ),
                 "brier_delta": (
-                    _public_metrics(frozen_metrics)["brier"] - _public_metrics(adaptive_metrics)["brier"]
+                    public_frozen["brier"] - public_adaptive["brier"]
                     if frozen_metrics["samples"] and adaptive_metrics["samples"] else None
                 ),
                 "net_bps_delta": adaptive_metrics["net_bps"] - frozen_metrics["net_bps"],
+                "sequence_mlp_accuracy_delta_pp": (
+                    (public_mlp["accuracy"] - public_adaptive["accuracy"]) * 100.0
+                    if public_mlp["accuracy"] is not None and public_adaptive["accuracy"] is not None else None
+                ),
+                "sequence_mlp_net_bps_delta": public_mlp["net_bps"] - public_adaptive["net_bps"],
             },
-            "warmup": min(int(frozen_metrics["samples"]), int(adaptive_metrics["samples"])) < 20,
+            "warmup": min(
+                int(frozen_metrics["samples"]),
+                int(adaptive_metrics["samples"]),
+                int(sequence_mlp_metrics["samples"]),
+            ) < 20,
         }
 
     def backtest(self, limit: int = MAX_TAPE_ROWS) -> Dict[str, Any]:
