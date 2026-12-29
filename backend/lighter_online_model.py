@@ -744,6 +744,10 @@ class LighterOnlineQuoteModel:
             adaptive = _public_metrics(self._state["adaptive_metrics"])
             sequence_mlp = _public_metrics(self._state["sequence_mlp_metrics"])
             samples = min(frozen["samples"], adaptive["samples"], sequence_mlp["samples"])
+            sequence_mlp_comparison_ready = (
+                sequence_mlp["samples"] > 0
+                and sequence_mlp["samples"] == adaptive["samples"]
+            )
             counts = [int(value) for value in _label_counts(self._state)]
             majority_class, majority_accuracy = _majority(counts)
             cutoff = int(time.time() * 1000) - RECENT_WINDOW_MS
@@ -813,10 +817,15 @@ class LighterOnlineQuoteModel:
                     "net_bps_delta": adaptive["net_bps"] - frozen["net_bps"],
                     "sequence_mlp_accuracy_delta_pp": (
                         (sequence_mlp["accuracy"] - adaptive["accuracy"]) * 100.0
-                        if sequence_mlp["accuracy"] is not None and adaptive["accuracy"] is not None else None
+                        if sequence_mlp_comparison_ready
+                        and sequence_mlp["accuracy"] is not None and adaptive["accuracy"] is not None else None
                     ),
-                    "sequence_mlp_net_bps_delta": sequence_mlp["net_bps"] - adaptive["net_bps"],
+                    "sequence_mlp_net_bps_delta": (
+                        sequence_mlp["net_bps"] - adaptive["net_bps"]
+                        if sequence_mlp_comparison_ready else None
+                    ),
                 },
+                "sequence_mlp_comparison_ready": sequence_mlp_comparison_ready,
                 "warmup": samples < 20,
                 "tape": {
                     "persisted": True,

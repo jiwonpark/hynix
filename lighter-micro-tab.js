@@ -2989,7 +2989,9 @@
       this.setText("onlineAccuracyDelta", deltaPp === null ? "—" : `${deltaPp >= 0 ? "+" : ""}${deltaPp.toFixed(2)} pp vs uniform`);
       this.setText("onlineMlpAccuracy", pct(sequenceMlp.accuracy));
       const mlpDelta = finiteNumber(improvement.sequence_mlp_accuracy_delta_pp);
-      this.setText("onlineMlpDelta", mlpDelta === null ? "shadow · awaiting comparison" : `${mlpDelta >= 0 ? "+" : ""}${mlpDelta.toFixed(2)} pp vs linear`);
+      this.setText("onlineMlpDelta", !model.sequence_mlp_comparison_ready || mlpDelta === null
+        ? "shadow · awaiting matched sample window"
+        : `${mlpDelta >= 0 ? "+" : ""}${mlpDelta.toFixed(2)} pp vs linear`);
       this.setText("onlineLearningStateHelp", `${displayValue(labels)} labels scored · ${displayValue(pending)} pending · ${displayValue(recorded)} events persisted`);
       if (this.refs.onlineLearningRows) {
         const rows = [["Frozen baseline · uniform", frozen], ["Adaptive online", adaptive]];
