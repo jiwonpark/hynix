@@ -67,6 +67,40 @@ class ExecutionRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(high['SHORT_SPREAD']['stretch_pts'],
                                low['LONG_SPREAD']['stretch_pts'])
 
+    def test_burst_ownership_checks_skip_public_histories(self):
+        crypto = {"selected_symbol": "BTCUSDT"}
+        forecast = {"selected_symbol": "ETHUSDT", "venue": "binance_futures"}
+        with patch.object(server.crypto_bot, "state", crypto), \
+                patch.object(server.forecast_bot, "state", forecast), \
+                patch.object(server.crypto_bot, "public_state", side_effect=AssertionError), \
+                patch.object(server.forecast_bot, "public_state", side_effect=AssertionError):
+            check = server._burst_gb_conflict_checker
+            self.assertIsNone(check("BTCUSDT"))
+            self.assertIsNone(check("ETHUSDT"))
+            for key in ("enabled", "tranches", "pending_order", "recovery_required"):
+                with patch.dict(crypto, {key: True}):
+                    self.assertIn("Tab 4", check("btcusdt"))
+                    self.assertIsNone(check("ETHUSDT"))
+            for key in ("enabled", "tranches"):
+                with patch.dict(forecast, {key: True}):
+                    self.assertIn("Tab 11", check("ethusdt"))
+                    self.assertIsNone(check("BTCUSDT"))
+                    forecast["venue"] = "lighter"
+                    self.assertIsNone(check("ETHUSDT"))
+
+    async def test_entry_rate_polls_notice_atomic_updates_and_removal(self):
+        server.save_auto_tranche_state({"entry_max_per_hour": 3})
+        with patch.object(server, "load_auto_tranche_state", wraps=server.load_auto_tranche_state) as read:
+            first = await server.get_entry_rate()
+            first["entry_pacing"]["entry_max_per_hour"] = 9
+            self.assertEqual((await server.get_entry_rate())["entry_pacing"]["entry_max_per_hour"], 3)
+            self.assertEqual(read.call_count, 1)
+            server.save_auto_tranche_state({"entry_max_per_hour": 5})
+            self.assertEqual((await server.get_entry_rate())["entry_pacing"]["entry_max_per_hour"], 5)
+            server.STATE_FILE.unlink()
+            self.assertEqual((await server.get_entry_rate())["entry_pacing"], server.entry_pacing({}))
+            self.assertEqual(read.call_count, 3)
+
     async def test_public_hedged_status_coalesces_concurrent_polls(self):
         server._hedged_status_task = None
         server._hedged_status_cache = None
@@ -74,15 +108,19 @@ class ExecutionRegressions(unittest.IsolatedAsyncioTestCase):
 
         async def compute_once():
             await asyncio.sleep(0)
-            return {"authenticated": True, "tranches_active": 3}
+            return {"authenticated": True, "tranches_active": 3, "items": [{"count": 3}]}
 
         with patch.object(server, "get_hedged_status", AsyncMock(side_effect=compute_once)) as compute:
             results = await asyncio.gather(
                 *(server.get_hedged_status_endpoint() for _ in range(6)))
             self.assertEqual(compute.await_count, 1)
             results[0]["tranches_active"] = 0
+            results[0]["items"][0]["count"] = 0
             cached = await server.get_hedged_status_endpoint()
             self.assertEqual(cached["tranches_active"], 3)
+            self.assertEqual(cached["items"][0]["count"], 3)
+            with patch.object(server, "public_copy", side_effect=AssertionError):
+                self.assertEqual(await server._hedged_status_snapshot(), cached)
             self.assertEqual(compute.await_count, 1)
 
         server._hedged_status_task = None

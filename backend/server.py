@@ -246,10 +246,12 @@ forecast_bot = ForecastTraderBot(binance_client, lighter_client, conflict_checke
 
 def _burst_gb_conflict_checker(symbol: str) -> Optional[str]:
     sym = str(symbol or "").upper()
-    c_state = crypto_bot.public_state()
+    # Called for each market on the event loop. Read only ownership flags
+    # synchronously, without exporting both bots' entire execution histories.
+    c_state = crypto_bot.state
     if c_state.get("selected_symbol") == sym and (c_state.get("enabled") or c_state.get("tranches") or c_state.get("pending_order") or c_state.get("recovery_required")):
         return f"Tab 4 crypto_bot already owns Binance Futures {sym}"
-    f_state = forecast_bot.public_state()
+    f_state = forecast_bot.state
     if f_state.get("venue") == "binance_futures" and f_state.get("selected_symbol") == sym and (f_state.get("enabled") or f_state.get("tranches")):
         return f"Tab 11 forecast_bot already owns Binance Futures {sym}"
     return None
@@ -6233,15 +6235,22 @@ async def get_verified_exits_endpoint() -> Dict[str, Any]:
     return await _verified_exits_task
 
 
-@app.get("/api/trade/hedged_status")
 async def get_hedged_status_endpoint() -> Dict[str, Any]:
+    """In-process consumers can mutate their own nested snapshot."""
+    return public_copy(await _hedged_status_snapshot())
+
+
+@app.get("/api/trade/hedged_status")
+async def _hedged_status_snapshot() -> Dict[str, Any]:
     """Coalesce browser polls while keeping execution paths on fresh status reads."""
     global _hedged_status_task, _hedged_status_task_revision
     global _hedged_status_cache, _hedged_status_cache_time
     now = time.monotonic()
     if (_hedged_status_cache is not None
             and now - _hedged_status_cache_time < HEDGED_STATUS_CACHE_TTL):
-        return public_copy(_hedged_status_cache)
+        # FastAPI serializes the response directly. Only the top-level
+        # freshness fields below may be changed before serialization.
+        return _hedged_status_cache.copy()
 
     if _hedged_status_cache is not None and _hedged_status_cache.get("authenticated"):
         task = _hedged_status_task
@@ -6249,7 +6258,7 @@ async def get_hedged_status_endpoint() -> Dict[str, Any]:
             task = asyncio.create_task(get_hedged_status())
             _hedged_status_task = task
             _hedged_status_task_revision = _hedged_status_config_revision
-        cached = public_copy(_hedged_status_cache)
+        cached = _hedged_status_cache.copy()
         cached.update(
             stale=True,
             status="refreshing",
@@ -6268,7 +6277,7 @@ async def get_hedged_status_endpoint() -> Dict[str, Any]:
         if task_revision == _hedged_status_config_revision:
             _hedged_status_cache = result
             _hedged_status_cache_time = time.monotonic()
-        return public_copy(result)
+        return result.copy()
     finally:
         if task.done() and _hedged_status_task is task:
             _hedged_status_task = None
@@ -7934,10 +7943,28 @@ async def update_scaling(payload: Dict[str, Any]) -> Dict[str, Any]:
     }}
 
 
+_pacing_file_cache = None
+
+
 @app.get("/api/trade/entry_rate")
 async def get_entry_rate() -> Dict[str, Any]:
     """Return persisted entry pacing without waiting for exchange reconciliation."""
-    return {"success": True, "entry_pacing": entry_pacing(load_auto_tranche_state())}
+    global _pacing_file_cache
+    # Polls only need three integers. Atomic state replacement changes the
+    # inode even if two updates have the same size and timestamp.
+    try:
+        stat = STATE_FILE.stat()
+    except OSError:
+        _pacing_file_cache = None
+        return {"success": True, "entry_pacing": entry_pacing(load_auto_tranche_state())}
+    stamp = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    if _pacing_file_cache and _pacing_file_cache[0] == stamp:
+        return {"success": True, "entry_pacing": _pacing_file_cache[1].copy()}
+    state = load_auto_tranche_state()
+    pacing = entry_pacing(state)
+    if not state.get("execution_recovery"):
+        _pacing_file_cache = (stamp, pacing.copy())
+    return {"success": True, "entry_pacing": pacing}
 
 
 @app.post("/api/trade/update_entry_rate")
