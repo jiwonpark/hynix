@@ -30,6 +30,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -62,7 +63,7 @@ MACD_STATE_MAP: Dict[Tuple[str, str, str], str] = {
 BUY_STATES = frozenset({"S2", "S3", "S6"})
 SELL_STATES = frozenset({"S5", "S7", "S8"})
 
-CACHE_TTL_SECONDS = 60.0
+CACHE_TTL_SECONDS = 300.0
 VOL_LOOKBACK_4H_BARS = 42  # 7 days * 6 bars/day
 BARS_4H_PER_YEAR = 6 * 365
 
@@ -853,7 +854,7 @@ def fetch_binance_klines(
         if end_time_ms is not None:
             params["endTime"] = end_time_ms
         url = f"{base_url}?{urllib.parse.urlencode(params)}"
-        rows = _http_get_json(url, timeout=12.0)
+        rows = _http_get_json(url, timeout=8.0)
         if not isinstance(rows, list) or not rows:
             break
         parsed = [
@@ -894,6 +895,13 @@ class EmaTrendEngine:
         self._lock = threading.Lock()
         self._cache: Dict[Tuple[str, int], Dict[str, Any]] = {}
 
+    def _fetch_all_tfs(self, bn_sym: str, n_4h: int, n_1h: int, n_15m: int, base_url: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f4 = pool.submit(fetch_binance_klines, bn_sym, "4h", n_4h, base_url)
+            f1 = pool.submit(fetch_binance_klines, bn_sym, "1h", n_1h, base_url)
+            f15 = pool.submit(fetch_binance_klines, bn_sym, "15m", n_15m, base_url)
+            return f4.result(), f1.result(), f15.result()
+
     def _fetch_bars(self, symbol: str, lookback_days: int) -> Dict[str, Any]:
         meta = LIGHTER_ZERO_FEE_MARKETS[symbol]
         bn_sym = meta["binance"]
@@ -903,15 +911,11 @@ class EmaTrendEngine:
 
         source_label = "Binance Futures Public Klines (Lighter 0bp fee model)"
         try:
-            b4 = fetch_binance_klines(bn_sym, "4h", n_4h, BINANCE_FAPI_KLINES)
-            b1 = fetch_binance_klines(bn_sym, "1h", n_1h, BINANCE_FAPI_KLINES)
-            b15 = fetch_binance_klines(bn_sym, "15m", n_15m, BINANCE_FAPI_KLINES)
+            b4, b1, b15 = self._fetch_all_tfs(bn_sym, n_4h, n_1h, n_15m, BINANCE_FAPI_KLINES)
         except Exception as exc:
             logger.warning("EmaTrendEngine futures kline fetch failed for %s (%s); falling back to spot", bn_sym, exc)
             source_label = "Binance Spot Public Klines (fallback; Lighter 0bp fee model)"
-            b4 = fetch_binance_klines(bn_sym, "4h", n_4h, BINANCE_SPOT_KLINES)
-            b1 = fetch_binance_klines(bn_sym, "1h", n_1h, BINANCE_SPOT_KLINES)
-            b15 = fetch_binance_klines(bn_sym, "15m", n_15m, BINANCE_SPOT_KLINES)
+            b4, b1, b15 = self._fetch_all_tfs(bn_sym, n_4h, n_1h, n_15m, BINANCE_SPOT_KLINES)
 
         return {
             "fetched_at": time.monotonic(),
@@ -928,21 +932,34 @@ class EmaTrendEngine:
         now_mono = time.monotonic()
 
         cached: Optional[Dict[str, Any]] = None
+        stale_fallback: Optional[Dict[str, Any]] = None
         with self._lock:
             entry = self._cache.get(key)
-            if entry is not None and not force_refresh and (now_mono - float(entry["fetched_at"])) < self.cache_ttl_seconds:
-                cached = entry
+            if entry is not None:
+                stale_fallback = entry
+                if not force_refresh and (now_mono - float(entry["fetched_at"])) < self.cache_ttl_seconds:
+                    cached = entry
 
+        served_stale = False
+        stale_warning: Optional[str] = None
         if cached is None:
             t0 = time.monotonic()
-            fetched = self._fetch_bars(norm.symbol, norm.lookback_days)
-            fetched["fetch_ms"] = int(round((time.monotonic() - t0) * 1000.0))
-            with self._lock:
-                if len(self._cache) >= 4 and key not in self._cache:
-                    oldest_key = min(self._cache.keys(), key=lambda k: float(self._cache[k]["fetched_at"]))
-                    self._cache.pop(oldest_key, None)
-                self._cache[key] = fetched
-                cached = fetched
+            try:
+                fetched = self._fetch_bars(norm.symbol, norm.lookback_days)
+                fetched["fetch_ms"] = int(round((time.monotonic() - t0) * 1000.0))
+                with self._lock:
+                    if len(self._cache) >= 4 and key not in self._cache:
+                        oldest_key = min(self._cache.keys(), key=lambda k: float(self._cache[k]["fetched_at"]))
+                        self._cache.pop(oldest_key, None)
+                    self._cache[key] = fetched
+                    cached = fetched
+            except Exception as exc:
+                if stale_fallback is None:
+                    raise
+                logger.warning("EmaTrendEngine refresh failed for %s (%s); serving stale cache", norm.symbol, exc)
+                cached = stale_fallback
+                served_stale = True
+                stale_warning = f"Live kline refresh failed ({exc}); showing cached bars"
 
         result = evaluate_ema_trend_replay(
             cached["b4"],
@@ -954,4 +971,7 @@ class EmaTrendEngine:
         )
         result["cache_age_ms"] = max(0, int(time.time() * 1000) - int(cached["fetched_at_ms"]))
         result["fetch_duration_ms"] = int(cached.get("fetch_ms", 0))
+        result["stale"] = served_stale
+        if stale_warning:
+            result["warning"] = stale_warning
         return result
