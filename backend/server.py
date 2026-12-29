@@ -5629,12 +5629,17 @@ async def get_upbit_coin_rankings(refresh: bool = False) -> Dict[str, Any]:
         ticker_rows = await upbit_client.get_tickers(symbols)
         tickers = {row.get("market"): row for row in ticker_rows}
         candles_by_market = {}
+        # A full-universe forecast can take minutes on the production host.
+        # Queue one market at a time, leaving the API loop and the other
+        # workers free for account reads, hourly decisions and chart requests.
+        forecast_slot = asyncio.Lock()
 
         async def inspect(market: str):
             try:
                 candles = await upbit_client.get_minute_candles(market, 60, 200)
                 candles_by_market[market] = candles
-                factors = forecast_coin(tickers.get(market, {}), candles)
+                async with forecast_slot:
+                    factors = await asyncio.to_thread(forecast_coin, tickers.get(market, {}), candles)
                 ticker = tickers.get(market, {})
                 return {"market": market, "symbol": market.removeprefix("KRW-"),
                         **names[market], "price_krw": float(ticker.get("trade_price", 0.0)), **factors}
@@ -5691,7 +5696,7 @@ async def get_upbit_coin_chart(
     candles = await upbit_client.get_minute_candles(market, interval, count)
     # Virtual markers are generated on completed hourly bars, independent of the display timeframe.
     hourly = candles if interval == 60 and len(candles) >= 200 else await upbit_client.get_minute_candles(market, 60, 200)
-    virtual_trades = walk_forward_trades(hourly)
+    virtual_trades = await run_backtest_compute(walk_forward_trades, hourly)
     actual_trades = []
     actual_error = None
     try:
