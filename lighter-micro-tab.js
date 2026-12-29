@@ -207,6 +207,38 @@
       <text x="${end}" y="164" text-anchor="end">${kstClock(last, false)}</text></svg>`;
   }
 
+  function paperHitMissPlot(data, selected, width) {
+    const scored = finiteNumber(data.scored);
+    const rows = selected.map(key => {
+      const model = data.models?.[key];
+      const hits = finiteNumber(model?.correct);
+      const misses = scored !== null && hits !== null ? Math.max(0, scored - hits) : null;
+      return {key, hits, misses};
+    }).filter(row => row.hits !== null && row.misses !== null);
+    if (!rows.length) return '<div class="lm-empty-plot">Hit / miss counts unavailable</div>';
+    const maximum = Math.max(1, ...rows.flatMap(row => [row.hits, row.misses]));
+    const w = Math.max(280, width || 560), left = 42, end = w - 12, top = 16, bottom = 137;
+    const chartHeight = bottom - top, group = (end - left) / rows.length;
+    const barWidth = Math.min(30, Math.max(12, group * .22));
+    const y = value => bottom - chartHeight * value / maximum;
+    const grid = [0, .5, 1].map(fraction => {
+      const value = maximum * fraction, yy = y(value);
+      return `<path d="M${left},${yy}H${end}" stroke="#29394a"/><text x="${left - 7}" y="${yy + 4}" text-anchor="end">${Math.round(value)}</text>`;
+    }).join("");
+    const bars = rows.map((row, index) => {
+      const center = left + group * (index + .5);
+      const hitX = center - barWidth - 2, missX = center + 2;
+      const hitY = y(row.hits), missY = y(row.misses);
+      const hitHeight = Math.max(0, bottom - hitY), missHeight = Math.max(0, bottom - missY);
+      return `${hitHeight ? `<rect x="${hitX}" y="${hitY}" width="${barWidth}" height="${hitHeight}" fill="#42d6ac"><title>${PAPER_MODELS[row.key].label}: ${row.hits} hits</title></rect>` : ""}
+        ${missHeight ? `<rect x="${missX}" y="${missY}" width="${barWidth}" height="${missHeight}" fill="#ff8188"><title>${PAPER_MODELS[row.key].label}: ${row.misses} misses</title></rect>` : ""}
+        <text x="${center}" y="153" text-anchor="middle" fill="${PAPER_MODELS[row.key].color}">${PAPER_MODELS[row.key].label}</text>`;
+    }).join("");
+    return `<svg viewBox="0 0 ${w} 170" role="img" aria-label="Hits and misses among ${scored} scored forecasts">
+      ${grid}${bars}<text x="${left}" y="10" fill="#42d6ac">Hits</text><text x="${left + 38}" y="10" fill="#ff8188">Misses</text>
+    </svg>`;
+  }
+
   const MODEL_INPUTS = [
     ["depth_imbalance", "Depth balance", "Depth"],
     ["microprice_displacement", "Microprice gap", "Microprice"],
@@ -1220,6 +1252,9 @@
               <section class="lm-panel">
                 <div class="lm-chart-head"><h3>Learning progress</h3><strong class="lm-badge waiting" data-micro-ref="onlineLearningState">WAITING</strong></div><div class="lm-source" data-micro-ref="progressSummary"></div>
                 <div class="lm-plot" data-micro-ref="accuracyPlot"></div>
+                <h4>Hit / miss histogram</h4>
+                <div class="lm-source">Scored forecasts only · pending and missed labels excluded</div>
+                <div class="lm-plot" data-micro-ref="hitMissPlot"></div>
                 <div class="scroll" data-micro-ref="progressTable"></div>
                 <div class="lm-source" data-micro-ref="progressNote"></div>
               </section>
@@ -2597,16 +2632,28 @@
 
     renderPaperPlots() {
       const d = this.status?.online_model?.comparison;
-      if (!d?.curve?.length) return;
+      if (!d) return;
       const ids = this.selectedModels();
       for (const key of ["equity", "accuracy"]) {
         const target = this.refs[`${key}Plot`];
         const width = target.clientWidth;
+        if (!d.curve?.length) {
+          target.innerHTML = '<div class="lm-empty-plot">Waiting for more observations</div>';
+          continue;
+        }
         if (target.firstChild && target.curve === d.curve && target.width === width && target.models === ids.join()) continue;
         target.innerHTML = paperPlot(d, key, ids, width);
         target.curve = d.curve;
         target.width = width;
         target.models = ids.join();
+      }
+      const hitMissTarget = this.refs.hitMissPlot;
+      const hitMissWidth = hitMissTarget.clientWidth;
+      if (!hitMissTarget.firstChild || hitMissTarget.data !== d || hitMissTarget.width !== hitMissWidth || hitMissTarget.models !== ids.join()) {
+        hitMissTarget.innerHTML = paperHitMissPlot(d, ids, hitMissWidth);
+        hitMissTarget.data = d;
+        hitMissTarget.width = hitMissWidth;
+        hitMissTarget.models = ids.join();
       }
     }
 
@@ -2615,7 +2662,7 @@
       const refs = this.refs;
       this.renderHistory();
       if (!d || !MODEL_IDS.every(k => d.models?.[k])) {
-        for (const ref of ["wallets", "equityPlot", "accuracyPlot", "equityTable", "progressTable"]) {
+        for (const ref of ["wallets", "equityPlot", "accuracyPlot", "hitMissPlot", "equityTable", "progressTable"]) {
           refs[ref].innerHTML = "";
         }
         for (const ref of ["progressNote", "progressSummary", "equitySummary", "walletTerms"]) this.setText(ref, "");

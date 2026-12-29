@@ -607,6 +607,7 @@ async function run() {
     predictions:[{time_ms:wallNow, mid:12345.00,
       ...modelFields({class:2, probabilities:[.1,.2,.7], action:1, execution:"occupied"})}],
   };
+  wallet.correct = 128;
   comparison.models.adaptive = {...wallet, trades:[{side:1, qty:.01, opened_ms:wallNow-6000,
     closed_ms:wallNow-1000, entry:100, exit:125, pnl:.25}]};
   tab.status = {...comparisonStatus, online_model:{...comparisonStatus.online_model, comparison},
@@ -622,6 +623,7 @@ async function run() {
   assert.match(tab.refs.historyRows.innerHTML, /busy/);
   assert.match(tab.refs.equityPlot.innerHTML, /<svg/);
   assert.match(tab.refs.accuracyPlot.innerHTML, /64.0%/);
+  assert.match(tab.refs.hitMissPlot.innerHTML, /128 hits/);
   tab.refs.equityPlot.clientWidth = 320;
   tab.renderPaperPlots();
   assert.match(tab.refs.equityPlot.innerHTML, /viewBox="0 0 320 170"/);
@@ -632,6 +634,7 @@ async function run() {
   tab.refs.modelFilter.listeners.get("change")();
   assert.match(tab.refs.historyRows.innerHTML, /No paper fills/);
   assert.doesNotMatch(tab.refs.equityTable.innerHTML, /Adaptive/);
+  assert.doesNotMatch(tab.refs.hitMissPlot.innerHTML, /Adaptive/);
   click("prints");
   assert.match(tab.refs.historyRows.innerHTML, /&lt;9007199254740993&gt;/);
   click("holdHistory");
