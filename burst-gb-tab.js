@@ -683,11 +683,13 @@
     async loadStatus(refresh = false) {
       if (this.loadingStatus) return;
       this.loadingStatus = true;
+      const startedAt = Date.now();
       try {
         const data = await apiGet(`/api/burst-gb/status${refresh ? "?refresh=true" : ""}`, 75000);
         if (!data || data.success !== true) throw new Error(data?.error || "Status request failed");
         this.errors.status = null;
         this.statusPayload = data;
+        this._statusClock = startedAt;
         if (!this.draftConfig?.strategy_id && data.config) {
           this.draftConfig = {...data.config, strategy_id:data.strategy_id};
         }
@@ -823,10 +825,24 @@
       return this.draftConfig?.strategy_id || this.statusPayload?.strategy_id || HIST;
     }
 
+    get statusPayload() { return this._statusPayload; }
+    set statusPayload(value) {
+      this._statusPayload = value;
+      this._statusClock = Date.now();
+    }
+
+    _accountDeadline() {
+      const st = this.statusPayload;
+      // Both timestamps come from the server. A slow GET consumes the local
+      // freshness window too, without requiring a synchronized browser clock.
+      const age = (st?.server_time_ms ?? this._statusClock) - st?.account?.timestamp_ms;
+      if (!Number.isFinite(age) || age < -2000) return 0;
+      return this._statusClock + ACCOUNT_TTL_MS - Math.max(0, age);
+    }
+
     _freshAccount() {
       const a = this.statusPayload?.account;
-      const age = Date.now() - a?.timestamp_ms;
-      return !!a?.authenticated && !a.stale && !this.errors.status && age >= -2000 && age < ACCOUNT_TTL_MS;
+      return !!a?.authenticated && !a.stale && !this.errors.status && Date.now() < this._accountDeadline();
     }
 
     async _replace() {
@@ -986,7 +1002,7 @@
           this.renderScanner();
           this.renderSubTable();
         },
-          Math.max(1, st.account.timestamp_ms + ACCOUNT_TTL_MS - Date.now()));
+          Math.max(1, this._accountDeadline() - Date.now()));
       }
       const sel = document.getElementById("bgbStrategy");
       const previewing = st && this.preview!==st.strategy_id;

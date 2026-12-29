@@ -61,6 +61,13 @@ function verifyMissingStatus() {
     instance.errors.status = null;
     instance.renderHeaderAndAccount();
     assert.equal(get("bgbStateBadge").textContent,"LIVE · ARMED");
+    for (const skew of [-60000, 3100]) {
+      const server = Date.now() + skew;
+      instance.statusPayload = {server_time_ms:server,account:{authenticated:true,timestamp_ms:server-100}};
+      assert.ok(instance._freshAccount(), "A browser clock offset must not change account age");
+      instance._statusClock -= 15000;
+      assert.ok(!instance._freshAccount(), "Delayed data expires before enabling live changes");
+    }
   } finally { delete global.document; }
 }
 verifyMissingStatus();
