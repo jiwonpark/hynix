@@ -248,9 +248,9 @@
     .emt-stale { color: #b91c1c; font-weight: 700; }
     .emt-panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; margin-bottom: 14px; box-shadow: 0 1px 2px rgba(15,23,42,0.04); }
     .emt-panel h3 { margin: 0 0 10px; font-size: 13.5px; font-weight: 700; color: #0f172a; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
-    .emt-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-    .emt-btn-group { display: inline-flex; gap: 4px; flex-wrap: wrap; align-items: center; }
-    .emt-btn { padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: #0f172a; font-size: 12px; font-weight: 600; cursor: pointer; }
+    .emt-toolbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: flex-start; margin-bottom: 12px; }
+    .emt-btn-group { display: inline-flex !important; flex-direction: row !important; gap: 4px; flex-wrap: wrap; align-items: center; }
+    .emt-btn { width: auto !important; min-width: 0 !important; flex: 0 0 auto !important; display: inline-flex !important; align-items: center; justify-content: center; padding: 5px 10px !important; height: auto !important; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: #0f172a; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
     .emt-btn:hover { background: #e2e8f0; }
     .emt-btn.active { background: #0f172a; color: #fff; border-color: #0f172a; }
     .emt-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px 12px; align-items: end; }
