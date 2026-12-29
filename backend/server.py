@@ -83,6 +83,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from .strategy_lab import run_ma_stack_backtest, strategy_execution_engine
 from .upbit_scanner import forecast_coin, rank_universe, walk_forward_trades
 from .upbit_book_monitor import UpbitBookMonitor, accepted_market
+from .upbit_arb_scanner import ArbStrategyConfig, UpbitArbScanner
 from .forecast_validation import update_forward_validation
 
 STATE_FILE = Path(__file__).parent / "auto_tranche_state.json"
@@ -215,6 +216,7 @@ binance_client = BinanceFuturesClient()
 crypto_bot = CryptoBot(binance_client)
 upbit_client = UpbitClient()
 upbit_book_monitor = UpbitBookMonitor()
+upbit_arb_scanner = UpbitArbScanner()
 lighter_client = LighterClient()
 lighter_pair_bot = LighterPairBot(lighter_client)
 lighter_crypto_bot = LighterCryptoBot(lighter_client)
@@ -950,6 +952,7 @@ async def lifespan(app: FastAPI):
             asyncio.create_task(burst_gb_bot_worker()),
             asyncio.create_task(lighter_micro_worker()),
             asyncio.create_task(upbit_book_monitor.run()),
+            asyncio.create_task(upbit_arb_scanner.run()),
             asyncio.create_task(realized_history_worker(_refresh_crypto_history_snapshot)),
             asyncio.create_task(realized_history_worker(_refresh_lighter_crypto_history_snapshot)),
         ]
@@ -5456,6 +5459,37 @@ async def get_upbit_book_pressure(
         return {"ok": False, "error": "Market must look like KRW-BTC"}
     now = datetime.now(timezone.utc)
     return upbit_book_monitor.snapshot(window, chosen, int(now.timestamp() * 1000), now)
+
+
+@app.get("/api/upbit/open-wallet-arb")
+async def get_upbit_open_wallet_arb(
+    trade_size_usd: float = Query(1000.0, ge=50.0, le=50000.0),
+    min_net_pct: float = Query(0.80, ge=0.0, le=50.0),
+    include_krw_to_usdt: bool = Query(True),
+    binance_spot_fee_bps: float = Query(10.0, ge=0.0, le=50.0),
+    upbit_spot_fee_bps: float = Query(5.0, ge=0.0, le=25.0),
+    use_max_withdraw_fee: bool = Query(True),
+    max_withdraw_fee_usd: float = Query(3.0, ge=0.0, le=100.0),
+    use_min_vol_krw_b: bool = Query(False),
+    min_vol_krw_b: float = Query(0.5, ge=0.0, le=1000.0),
+    require_hedge_venue: bool = Query(False),
+    show_blocked: bool = Query(True),
+    limit: int = Query(40, ge=1, le=100),
+) -> Dict[str, Any]:
+    """Live Upbit KRW <-> Binance Spot open-wallet spike scanner. Read only: never places orders."""
+    cfg = ArbStrategyConfig(
+        trade_size_usd=trade_size_usd,
+        min_net_pct=min_net_pct,
+        include_krw_to_usdt=include_krw_to_usdt,
+        binance_spot_fee_bps=binance_spot_fee_bps,
+        upbit_spot_fee_bps=upbit_spot_fee_bps,
+        use_max_withdraw_fee=use_max_withdraw_fee,
+        max_withdraw_fee_usd=max_withdraw_fee_usd,
+        use_min_vol_krw_b=use_min_vol_krw_b,
+        min_vol_krw_b=min_vol_krw_b,
+        require_hedge_venue=require_hedge_venue,
+    )
+    return upbit_arb_scanner.snapshot(cfg, show_blocked=show_blocked, limit=limit)
 
 
 @app.get("/api/upbit/coin-rankings")

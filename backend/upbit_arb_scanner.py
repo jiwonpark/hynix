@@ -1,0 +1,1298 @@
+"""Read-only 24/7 Upbit KRW <-> Binance Spot Open-Wallet Spike Scanner.
+
+Monitors every active Upbit KRW market that overlaps with an active Binance Spot
+USDT market, sweeps live L1-L15 Upbit order books for exact trade-size VWAP, and
+enforces hard execution safeguards separately from optional strategy conditions:
+
+Execution safeguards (always evaluated, never fake toggles)
+-----------------------------------------------------------
+- BINANCE_TRADING: Binance Spot symbol status is ``TRADING`` (excludes ``BREAK`` / delisted).
+- IDENTITY_MATCH: Verified token identity between Upbit ``english_name`` and Binance ``name``
+  (catches symbol collisions such as Upbit ``KRW-AI = Gensyn`` vs Binance ``AI = Sleepless AI``).
+- UPBIT_WALLET_WORKING: Upbit wallet is ``working`` and ``block_state == normal``
+  (blocks suspended / withdraw-only *가두리* traps).
+- UPBIT_NO_WARNING: Upbit ``market_event.warning`` is False (blocks *유의종목* / delisting).
+- BINANCE_WITHDRAW_OPEN: Binance has at least one enabled withdrawal network.
+- DEPTH_SUFFICIENT: Upbit L1-L15 bids cover 100% of ``trade_size_usd``.
+
+This module is strictly read-only and contains no order-execution path.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import os
+import re
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+logger = logging.getLogger("skhynix-daemon")
+
+KST = timezone(timedelta(hours=9))
+PASS = "PASS"
+WAITING = "WAITING"
+OFF = "OFF"
+BLOCKED = "BLOCKED"
+UNAVAILABLE = "UNAVAILABLE"
+
+POLL_INTERVAL_SECONDS = 15.0
+UPBIT_META_TTL_SECONDS = 60.0
+BINANCE_NETWORK_TTL_SECONDS = 120.0
+BINANCE_EXCHANGE_INFO_TTL_SECONDS = 600.0
+LIGHTER_META_TTL_SECONDS = 120.0
+TOP_BOOK_CANDIDATES = 28
+MAX_LOGGED_SPIKES = 500
+MAX_JSONL_LINES = 2000
+RECORDER_MIN_NET_PCT = 0.50
+
+DEFAULT_SPIKES_PATH = Path(__file__).with_name("upbit_arb_spikes.jsonl")
+
+# Verified legitimate naming differences across Upbit vs Binance (audited 2026-12-29).
+KNOWN_IDENTITY_ALIASES: Dict[str, Tuple[str, str]] = {
+    "ADA": ("ada", "cardano"),
+    "AUCTION": ("bounce", "auction"),
+    "CKB": ("nervos", "ckb"),
+    "GMT": ("stepn", "green metaverse"),
+    "ONG": ("ong", "ontology gas"),
+}
+
+# Explicit hard-blocked symbol collisions observed in live exchange metadata.
+KNOWN_IDENTITY_COLLISIONS: Dict[str, str] = {
+    "AI": "Upbit KRW-AI is Gensyn while Binance AIUSDT is Sleepless AI",
+}
+
+_IDENTITY_STOPWORDS = frozenset(
+    {
+        "token",
+        "coin",
+        "network",
+        "protocol",
+        "finance",
+        "chain",
+        "dao",
+        "foundation",
+        "ecosystem",
+        "project",
+        "official",
+        "global",
+        "labs",
+        "world",
+        "money",
+        "cash",
+        "the",
+    }
+)
+
+
+def _finite(value: Any, default: Optional[float] = None) -> Optional[float]:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def _clamp(value: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, float(value)))
+
+
+def format_kst_iso(ts_ms: int) -> str:
+    dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).astimezone(KST)
+    return dt.strftime("%Y-%m-%d %H:%M:%S KST")
+
+
+def _normalize_name_tokens(name: str) -> List[str]:
+    cleaned = re.sub(r"[^a-z0-9 ]", " ", str(name or "").lower())
+    return [tok for tok in cleaned.split() if tok and tok not in _IDENTITY_STOPWORDS]
+
+
+def verify_token_identity(
+    symbol: str,
+    upbit_english_name: str,
+    binance_coin_name: str,
+) -> Tuple[bool, str]:
+    """Verify Upbit and Binance refer to the same underlying token.
+
+    Returns ``(is_match, reason)``. Fails closed when either side's name is
+    missing or disagrees without an audited alias.
+    """
+    sym = str(symbol or "").upper().strip()
+    up_raw = str(upbit_english_name or "").strip()
+    bn_raw = str(binance_coin_name or "").strip()
+
+    if sym in KNOWN_IDENTITY_COLLISIONS:
+        return False, KNOWN_IDENTITY_COLLISIONS[sym]
+
+    if not up_raw or not bn_raw:
+        return False, f"Missing token metadata (Upbit='{up_raw}', Binance='{bn_raw}')"
+
+    up_low = up_raw.lower()
+    bn_low = bn_raw.lower()
+    if sym in KNOWN_IDENTITY_ALIASES:
+        exp_up, exp_bn = KNOWN_IDENTITY_ALIASES[sym]
+        if exp_up in up_low and exp_bn in bn_low:
+            return True, f"Verified alias ({up_raw} = {bn_raw})"
+
+    tu = _normalize_name_tokens(up_raw)
+    tb = _normalize_name_tokens(bn_raw)
+    su = "".join(tu)
+    sb = "".join(tb)
+
+    if su and sb and (su == sb or su in sb or sb in su):
+        return True, f"Name match ({up_raw} / {bn_raw})"
+    if set(tu) & set(tb):
+        return True, f"Token match ({up_raw} / {bn_raw})"
+
+    return False, f"Name mismatch: Upbit '{up_raw}' != Binance '{bn_raw}'"
+
+
+@dataclass(frozen=True)
+class ArbStrategyConfig:
+    """User-controllable strategy conditions and fee assumptions."""
+
+    trade_size_usd: float = 1000.0
+    min_net_pct: float = 0.80
+    include_krw_to_usdt: bool = True
+    binance_spot_fee_bps: float = 10.0
+    upbit_spot_fee_bps: float = 5.0
+    use_max_withdraw_fee: bool = True
+    max_withdraw_fee_usd: float = 3.0
+    use_min_vol_krw_b: bool = False
+    min_vol_krw_b: float = 0.5
+    require_hedge_venue: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "trade_size_usd", _clamp(self.trade_size_usd, 50.0, 50000.0))
+        object.__setattr__(self, "min_net_pct", _clamp(self.min_net_pct, 0.0, 50.0))
+        object.__setattr__(self, "include_krw_to_usdt", bool(self.include_krw_to_usdt))
+        object.__setattr__(self, "binance_spot_fee_bps", _clamp(self.binance_spot_fee_bps, 0.0, 50.0))
+        object.__setattr__(self, "upbit_spot_fee_bps", _clamp(self.upbit_spot_fee_bps, 0.0, 25.0))
+        object.__setattr__(self, "use_max_withdraw_fee", bool(self.use_max_withdraw_fee))
+        object.__setattr__(self, "max_withdraw_fee_usd", _clamp(self.max_withdraw_fee_usd, 0.0, 100.0))
+        object.__setattr__(self, "use_min_vol_krw_b", bool(self.use_min_vol_krw_b))
+        object.__setattr__(self, "min_vol_krw_b", _clamp(self.min_vol_krw_b, 0.0, 1000.0))
+        object.__setattr__(self, "require_hedge_venue", bool(self.require_hedge_venue))
+
+
+def sweep_orderbook_vwap(
+    units: Sequence[Mapping[str, Any]],
+    side: str,
+    target_krw: float,
+) -> Dict[str, Any]:
+    """Compute exact L1-L15 Upbit VWAP for sweeping ``target_krw``.
+
+    ``side='sell'`` hits Upbit bids (selling coins into KRW).
+    ``side='buy'`` lifts Upbit asks (buying coins with KRW).
+    """
+    if not units or target_krw <= 0:
+        return {
+            "sufficient": False,
+            "vwap_krw": None,
+            "filled_krw": 0.0,
+            "available_krw": 0.0,
+            "levels_used": 0,
+            "best_bid": None,
+            "best_ask": None,
+            "spread_bps": None,
+        }
+
+    price_key = "bid_price" if side == "sell" else "ask_price"
+    size_key = "bid_size" if side == "sell" else "ask_size"
+
+    best_bid = _finite(units[0].get("bid_price"))
+    best_ask = _finite(units[0].get("ask_price"))
+    spread_bps: Optional[float] = None
+    if best_bid and best_ask and best_bid > 0 and best_ask >= best_bid:
+        mid = (best_bid + best_ask) / 2.0
+        spread_bps = (best_ask - best_bid) / mid * 10000.0
+
+    rem = float(target_krw)
+    tot_krw = 0.0
+    tot_qty = 0.0
+    avail_krw = 0.0
+    levels_used = 0
+
+    for unit in units:
+        px = _finite(unit.get(price_key))
+        sz = _finite(unit.get(size_key))
+        if not px or not sz or px <= 0 or sz <= 0:
+            continue
+        lvl_krw = px * sz
+        avail_krw += lvl_krw
+        if rem > 1e-6:
+            take = min(rem, lvl_krw)
+            tot_krw += take
+            tot_qty += take / px
+            rem -= take
+            levels_used += 1
+
+    sufficient = rem <= max(1.0, target_krw * 1e-6) and tot_qty > 0
+    vwap = (tot_krw / tot_qty) if tot_qty > 0 else None
+    return {
+        "sufficient": sufficient,
+        "vwap_krw": vwap,
+        "filled_krw": tot_krw,
+        "available_krw": avail_krw,
+        "levels_used": levels_used,
+        "best_bid": best_bid,
+        "best_ask": best_ask,
+        "spread_bps": spread_bps,
+    }
+
+
+_UPBIT_NET_ALIASES: Dict[str, str] = {
+    "ERC20": "ETH",
+    "ETH": "ETH",
+    "ARB": "ARBITRUM",
+    "ARBITRUM": "ARBITRUM",
+    "OP": "OPTIMISM",
+    "OPTIMISM": "OPTIMISM",
+    "BASE": "BASE",
+    "SOL": "SOL",
+    "SOLANA": "SOL",
+    "XRP": "XRP",
+    "TRX": "TRX",
+    "TRC20": "TRX",
+    "MATIC": "MATIC",
+    "POL": "MATIC",
+    "POLYGON": "MATIC",
+    "BTC": "BTC",
+    "AVAXC": "AVAXC",
+    "AVAX": "AVAXC",
+    "STARKNET": "STARKNET",
+    "STRK": "STARKNET",
+    "SUI": "SUI",
+    "APT": "APT",
+    "APTOS": "APT",
+    "TON": "TON",
+    "NEAR": "NEAR",
+    "ADA": "ADA",
+    "DOGE": "DOGE",
+    "DOT": "DOT",
+    "ATOM": "ATOM",
+    "XLM": "XLM",
+    "HBAR": "HBAR",
+    "ALGO": "ALGO",
+    "FIL": "FIL",
+    "FLOW": "FLOW",
+    "KAIA": "KAIA",
+    "KLAY": "KAIA",
+    "KAVA": "KAVA",
+    "BSC": "BSC",
+    "BEP20": "BSC",
+}
+
+# Upbit famously does not support Binance-proprietary/wrapped rails (BSC, OPBNB,
+# LIGHTNING, SEGWITBTC) for standard L1/ERC-20 tokens. Exclude them when public
+# Upbit wallet metadata omits explicit net_type unless no other rail exists.
+_UPBIT_UNLIKELY_RAILS = frozenset(
+    {"BSC", "OPBNB", "LIGHTNING", "SEGWITBTC", "MANTLE", "ZKSYNCERA", "MANTA", "SCROLL", "LINEA", "BLAST", "MODE"}
+)
+
+
+def _canonical_net(name: Any) -> str:
+    raw = re.sub(r"[^A-Z0-9]", "", str(name or "").upper())
+    return _UPBIT_NET_ALIASES.get(raw, raw)
+
+
+def select_cheapest_open_network(
+    networks: Sequence[Mapping[str, Any]],
+    coin_price_usd: float,
+    direction: str = "withdraw",
+    upbit_net_types: Optional[Iterable[str]] = None,
+) -> Dict[str, Any]:
+    """Pick the cheapest open Binance network compatible with Upbit deposits."""
+    flag_key = "withdrawEnable" if direction == "withdraw" else "depositEnable"
+    upbit_canon = {_canonical_net(n) for n in (upbit_net_types or []) if n}
+
+    open_nets: List[Dict[str, Any]] = []
+    for net in networks or []:
+        if not bool(net.get(flag_key)):
+            continue
+        net_name = str(net.get("network") or "").strip() or "UNKNOWN"
+        canon = _canonical_net(net_name)
+        fee_coin = _finite(net.get("withdrawFee"), 0.0) or 0.0
+        fee_usd = fee_coin * coin_price_usd if coin_price_usd > 0 else 0.0
+        open_nets.append(
+            {
+                "network": net_name,
+                "canon": canon,
+                "withdraw_fee_coin": fee_coin,
+                "withdraw_fee_usd": fee_usd,
+                "withdraw_min": _finite(net.get("withdrawMin"), 0.0) or 0.0,
+                "estimated_arrival_min": _finite(net.get("estimatedArrivalTime")),
+            }
+        )
+
+    if not open_nets:
+        return {
+            "open": False,
+            "network": None,
+            "network_verified": False,
+            "withdraw_fee_coin": None,
+            "withdraw_fee_usd": None,
+            "open_network_count": 0,
+            "open_networks": [],
+        }
+
+    verified = False
+    candidates = open_nets
+    if upbit_canon:
+        matched = [n for n in open_nets if n["canon"] in upbit_canon]
+        if matched:
+            candidates = matched
+            verified = True
+        else:
+            return {
+                "open": False,
+                "network": None,
+                "network_verified": True,
+                "withdraw_fee_coin": None,
+                "withdraw_fee_usd": None,
+                "open_network_count": 0,
+                "open_networks": [],
+            }
+    else:
+        non_unlikely = [n for n in open_nets if n["canon"] not in _UPBIT_UNLIKELY_RAILS]
+        if non_unlikely:
+            candidates = non_unlikely
+
+    candidates.sort(key=lambda item: (item["withdraw_fee_usd"], item["network"]))
+    best = candidates[0]
+    return {
+        "open": True,
+        "network": best["network"],
+        "network_verified": verified,
+        "withdraw_fee_coin": round(best["withdraw_fee_coin"], 8),
+        "withdraw_fee_usd": round(best["withdraw_fee_usd"], 4),
+        "open_network_count": len(candidates),
+        "open_networks": [item["network"] for item in candidates[:5]],
+    }
+
+
+def evaluate_market_opportunity(
+    *,
+    symbol: str,
+    market_meta: Mapping[str, Any],
+    upbit_ticker: Mapping[str, Any],
+    upbit_book_units: Optional[Sequence[Mapping[str, Any]]],
+    upbit_wallet_entries: Sequence[Mapping[str, Any]],
+    binance_spot_book: Mapping[str, Any],
+    binance_trading: bool,
+    binance_coin_meta: Optional[Mapping[str, Any]],
+    binance_futures_book: Optional[Mapping[str, Any]],
+    binance_premium: Optional[Mapping[str, Any]],
+    lighter_active: bool,
+    usdt_bid_krw: float,
+    usdt_ask_krw: float,
+    config: ArbStrategyConfig,
+) -> Optional[Dict[str, Any]]:
+    """Pure, deterministic evaluation of one Upbit KRW <-> Binance Spot market."""
+    bn_ask = _finite(binance_spot_book.get("askPrice"))
+    bn_bid = _finite(binance_spot_book.get("bidPrice"))
+    if not bn_ask or not bn_bid or bn_ask <= 0 or bn_bid <= 0:
+        return None
+    if usdt_bid_krw <= 0 or usdt_ask_krw <= 0:
+        return None
+
+    usdt_mid_krw = (usdt_bid_krw + usdt_ask_krw) / 2.0
+    ref_usdt_krw = usdt_ask_krw if config.include_krw_to_usdt else usdt_mid_krw
+    target_krw = config.trade_size_usd * ref_usdt_krw
+
+    up_en = str(market_meta.get("english_name") or "").strip()
+    up_ko = str(market_meta.get("korean_name") or "").strip()
+    market_event = market_meta.get("market_event") or {}
+    up_warning = bool(market_event.get("warning"))
+    caution_map = market_event.get("caution") or {}
+    active_cautions = [k for k, v in caution_map.items() if v]
+
+    bn_name = str((binance_coin_meta or {}).get("name") or "").strip()
+    id_ok, id_reason = verify_token_identity(symbol, up_en, bn_name)
+
+    # Upbit wallet safeguard (working + normal block state)
+    upbit_working_nets: List[str] = []
+    if upbit_wallet_entries:
+        working_entries = [
+            e
+            for e in upbit_wallet_entries
+            if str(e.get("wallet_state") or "").lower() == "working"
+            and str(e.get("block_state") or "normal").lower() in {"normal", "active", ""}
+        ]
+        wallet_ok = bool(working_entries)
+        upbit_working_nets = [
+            str(e.get("net_type") or "").strip()
+            for e in working_entries
+            if str(e.get("net_type") or "").strip()
+        ]
+        states_seen = sorted(
+            {
+                str(e.get("wallet_state") or "unknown")
+                for e in upbit_wallet_entries
+            }
+        )
+        wallet_msgs = [str(e.get("message") or "").strip() for e in upbit_wallet_entries if str(e.get("message") or "").strip()]
+        wallet_state_label = ",".join(states_seen)
+        wallet_reason = wallet_msgs[0] if wallet_msgs else wallet_state_label
+    else:
+        wallet_ok = False
+        wallet_state_label = "unavailable"
+        wallet_reason = "No Upbit wallet status entry"
+
+    # Binance withdrawal safeguard & cheapest Upbit-compatible network fee
+    bn_networks = (binance_coin_meta or {}).get("networkList") or []
+    net_info = select_cheapest_open_network(
+        bn_networks,
+        bn_ask,
+        direction="withdraw",
+        upbit_net_types=upbit_working_nets or None,
+    )
+    bn_dep_info = select_cheapest_open_network(
+        bn_networks,
+        bn_bid,
+        direction="deposit",
+        upbit_net_types=upbit_working_nets or None,
+    )
+
+    # Upbit price / L1-L15 sweep (or ticker fallback if book was not in top-N)
+    used_book = bool(upbit_book_units)
+    if used_book and upbit_book_units is not None:
+        sell_sweep = sweep_orderbook_vwap(upbit_book_units, "sell", target_krw)
+        buy_sweep = sweep_orderbook_vwap(upbit_book_units, "buy", target_krw)
+        up_sell_vwap = sell_sweep["vwap_krw"]
+        up_buy_vwap = buy_sweep["vwap_krw"]
+        depth_ok = bool(sell_sweep["sufficient"])
+        up_avail_usd = sell_sweep["available_krw"] / usdt_mid_krw
+        up_spread_bps = sell_sweep["spread_bps"]
+        levels_used = sell_sweep["levels_used"]
+    else:
+        last_px = _finite(upbit_ticker.get("trade_price"))
+        up_sell_vwap = last_px
+        up_buy_vwap = last_px
+        depth_ok = False
+        up_avail_usd = 0.0
+        up_spread_bps = None
+        levels_used = 0
+
+    if not up_sell_vwap or up_sell_vwap <= 0:
+        return None
+
+    vol_24h_krw = _finite(upbit_ticker.get("acc_trade_price_24h"), 0.0) or 0.0
+    vol_24h_krw_b = vol_24h_krw / 1e9
+
+    # Forward arb economics: Buy Binance Spot -> Transfer -> Sell Upbit KRW [-> Buy Upbit USDT]
+    gross_pct = ((up_sell_vwap / ref_usdt_krw) / bn_ask - 1.0) * 100.0
+    repat_fee_bps = config.upbit_spot_fee_bps if config.include_krw_to_usdt else 0.0
+    trade_fee_bps = config.binance_spot_fee_bps + config.upbit_spot_fee_bps + repat_fee_bps
+    trade_fee_pct = trade_fee_bps / 100.0
+    withdraw_fee_usd = net_info["withdraw_fee_usd"] if net_info["open"] else None
+    withdraw_fee_pct = (withdraw_fee_usd / config.trade_size_usd * 100.0) if withdraw_fee_usd is not None else 0.0
+    net_pct = gross_pct - trade_fee_pct - withdraw_fee_pct
+    net_usd = config.trade_size_usd * (net_pct / 100.0)
+
+    # Reverse arb reference: Buy Upbit KRW -> Transfer -> Sell Binance Spot
+    rev_gross_pct: Optional[float] = None
+    rev_net_pct: Optional[float] = None
+    if up_buy_vwap and up_buy_vwap > 0:
+        rev_ref_krw = usdt_bid_krw if config.include_krw_to_usdt else usdt_mid_krw
+        rev_gross_pct = (bn_bid / (up_buy_vwap / rev_ref_krw) - 1.0) * 100.0
+        rev_net_pct = rev_gross_pct - trade_fee_pct
+
+    # Short-hedge venue & futures funding telemetry (separates backwardation from spot premium)
+    has_bn_fut = bool(binance_futures_book and _finite(binance_futures_book.get("bidPrice"), 0.0))
+    if lighter_active:
+        hedge_venue = "LIGHTER_0BP"
+    elif has_bn_fut:
+        hedge_venue = "BINANCE_FUT"
+    else:
+        hedge_venue = "NONE"
+
+    bn_funding_8h_pct: Optional[float] = None
+    bn_fut_basis_pct: Optional[float] = None
+    if binance_premium:
+        fr = _finite(binance_premium.get("lastFundingRate"))
+        if fr is not None:
+            bn_funding_8h_pct = fr * 100.0
+    if binance_futures_book:
+        fb = _finite(binance_futures_book.get("bidPrice"))
+        if fb and fb > 0:
+            bn_fut_basis_pct = (fb / bn_ask - 1.0) * 100.0
+
+    # 1. Execution Safeguards (hard gates, never optional strategy toggles)
+    safeguards = {
+        "binance_trading": {
+            "status": PASS if binance_trading else BLOCKED,
+            "detail": "TRADING" if binance_trading else "Not active TRADING on Binance Spot",
+        },
+        "identity_match": {
+            "status": PASS if id_ok else BLOCKED,
+            "detail": id_reason,
+        },
+        "upbit_wallet_working": {
+            "status": PASS if wallet_ok else BLOCKED,
+            "detail": f"{wallet_state_label}" + (f" ({wallet_reason})" if wallet_reason and wallet_reason != wallet_state_label else ""),
+        },
+        "upbit_no_warning": {
+            "status": PASS if not up_warning else BLOCKED,
+            "detail": "Clean" if not up_warning else "Upbit 유의종목 warning active",
+        },
+        "binance_withdraw_open": {
+            "status": PASS if net_info["open"] else BLOCKED,
+            "detail": (
+                f"{net_info['network']} (${net_info['withdraw_fee_usd']:.2f})"
+                if net_info["open"]
+                else "No enabled Binance withdrawal network"
+            ),
+        },
+        "depth_sufficient": {
+            "status": PASS if depth_ok else (BLOCKED if used_book else UNAVAILABLE),
+            "detail": (
+                f"L15 depth ${up_avail_usd:,.0f} ({levels_used} lvls)"
+                if used_book
+                else "Not in top-30 book sweep"
+            ),
+        },
+    }
+    blocking_safeguards = [
+        key for key, item in safeguards.items() if item["status"] != PASS
+    ]
+    all_safeguards_pass = len(blocking_safeguards) == 0
+
+    # 2. User-Controllable Strategy Conditions
+    cond_net = PASS if net_pct >= config.min_net_pct else WAITING
+    if not config.use_max_withdraw_fee:
+        cond_gas = OFF
+    elif withdraw_fee_usd is None:
+        cond_gas = WAITING
+    else:
+        cond_gas = PASS if withdraw_fee_usd <= config.max_withdraw_fee_usd else WAITING
+
+    if not config.use_min_vol_krw_b:
+        cond_vol = OFF
+    else:
+        cond_vol = PASS if vol_24h_krw_b >= config.min_vol_krw_b else WAITING
+
+    if not config.require_hedge_venue:
+        cond_hedge = OFF
+    else:
+        cond_hedge = PASS if hedge_venue != "NONE" else WAITING
+
+    conditions = {
+        "min_net_pct": {
+            "status": cond_net,
+            "value": round(net_pct, 3),
+            "threshold": config.min_net_pct,
+        },
+        "max_withdraw_fee_usd": {
+            "status": cond_gas,
+            "value": None if withdraw_fee_usd is None else round(withdraw_fee_usd, 3),
+            "threshold": config.max_withdraw_fee_usd,
+        },
+        "min_vol_krw_b": {
+            "status": cond_vol,
+            "value": round(vol_24h_krw_b, 2),
+            "threshold": config.min_vol_krw_b,
+        },
+        "require_hedge_venue": {
+            "status": cond_hedge,
+            "value": hedge_venue,
+            "threshold": "LIGHTER_0BP or BINANCE_FUT",
+        },
+    }
+
+    strategy_conditions_pass = all(
+        item["status"] in {PASS, OFF} for item in conditions.values()
+    )
+    alert_qualified = all_safeguards_pass and strategy_conditions_pass
+
+    return {
+        "symbol": symbol,
+        "market": f"KRW-{symbol}",
+        "upbit_en": up_en,
+        "upbit_ko": up_ko,
+        "binance_name": bn_name,
+        "vol_24h_krw_b": round(vol_24h_krw_b, 2),
+        "used_orderbook": used_book,
+        "upbit_vwap_krw": round(up_sell_vwap, 6),
+        "upbit_spread_bps": None if up_spread_bps is None else round(up_spread_bps, 2),
+        "upbit_l15_depth_usd": round(up_avail_usd, 1),
+        "upbit_levels_used": levels_used,
+        "binance_ask_usd": bn_ask,
+        "binance_bid_usd": bn_bid,
+        "gross_pct": round(gross_pct, 3),
+        "trade_fee_pct": round(trade_fee_pct, 3),
+        "withdraw_fee_usd": None if withdraw_fee_usd is None else round(withdraw_fee_usd, 3),
+        "withdraw_fee_pct": round(withdraw_fee_pct, 3),
+        "net_pct": round(net_pct, 3),
+        "net_usd": round(net_usd, 2),
+        "rev_gross_pct": None if rev_gross_pct is None else round(rev_gross_pct, 3),
+        "rev_net_pct": None if rev_net_pct is None else round(rev_net_pct, 3),
+        "cheapest_network": net_info["network"],
+        "network_verified": bool(net_info.get("network_verified")),
+        "open_networks": net_info["open_networks"],
+        "binance_deposit_open": bn_dep_info["open"],
+        "wallet_state": wallet_state_label,
+        "warning": up_warning,
+        "cautions": active_cautions,
+        "hedge_venue": hedge_venue,
+        "bn_funding_8h_pct": None if bn_funding_8h_pct is None else round(bn_funding_8h_pct, 4),
+        "bn_fut_basis_pct": None if bn_fut_basis_pct is None else round(bn_fut_basis_pct, 3),
+        "safeguards": safeguards,
+        "blocking_safeguards": blocking_safeguards,
+        "all_safeguards_pass": all_safeguards_pass,
+        "conditions": conditions,
+        "strategy_conditions_pass": strategy_conditions_pass,
+        "alert_qualified": alert_qualified,
+    }
+
+
+class SpikeRecorder:
+    """Tracks position-independent lifecycles of verified open-wallet spikes."""
+
+    def __init__(
+        self,
+        storage_path: Optional[Path] = DEFAULT_SPIKES_PATH,
+        min_net_pct: float = RECORDER_MIN_NET_PCT,
+    ) -> None:
+        self.storage_path = storage_path
+        self.min_net_pct = float(min_net_pct)
+        self.active: Dict[str, Dict[str, Any]] = {}
+        self.history: List[Dict[str, Any]] = []
+        self._load_history()
+
+    def _load_history(self) -> None:
+        if not self.storage_path or not self.storage_path.exists():
+            return
+        rows: List[Dict[str, Any]] = []
+        try:
+            with self.storage_path.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(parsed, dict) and parsed.get("symbol"):
+                        rows.append(parsed)
+        except OSError as exc:
+            logger.warning("Failed to load Upbit arb spike log %s: %s", self.storage_path, exc)
+            return
+        self.history = rows[-MAX_LOGGED_SPIKES:]
+
+    def _persist_closed(self, event: Dict[str, Any]) -> None:
+        if not self.storage_path:
+            return
+        try:
+            self.storage_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.storage_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(event, ensure_ascii=False) + "\n")
+            # Compact file when it exceeds MAX_JSONL_LINES
+            lines = self.storage_path.read_text(encoding="utf-8").splitlines()
+            if len(lines) > MAX_JSONL_LINES:
+                trimmed = lines[-MAX_LOGGED_SPIKES:]
+                tmp = self.storage_path.with_suffix(".jsonl.tmp")
+                tmp.write_text("\n".join(trimmed) + "\n", encoding="utf-8")
+                os.replace(tmp, self.storage_path)
+        except OSError as exc:
+            logger.warning("Failed to persist Upbit arb spike event: %s", exc)
+
+    def update(self, rows: Sequence[Mapping[str, Any]], now_ms: int) -> List[Dict[str, Any]]:
+        """Update active/closed spike lifecycles from the latest evaluated scan.
+
+        Returns list of newly opened spike events in this tick.
+        """
+        newly_opened: List[Dict[str, Any]] = []
+        qualifying_by_sym: Dict[str, Mapping[str, Any]] = {}
+        for row in rows:
+            if row.get("all_safeguards_pass") and float(row.get("net_pct") or -999.0) >= self.min_net_pct:
+                qualifying_by_sym[str(row["symbol"])] = row
+
+        # Close spikes that are no longer qualifying
+        ended_syms = [sym for sym in list(self.active.keys()) if sym not in qualifying_by_sym]
+        for sym in ended_syms:
+            ev = self.active.pop(sym)
+            ev["ended_at_ms"] = now_ms
+            ev["ended_at_kst"] = format_kst_iso(now_ms)
+            ev["duration_sec"] = max(0, int(round((now_ms - int(ev["started_at_ms"])) / 1000.0)))
+            ev["status"] = "CLOSED"
+            self.history.append(ev)
+            if len(self.history) > MAX_LOGGED_SPIKES:
+                self.history = self.history[-MAX_LOGGED_SPIKES:]
+            self._persist_closed(ev)
+
+        # Open or extend active spikes
+        for sym, row in qualifying_by_sym.items():
+            net_pct = float(row["net_pct"])
+            net_usd = float(row["net_usd"])
+            if sym not in self.active:
+                ev = {
+                    "id": f"{sym}:{now_ms}",
+                    "symbol": sym,
+                    "market": row["market"],
+                    "upbit_en": row["upbit_en"],
+                    "status": "ACTIVE",
+                    "started_at_ms": now_ms,
+                    "started_at_kst": format_kst_iso(now_ms),
+                    "last_seen_at_ms": now_ms,
+                    "ended_at_ms": None,
+                    "ended_at_kst": None,
+                    "duration_sec": 0,
+                    "samples": 1,
+                    "entry_net_pct": round(net_pct, 3),
+                    "peak_net_pct": round(net_pct, 3),
+                    "peak_net_usd": round(net_usd, 2),
+                    "last_net_pct": round(net_pct, 3),
+                    "last_net_usd": round(net_usd, 2),
+                    "gross_pct": row["gross_pct"],
+                    "cheapest_network": row["cheapest_network"],
+                    "withdraw_fee_usd": row["withdraw_fee_usd"],
+                    "hedge_venue": row["hedge_venue"],
+                    "bn_funding_8h_pct": row["bn_funding_8h_pct"],
+                    "upbit_vwap_krw": row["upbit_vwap_krw"],
+                    "binance_ask_usd": row["binance_ask_usd"],
+                    "upbit_l15_depth_usd": row["upbit_l15_depth_usd"],
+                }
+                self.active[sym] = ev
+                newly_opened.append(ev)
+            else:
+                ev = self.active[sym]
+                ev["last_seen_at_ms"] = now_ms
+                ev["duration_sec"] = max(0, int(round((now_ms - int(ev["started_at_ms"])) / 1000.0)))
+                ev["samples"] = int(ev.get("samples", 0)) + 1
+                ev["last_net_pct"] = round(net_pct, 3)
+                ev["last_net_usd"] = round(net_usd, 2)
+                if net_pct > float(ev["peak_net_pct"]):
+                    ev["peak_net_pct"] = round(net_pct, 3)
+                    ev["peak_net_usd"] = round(net_usd, 2)
+                    ev["upbit_vwap_krw"] = row["upbit_vwap_krw"]
+                    ev["binance_ask_usd"] = row["binance_ask_usd"]
+                    ev["gross_pct"] = row["gross_pct"]
+                ev["cheapest_network"] = row["cheapest_network"]
+                ev["withdraw_fee_usd"] = row["withdraw_fee_usd"]
+                ev["hedge_venue"] = row["hedge_venue"]
+                ev["bn_funding_8h_pct"] = row["bn_funding_8h_pct"]
+
+        return newly_opened
+
+
+def _http_get_json(url: str, timeout: float = 12.0) -> Any:
+    ctx = ssl.create_default_context()
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "SKHynix-UpbitArbScanner/1.0",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+class UpbitArbScanner:
+    """24/7 read-only background scanner for Upbit KRW <-> Binance open-wallet arbs."""
+
+    def __init__(
+        self,
+        storage_path: Optional[Path] = DEFAULT_SPIKES_PATH,
+        poll_interval_seconds: float = POLL_INTERVAL_SECONDS,
+    ) -> None:
+        self.poll_interval_seconds = float(poll_interval_seconds)
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self.recorder = SpikeRecorder(storage_path=storage_path)
+
+        # Cached metadata
+        self._upbit_markets: Dict[str, Dict[str, Any]] = {}
+        self._upbit_wallets: Dict[str, List[Dict[str, Any]]] = {}
+        self._binance_trading_syms: set[str] = set()
+        self._binance_coins: Dict[str, Dict[str, Any]] = {}
+        self._lighter_active_syms: set[str] = set()
+
+        self._upbit_meta_at = 0.0
+        self._binance_net_at = 0.0
+        self._binance_exinfo_at = 0.0
+        self._lighter_meta_at = 0.0
+
+        # Latest raw poll cache (allows instant client-side threshold/size re-evaluation)
+        self._last_raw: Optional[Dict[str, Any]] = None
+        self._last_scan_ms: int = 0
+        self._last_scan_duration_ms: int = 0
+        self._scan_count: int = 0
+        self._last_error: str = ""
+        self._connected: bool = False
+        self._wallet_source: str = "ccx.upbit.com/api/v1/status/wallet"
+
+    def _fetch_upbit_wallets(self) -> Tuple[List[Dict[str, Any]], str]:
+        """Fetch read-only Upbit wallet statuses, preferring authenticated /v1/status/wallet for exact net_type."""
+        try:
+            from .config import config as app_config
+            import uuid
+            import jwt as pyjwt
+
+            ak = getattr(app_config, "UPBIT_ACCESS_KEY", "") or ""
+            sk = getattr(app_config, "UPBIT_SECRET_KEY", "") or ""
+            if ak and sk:
+                token = pyjwt.encode({"access_key": ak, "nonce": str(uuid.uuid4())}, sk, algorithm="HS256")
+                if isinstance(token, bytes):
+                    token = token.decode("utf-8")
+                ctx = ssl.create_default_context()
+                req = urllib.request.Request(
+                    "https://api.upbit.com/v1/status/wallet",
+                    headers={
+                        "Accept": "application/json",
+                        "Authorization": f"Bearer {token}",
+                        "User-Agent": "SKHynix-UpbitArbScanner/1.0",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=10.0, context=ctx) as resp:
+                    rows = json.loads(resp.read().decode("utf-8"))
+                if isinstance(rows, list) and rows:
+                    return rows, "api.upbit.com/v1/status/wallet (verified net_type)"
+        except Exception as exc:
+            logger.debug("UpbitArbScanner auth wallet status unavailable, using public feed: %s", exc)
+        rows = _http_get_json("https://ccx.upbit.com/api/v1/status/wallet")
+        return (rows if isinstance(rows, list) else []), "ccx.upbit.com/api/v1/status/wallet (public, no-BSC heuristic)"
+
+    def _refresh_slow_metadata(self, now_mono: float) -> None:
+        if now_mono - self._upbit_meta_at >= UPBIT_META_TTL_SECONDS or not self._upbit_markets:
+            mkts = _http_get_json("https://api.upbit.com/v1/market/all?is_details=true")
+            parsed_mkts: Dict[str, Dict[str, Any]] = {}
+            for row in mkts or []:
+                m = str(row.get("market") or "")
+                if m.startswith("KRW-"):
+                    parsed_mkts[m[4:]] = row
+            if parsed_mkts:
+                self._upbit_markets = parsed_mkts
+
+            wallets, wallet_src = self._fetch_upbit_wallets()
+            parsed_wallets: Dict[str, List[Dict[str, Any]]] = {}
+            for row in wallets or []:
+                cur = str(row.get("currency") or "").upper()
+                if cur:
+                    parsed_wallets.setdefault(cur, []).append(row)
+            if parsed_wallets:
+                self._upbit_wallets = parsed_wallets
+                self._wallet_source = wallet_src
+            self._upbit_meta_at = now_mono
+
+        if now_mono - self._binance_exinfo_at >= BINANCE_EXCHANGE_INFO_TTL_SECONDS or not self._binance_trading_syms:
+            info = _http_get_json("https://api.binance.com/api/v3/exchangeInfo?permissions=SPOT", timeout=20.0)
+            trading = {
+                str(s["symbol"])[:-4]
+                for s in (info.get("symbols") or [])
+                if str(s.get("status") or "") == "TRADING" and str(s.get("symbol") or "").endswith("USDT")
+            }
+            if trading:
+                self._binance_trading_syms = trading
+            self._binance_exinfo_at = now_mono
+
+        if now_mono - self._binance_net_at >= BINANCE_NETWORK_TTL_SECONDS or not self._binance_coins:
+            bapi = _http_get_json(
+                "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll",
+                timeout=15.0,
+            )
+            coins: Dict[str, Dict[str, Any]] = {}
+            for row in (bapi.get("data") or []):
+                coin = str(row.get("coin") or "").upper()
+                if coin:
+                    coins[coin] = {
+                        "name": row.get("name") or "",
+                        "networkList": [
+                            {
+                                "network": n.get("network"),
+                                "withdrawEnable": bool(n.get("withdrawEnable")),
+                                "depositEnable": bool(n.get("depositEnable")),
+                                "withdrawFee": n.get("withdrawFee"),
+                                "withdrawMin": n.get("withdrawMin"),
+                                "estimatedArrivalTime": n.get("estimatedArrivalTime"),
+                            }
+                            for n in (row.get("networkList") or [])
+                        ],
+                    }
+            if coins:
+                self._binance_coins = coins
+            self._binance_net_at = now_mono
+
+        if now_mono - self._lighter_meta_at >= LIGHTER_META_TTL_SECONDS or not self._lighter_active_syms:
+            try:
+                obd = _http_get_json("https://mainnet.zklighter.elliot.ai/api/v1/orderBookDetails", timeout=12.0)
+                active_lt = {
+                    str(d.get("symbol") or "").upper()
+                    for d in (obd.get("order_book_details") or [])
+                    if str(d.get("status") or "") == "active"
+                }
+                if active_lt:
+                    self._lighter_active_syms = active_lt
+                self._lighter_meta_at = now_mono
+            except Exception as exc:
+                logger.warning("UpbitArbScanner Lighter metadata refresh skipped: %s", exc)
+
+    def poll_once(self) -> Dict[str, Any]:
+        """Run one full two-stage poll synchronously (safe for thread or CLI smoke test)."""
+        t0 = time.monotonic()
+        self._refresh_slow_metadata(t0)
+
+        # Stage 1: Fast global quotes across all overlapping Upbit KRW x Binance Spot markets
+        bn_spot_rows = _http_get_json("https://api.binance.com/api/v3/ticker/bookTicker")
+        bn_spot = {
+            str(r["symbol"])[:-4]: r
+            for r in (bn_spot_rows or [])
+            if str(r.get("symbol") or "").endswith("USDT")
+        }
+
+        try:
+            bn_fut_rows = _http_get_json("https://fapi.binance.com/fapi/v1/ticker/bookTicker")
+            bn_fut = {
+                str(r["symbol"])[:-4]: r
+                for r in (bn_fut_rows or [])
+                if str(r.get("symbol") or "").endswith("USDT")
+            }
+            bn_prem_rows = _http_get_json("https://fapi.binance.com/fapi/v1/premiumIndex")
+            bn_prem = {
+                str(r["symbol"])[:-4]: r
+                for r in (bn_prem_rows or [])
+                if str(r.get("symbol") or "").endswith("USDT")
+            }
+        except Exception as exc:
+            logger.warning("UpbitArbScanner Binance futures enrichment failed: %s", exc)
+            bn_fut, bn_prem = {}, {}
+
+        overlap_syms = sorted(
+            sym
+            for sym in self._upbit_markets
+            if sym != "USDT" and sym in bn_spot
+        )
+        up_markets_query = ["KRW-USDT"] + [f"KRW-{sym}" for sym in overlap_syms]
+        up_tickers: Dict[str, Dict[str, Any]] = {}
+        for idx in range(0, len(up_markets_query), 80):
+            chunk = up_markets_query[idx : idx + 80]
+            rows = _http_get_json("https://api.upbit.com/v1/ticker?markets=" + ",".join(chunk))
+            for r in rows or []:
+                m = str(r.get("market") or "")
+                if m.startswith("KRW-"):
+                    up_tickers[m[4:]] = r
+            if idx + 80 < len(up_markets_query):
+                time.sleep(0.12)
+
+        usdt_tk = up_tickers.get("USDT") or {}
+        usdt_ref = _finite(usdt_tk.get("trade_price"), 0.0) or 0.0
+        if usdt_ref <= 0:
+            raise RuntimeError("KRW-USDT price unavailable from Upbit")
+
+        # Rank candidates for L1-L15 order-book sweep: always include active spikes,
+        # top positive open-wallet raw spreads, plus top raw blocked spreads for transparent audit.
+        raw_ranked: List[Tuple[float, str]] = []
+        raw_blocked_ranked: List[Tuple[float, str]] = []
+        for sym in overlap_syms:
+            tk = up_tickers.get(sym)
+            bs = bn_spot.get(sym)
+            if not tk or not bs:
+                continue
+            up_px = _finite(tk.get("trade_price"), 0.0) or 0.0
+            bn_ask = _finite(bs.get("askPrice"), 0.0) or 0.0
+            if up_px <= 0 or bn_ask <= 0:
+                continue
+            raw_pct = ((up_px / usdt_ref) / bn_ask - 1.0) * 100.0
+            is_trading = sym in self._binance_trading_syms
+            id_ok, _ = verify_token_identity(
+                sym,
+                str(self._upbit_markets.get(sym, {}).get("english_name") or ""),
+                str(self._binance_coins.get(sym, {}).get("name") or ""),
+            )
+            wallet_ok = any(
+                str(w.get("wallet_state") or "").lower() == "working"
+                for w in self._upbit_wallets.get(sym, [])
+            )
+            warn = bool((self._upbit_markets.get(sym, {}).get("market_event") or {}).get("warning"))
+            if is_trading and id_ok and wallet_ok and not warn:
+                raw_ranked.append((raw_pct, sym))
+            elif is_trading:
+                raw_blocked_ranked.append((raw_pct, sym))
+
+        raw_ranked.sort(reverse=True)
+        raw_blocked_ranked.sort(reverse=True)
+
+        book_syms: List[str] = ["USDT"]
+        with self._lock:
+            for active_sym in self.recorder.active:
+                if active_sym not in book_syms:
+                    book_syms.append(active_sym)
+        for _, sym in raw_ranked[: TOP_BOOK_CANDIDATES - 6]:
+            if sym not in book_syms:
+                book_syms.append(sym)
+        for _, sym in raw_blocked_ranked[:6]:
+            if sym not in book_syms:
+                book_syms.append(sym)
+        # Always include major benchmarks for quick sanity checks
+        for bench in ("BTC", "ETH", "XRP", "SOL"):
+            if bench in overlap_syms and bench not in book_syms and len(book_syms) < 35:
+                book_syms.append(bench)
+
+        # Stage 2: Single Upbit L1-L15 order-book fetch for all top candidates
+        ob_rows = _http_get_json(
+            "https://api.upbit.com/v1/orderbook?markets=" + ",".join(f"KRW-{s}" for s in book_syms)
+        )
+        up_books: Dict[str, List[Dict[str, Any]]] = {}
+        for ob in ob_rows or []:
+            m = str(ob.get("market") or "")
+            if m.startswith("KRW-"):
+                up_books[m[4:]] = list(ob.get("orderbook_units") or [])
+
+        usdt_units = up_books.get("USDT") or []
+        if not usdt_units:
+            raise RuntimeError("KRW-USDT orderbook unavailable from Upbit")
+        usdt_bid_krw = _finite(usdt_units[0].get("bid_price"), usdt_ref) or usdt_ref
+        usdt_ask_krw = _finite(usdt_units[0].get("ask_price"), usdt_ref) or usdt_ref
+
+        now_ms = int(time.time() * 1000)
+        elapsed_ms = int(round((time.monotonic() - t0) * 1000))
+
+        raw_state = {
+            "timestamp_ms": now_ms,
+            "scan_duration_ms": elapsed_ms,
+            "usdt_bid_krw": usdt_bid_krw,
+            "usdt_ask_krw": usdt_ask_krw,
+            "overlap_syms": overlap_syms,
+            "upbit_markets": dict(self._upbit_markets),
+            "upbit_wallets": dict(self._upbit_wallets),
+            "upbit_tickers": up_tickers,
+            "upbit_books": up_books,
+            "binance_spot": bn_spot,
+            "binance_trading_syms": set(self._binance_trading_syms),
+            "binance_coins": dict(self._binance_coins),
+            "binance_fut": bn_fut,
+            "binance_prem": bn_prem,
+            "lighter_active_syms": set(self._lighter_active_syms),
+        }
+
+        # Evaluate canonical $1,000 config to update the 24/7 spike lifecycle recorder
+        canonical_rows = self._evaluate_raw(raw_state, ArbStrategyConfig())
+        with self._lock:
+            self._last_raw = raw_state
+            self._last_scan_ms = now_ms
+            self._last_scan_duration_ms = elapsed_ms
+            self._scan_count += 1
+            self._last_error = ""
+            self._connected = True
+            self.recorder.update(canonical_rows, now_ms)
+
+        return self.snapshot(ArbStrategyConfig(), now_ms=now_ms)
+
+    def _evaluate_raw(
+        self,
+        raw: Mapping[str, Any],
+        config: ArbStrategyConfig,
+    ) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        up_markets = raw["upbit_markets"]
+        up_wallets = raw["upbit_wallets"]
+        up_tickers = raw["upbit_tickers"]
+        up_books = raw["upbit_books"]
+        bn_spot = raw["binance_spot"]
+        bn_trading = raw["binance_trading_syms"]
+        bn_coins = raw["binance_coins"]
+        bn_fut = raw["binance_fut"]
+        bn_prem = raw["binance_prem"]
+        lt_active = raw["lighter_active_syms"]
+        usdt_bid = float(raw["usdt_bid_krw"])
+        usdt_ask = float(raw["usdt_ask_krw"])
+
+        for sym in raw["overlap_syms"]:
+            tk = up_tickers.get(sym)
+            bs = bn_spot.get(sym)
+            if not tk or not bs:
+                continue
+            item = evaluate_market_opportunity(
+                symbol=sym,
+                market_meta=up_markets.get(sym, {}),
+                upbit_ticker=tk,
+                upbit_book_units=up_books.get(sym),
+                upbit_wallet_entries=up_wallets.get(sym, []),
+                binance_spot_book=bs,
+                binance_trading=(sym in bn_trading),
+                binance_coin_meta=bn_coins.get(sym),
+                binance_futures_book=bn_fut.get(sym),
+                binance_premium=bn_prem.get(sym),
+                lighter_active=(sym in lt_active),
+                usdt_bid_krw=usdt_bid,
+                usdt_ask_krw=usdt_ask,
+                config=config,
+            )
+            if item is not None:
+                rows.append(item)
+        return rows
+
+    def snapshot(
+        self,
+        config: Optional[ArbStrategyConfig] = None,
+        *,
+        show_blocked: bool = True,
+        limit: int = 40,
+        now_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Return a JSON-safe snapshot evaluated dynamically against ``config``."""
+        cfg = config or ArbStrategyConfig()
+        ts_now = int(now_ms if now_ms is not None else time.time() * 1000)
+
+        with self._lock:
+            raw = self._last_raw
+            last_scan_ms = self._last_scan_ms
+            scan_duration_ms = self._last_scan_duration_ms
+            scan_count = self._scan_count
+            last_error = self._last_error
+            connected = self._connected
+            active_spikes = [dict(v) for v in self.recorder.active.values()]
+            history_spikes = [dict(v) for v in reversed(self.recorder.history[-100:])]
+
+        if raw is None:
+            return {
+                "ok": not bool(last_error),
+                "read_only": True,
+                "connected": connected,
+                "error": last_error or "Warming up initial Upbit/Binance scan...",
+                "server_time_ms": ts_now,
+                "server_time_kst": format_kst_iso(ts_now),
+                "last_scan_ms": last_scan_ms,
+                "last_scan_kst": format_kst_iso(last_scan_ms) if last_scan_ms else None,
+                "data_age_ms": None,
+                "scan_duration_ms": scan_duration_ms,
+                "scan_count": scan_count,
+                "config": asdict(cfg),
+                "usdt_krw": None,
+                "summary": {
+                    "overlap_total": 0,
+                    "active_binance_trading": 0,
+                    "open_wallet_book_swept": 0,
+                    "alert_qualified": 0,
+                    "blocked_count": 0,
+                    "active_spikes_count": len(active_spikes),
+                    "logged_spikes_count": len(history_spikes),
+                },
+                "open_opportunities": [],
+                "blocked_audit": [],
+                "active_spikes": active_spikes,
+                "spike_history": history_spikes,
+            }
+
+        evaluated = self._evaluate_raw(raw, cfg)
+        active_trading_rows = [r for r in evaluated if r["safeguards"]["binance_trading"]["status"] == PASS]
+
+        # Open-wallet rows (all safeguards pass, exact L15 orderbook swept)
+        open_rows = [r for r in active_trading_rows if r["all_safeguards_pass"]]
+        open_rows.sort(key=lambda r: (-float(r["net_pct"]), -float(r["vol_24h_krw_b"])))
+
+        # Blocked audit rows: active Binance trading markets that failed a hard safeguard
+        # (identity collision like AI, suspended wallet like 0G/KAVA/CVC, warning, or thin depth),
+        # prioritizing high gross % so false alarms are explicitly explained!
+        blocked_rows = [
+            r
+            for r in active_trading_rows
+            if not r["all_safeguards_pass"]
+            and not (r["blocking_safeguards"] == ["depth_sufficient"] and not r["used_orderbook"])
+        ]
+        blocked_rows.sort(key=lambda r: (-float(r["gross_pct"]), r["symbol"]))
+
+        qualified_count = sum(1 for r in open_rows if r["alert_qualified"])
+        active_spikes.sort(key=lambda s: -float(s.get("peak_net_pct") or 0.0))
+
+        usdt_bid = float(raw["usdt_bid_krw"])
+        usdt_ask = float(raw["usdt_ask_krw"])
+        usdt_mid = (usdt_bid + usdt_ask) / 2.0
+        usdt_spr_bps = (usdt_ask - usdt_bid) / usdt_mid * 10000.0 if usdt_mid > 0 else 0.0
+
+        return {
+            "ok": True,
+            "read_only": True,
+            "connected": connected,
+            "error": last_error,
+            "server_time_ms": ts_now,
+            "server_time_kst": format_kst_iso(ts_now),
+            "last_scan_ms": last_scan_ms,
+            "last_scan_kst": format_kst_iso(last_scan_ms),
+            "data_age_ms": max(0, ts_now - last_scan_ms),
+            "scan_duration_ms": scan_duration_ms,
+            "scan_count": scan_count,
+            "config": asdict(cfg),
+            "usdt_krw": {
+                "bid": usdt_bid,
+                "ask": usdt_ask,
+                "mid": round(usdt_mid, 2),
+                "spread_bps": round(usdt_spr_bps, 2),
+            },
+            "summary": {
+                "overlap_total": len(evaluated),
+                "active_binance_trading": len(active_trading_rows),
+                "open_wallet_book_swept": len(open_rows),
+                "alert_qualified": qualified_count,
+                "blocked_count": len(blocked_rows),
+                "active_spikes_count": len(active_spikes),
+                "logged_spikes_count": len(history_spikes),
+                "recorder_min_net_pct": self.recorder.min_net_pct,
+            },
+            "open_opportunities": open_rows[: max(1, min(int(limit), 100))],
+            "blocked_audit": blocked_rows[:30] if show_blocked else [],
+            "active_spikes": active_spikes,
+            "spike_history": history_spikes,
+            "sources": {
+                "upbit_books": "api.upbit.com/v1/orderbook (L1-L15)",
+                "upbit_wallets": self._wallet_source,
+                "binance_spot": "api.binance.com/api/v3/ticker/bookTicker + exchangeInfo",
+                "binance_networks": "binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll",
+                "hedge_venues": "mainnet.zklighter.elliot.ai (0bp) + fapi.binance.com",
+            },
+        }
+
+    def _run_loop_blocking(self) -> None:
+        logger.info(
+            "UpbitArbScanner started (read-only, polling every %.0fs)",
+            self.poll_interval_seconds,
+        )
+        backoff = 5.0
+        while not self._stop.is_set():
+            started = time.monotonic()
+            try:
+                self.poll_once()
+                backoff = 5.0
+            except Exception as exc:
+                logger.warning("UpbitArbScanner poll error: %s", exc)
+                with self._lock:
+                    self._last_error = str(exc)
+                    self._connected = False
+                if self._stop.wait(backoff):
+                    return
+                backoff = min(60.0, backoff * 2.0)
+                continue
+            delay = self.poll_interval_seconds - (time.monotonic() - started)
+            if delay > 0 and self._stop.wait(delay):
+                return
+
+    async def run(self) -> None:
+        """Asyncio background task entry point matching UpbitBookMonitor.run()."""
+        self._stop.clear()
+        thread = threading.Thread(
+            target=self._run_loop_blocking,
+            name="upbit-arb-scanner",
+            daemon=True,
+        )
+        thread.start()
+        try:
+            while thread.is_alive():
+                await asyncio.sleep(0.5)
+        except asyncio.CancelledError:
+            self._stop.set()
+            thread.join(timeout=3.0)
+            raise
+        finally:
+            self._stop.set()
+            thread.join(timeout=3.0)

@@ -1,0 +1,641 @@
+(function (root, factory) {
+  const instance = factory();
+  if (typeof module === "object" && module.exports) module.exports = instance;
+  if (root) root.upbitArbTab = instance;
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  "use strict";
+
+  const STORAGE_KEY = "skhynix_upbit_arb_cfg_v1";
+  const DEFAULT_CFG = Object.freeze({
+    trade_size_usd: 1000,
+    min_net_pct: 0.80,
+    include_krw_to_usdt: true,
+    binance_spot_fee_bps: 10.0,
+    upbit_spot_fee_bps: 5.0,
+    use_max_withdraw_fee: true,
+    max_withdraw_fee_usd: 3.0,
+    use_min_vol_krw_b: false,
+    min_vol_krw_b: 0.5,
+    require_hedge_venue: false,
+    show_blocked: true,
+    chime_enabled: true,
+  });
+
+  function esc(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function clamp(num, lo, hi, fallback) {
+    const v = Number(num);
+    if (!Number.isFinite(v)) return fallback;
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  function normalizeConfig(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    return {
+      trade_size_usd: clamp(src.trade_size_usd, 50, 50000, DEFAULT_CFG.trade_size_usd),
+      min_net_pct: clamp(src.min_net_pct, 0, 50, DEFAULT_CFG.min_net_pct),
+      include_krw_to_usdt: src.include_krw_to_usdt !== undefined ? Boolean(src.include_krw_to_usdt) : DEFAULT_CFG.include_krw_to_usdt,
+      binance_spot_fee_bps: clamp(src.binance_spot_fee_bps, 0, 50, DEFAULT_CFG.binance_spot_fee_bps),
+      upbit_spot_fee_bps: clamp(src.upbit_spot_fee_bps, 0, 25, DEFAULT_CFG.upbit_spot_fee_bps),
+      use_max_withdraw_fee: src.use_max_withdraw_fee !== undefined ? Boolean(src.use_max_withdraw_fee) : DEFAULT_CFG.use_max_withdraw_fee,
+      max_withdraw_fee_usd: clamp(src.max_withdraw_fee_usd, 0, 100, DEFAULT_CFG.max_withdraw_fee_usd),
+      use_min_vol_krw_b: src.use_min_vol_krw_b !== undefined ? Boolean(src.use_min_vol_krw_b) : DEFAULT_CFG.use_min_vol_krw_b,
+      min_vol_krw_b: clamp(src.min_vol_krw_b, 0, 1000, DEFAULT_CFG.min_vol_krw_b),
+      require_hedge_venue: src.require_hedge_venue !== undefined ? Boolean(src.require_hedge_venue) : DEFAULT_CFG.require_hedge_venue,
+      show_blocked: src.show_blocked !== undefined ? Boolean(src.show_blocked) : DEFAULT_CFG.show_blocked,
+      chime_enabled: src.chime_enabled !== undefined ? Boolean(src.chime_enabled) : DEFAULT_CFG.chime_enabled,
+    };
+  }
+
+  function loadStoredConfig() {
+    try {
+      if (typeof localStorage === "undefined") return normalizeConfig(DEFAULT_CFG);
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (!saved) return normalizeConfig(DEFAULT_CFG);
+      return normalizeConfig(JSON.parse(saved));
+    } catch (error) {
+      return normalizeConfig(DEFAULT_CFG);
+    }
+  }
+
+  function saveStoredConfig(cfg) {
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+      }
+    } catch (error) {}
+  }
+
+  function fmtSignedPct(val, digits = 2) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return "—";
+    return `${n > 0 ? "+" : ""}${n.toFixed(digits)}%`;
+  }
+
+  function fmtSignedUsd(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return "—";
+    return `${n >= 0 ? "+" : "-"}$${Math.abs(n).toFixed(2)}`;
+  }
+
+  function fmtDuration(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    if (m < 60) return `${m}m ${rem}s`;
+    const h = Math.floor(m / 60);
+    return `${h}h ${m % 60}m`;
+  }
+
+  function fmtAge(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n < 0) return "warming up";
+    if (n < 1000) return "just now";
+    if (n < 60000) return `${Math.round(n / 1000)}s ago`;
+    return `${Math.round(n / 60000)}m ago`;
+  }
+
+  function buildQueryParams(cfg) {
+    const params = new URLSearchParams({
+      trade_size_usd: String(cfg.trade_size_usd),
+      min_net_pct: String(cfg.min_net_pct),
+      include_krw_to_usdt: String(cfg.include_krw_to_usdt),
+      binance_spot_fee_bps: String(cfg.binance_spot_fee_bps),
+      upbit_spot_fee_bps: String(cfg.upbit_spot_fee_bps),
+      use_max_withdraw_fee: String(cfg.use_max_withdraw_fee),
+      max_withdraw_fee_usd: String(cfg.max_withdraw_fee_usd),
+      use_min_vol_krw_b: String(cfg.use_min_vol_krw_b),
+      min_vol_krw_b: String(cfg.min_vol_krw_b),
+      require_hedge_venue: String(cfg.require_hedge_venue),
+      show_blocked: String(cfg.show_blocked),
+      limit: "40",
+    });
+    return params.toString();
+  }
+
+  function hedgeBadgeHtml(venue, funding8h) {
+    let cls = "uab-pill muted";
+    let label = "NO HEDGE";
+    if (venue === "LIGHTER_0BP") {
+      cls = "uab-pill good";
+      label = "LIGHTER 0bp";
+    } else if (venue === "BINANCE_FUT") {
+      cls = "uab-pill info";
+      label = "BN FUT";
+    }
+    let frHtml = "";
+    if (Number.isFinite(Number(funding8h))) {
+      const fr = Number(funding8h);
+      const warn = fr <= -0.05 ? " warn" : "";
+      frHtml = ` <span class="uab-fr${warn}" title="Binance Futures 8h funding rate">${fr > 0 ? "+" : ""}${fr.toFixed(3)}%/8h</span>`;
+    }
+    return `<span class="${cls}">${label}</span>${frHtml}`;
+  }
+
+  function condPillHtml(status, label) {
+    const st = String(status || "WAITING");
+    const cls = st === "PASS" ? "good" : st === "OFF" ? "muted" : st === "BLOCKED" ? "bad" : "wait";
+    return `<span class="uab-pill ${cls}">${esc(label)}: ${esc(st)}</span>`;
+  }
+
+  function playAlertChime() {
+    try {
+      if (typeof window === "undefined") return false;
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return false;
+      const ctx = new AudioCtx();
+      const notes = [659.25, 880.0, 1174.66];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        const t0 = ctx.currentTime + idx * 0.11;
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.exponentialRampToValueAtTime(0.14, t0 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.32);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + 0.34);
+      });
+      setTimeout(() => { try { ctx.close(); } catch (e) {} }, 1200);
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  const CSS = `
+    .uab { color: #0f172a; font-size: 13px; padding: 10px 4px 28px; }
+    .uab-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; border-bottom: 1px solid #e2e8f0; padding-bottom: 12px; margin-bottom: 14px; }
+    .uab-head h2 { margin: 0; font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .uab-sub { color: #64748b; font-size: 12px; margin-top: 4px; }
+    .uab-meta { text-align: right; font-size: 12px; color: #475569; line-height: 1.5; }
+    .uab-stale { color: #b91c1c; font-weight: 700; }
+    .uab-badge-ro { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #0f766e; color: #fff; letter-spacing: 0.03em; }
+    .uab-grid-kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .uab-kpi { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; }
+    .uab-kpi-label { font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.04em; }
+    .uab-kpi-val { font-size: 18px; font-weight: 700; margin-top: 3px; color: #0f172a; }
+    .uab-kpi-val.pos { color: #059669; }
+    .uab-kpi-val.warn { color: #b45309; }
+    .uab-panel { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; }
+    .uab-panel h3 { margin: 0 0 6px; font-size: 14px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .uab-controls { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end; margin-top: 8px; }
+    .uab-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #334155; }
+    .uab-field label { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+    .uab-field input[type="number"] { width: 92px; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-family: inherit; }
+    .uab-presets { display: flex; gap: 4px; margin-top: 2px; }
+    .uab-btn { padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: #0f172a; font-size: 12px; font-weight: 600; cursor: pointer; }
+    .uab-btn:hover { background: #e2e8f0; }
+    .uab-btn.active { background: #0f172a; color: #fff; border-color: #0f172a; }
+    .uab-safeguard-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 9px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 14px; font-size: 11.5px; color: #334155; }
+    .uab-error { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; padding: 9px 12px; border-radius: 8px; margin-bottom: 12px; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .uab-alert-banner { background: #ecfdf5; border: 1px solid #6ee7b7; color: #065f46; padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; font-weight: 600; }
+    .uab-table-wrap { overflow-x: auto; }
+    .uab-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .uab-table th { text-align: left; padding: 8px 8px; border-bottom: 2px solid #e2e8f0; color: #475569; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; }
+    .uab-table td { padding: 8px 8px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; white-space: nowrap; }
+    .uab-table tr.uab-row-hit { background: #ecfdf5; }
+    .uab-num { text-align: right; font-variant-numeric: tabular-nums; }
+    .uab-pos { color: #059669; font-weight: 700; }
+    .uab-neg { color: #dc2626; }
+    .uab-muted { color: #64748b; }
+    .uab-sym { font-weight: 700; color: #0f172a; }
+    .uab-name { display: block; font-size: 11px; color: #64748b; font-weight: 400; max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+    .uab-pill { display: inline-block; padding: 2px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.02em; }
+    .uab-pill.good { background: #dcfce7; color: #166534; }
+    .uab-pill.wait { background: #fef3c7; color: #92400e; }
+    .uab-pill.bad { background: #fee2e2; color: #991b1b; }
+    .uab-pill.info { background: #dbeafe; color: #1e40af; }
+    .uab-pill.muted { background: #f1f5f9; color: #64748b; }
+    .uab-fr { font-size: 11px; color: #475569; font-variant-numeric: tabular-nums; }
+    .uab-fr.warn { color: #b91c1c; font-weight: 700; }
+    .uab-reasons { white-space: normal; max-width: 380px; font-size: 11.5px; color: #991b1b; }
+    .uab-footnote { font-size: 11.5px; color: #64748b; line-height: 1.55; margin-top: 8px; }
+  `;
+
+  class UpbitArbTab {
+    constructor() {
+      this.config = loadStoredConfig();
+      this.payload = null;
+      this.connected = false;
+      this.openCount = 0;
+      this.blockedCount = 0;
+      this.qualifiedCount = 0;
+      this.streamError = "";
+      this.inflight = false;
+      this.timer = 0;
+      this.mounted = false;
+      this.chimeSeenIds = new Set();
+      this.normalizeConfig = normalizeConfig;
+      this.buildQueryParams = buildQueryParams;
+      this.fmtDuration = fmtDuration;
+      this.fmtSignedPct = fmtSignedPct;
+      this.fmtSignedUsd = fmtSignedUsd;
+    }
+
+    mount() {
+      if (this.mounted || typeof document === "undefined") return;
+      const host = document.getElementById("tabContentUpbitArb");
+      if (!host) return;
+      host.classList.remove("mainTabLoading");
+      host.removeAttribute("aria-busy");
+      host.innerHTML = "";
+      const style = document.createElement("style");
+      style.textContent = CSS;
+      host.appendChild(style);
+      const root = document.createElement("div");
+      root.id = "upbitArbRoot";
+      root.className = "uab";
+      root.innerHTML = `
+        <div id="upbitArbControlsWrap"></div>
+        <div id="upbitArbLiveWrap"><p class="uab-sub">Loading live Upbit KRW ↔ Binance Spot open-wallet scan…</p></div>
+      `;
+      host.appendChild(root);
+      this.renderControls();
+      root.addEventListener("change", (ev) => this.onControlChange(ev));
+      root.addEventListener("click", (ev) => this.onClick(ev));
+      this.mounted = true;
+      this.renderLive();
+    }
+
+    renderControls() {
+      if (typeof document === "undefined") return;
+      const wrap = document.getElementById("upbitArbControlsWrap");
+      if (!wrap) return;
+      const c = this.config;
+      const presets = [500, 1000, 2500, 5000]
+        .map((sz) => `<button type="button" class="uab-btn${c.trade_size_usd === sz ? " active" : ""}" data-size-preset="${sz}">$${sz.toLocaleString()}</button>`)
+        .join("");
+      wrap.innerHTML = `
+        <div class="uab-head">
+          <div>
+            <h2>Upbit Open-Wallet Arb Scanner <span class="uab-badge-ro">READ ONLY · NO ORDERS</span></h2>
+            <div class="uab-sub">Live L1–L15 exact-sweep Upbit KRW ↔ Binance Spot premium monitor with token-identity, wallet, and withdrawal-gas safeguards.</div>
+          </div>
+          <div class="uab-meta" id="upbitArbMeta">Connecting…</div>
+        </div>
+        <div class="uab-panel">
+          <h3>
+            <span>Strategy Conditions &amp; Fee Assumptions (Live Re-Evaluation)</span>
+            <span style="display:flex;gap:6px;align-items:center;">
+              <button type="button" class="uab-btn" data-action="test-chime">Test chime</button>
+              <button type="button" class="uab-btn" data-action="refresh">Refresh now</button>
+            </span>
+          </h3>
+          <div class="uab-controls">
+            <div class="uab-field">
+              <label for="uabTradeSize">Trade Size ($)</label>
+              <input id="uabTradeSize" data-field="trade_size_usd" type="number" min="50" max="50000" step="100" value="${c.trade_size_usd}">
+              <div class="uab-presets">${presets}</div>
+            </div>
+            <div class="uab-field">
+              <label for="uabMinNet">Min Net Alert (%)</label>
+              <input id="uabMinNet" data-field="min_net_pct" type="number" min="0" max="50" step="0.1" value="${c.min_net_pct}">
+            </div>
+            <div class="uab-field">
+              <label for="uabBnFee">Binance Spot Fee (bps)</label>
+              <input id="uabBnFee" data-field="binance_spot_fee_bps" type="number" min="0" max="50" step="0.5" value="${c.binance_spot_fee_bps}">
+            </div>
+            <div class="uab-field">
+              <label><input type="checkbox" data-field="use_max_withdraw_fee" ${c.use_max_withdraw_fee ? "checked" : ""}> Max Gas ($)</label>
+              <input id="uabMaxGas" data-field="max_withdraw_fee_usd" type="number" min="0" max="100" step="0.5" value="${c.max_withdraw_fee_usd}" ${c.use_max_withdraw_fee ? "" : "disabled"}>
+            </div>
+            <div class="uab-field">
+              <label><input type="checkbox" data-field="use_min_vol_krw_b" ${c.use_min_vol_krw_b ? "checked" : ""}> Min 24h Vol (B KRW)</label>
+              <input id="uabMinVol" data-field="min_vol_krw_b" type="number" min="0" max="1000" step="0.5" value="${c.min_vol_krw_b}" ${c.use_min_vol_krw_b ? "" : "disabled"}>
+            </div>
+            <div class="uab-field" style="gap:7px;">
+              <label><input type="checkbox" data-field="include_krw_to_usdt" ${c.include_krw_to_usdt ? "checked" : ""}> Include KRW→USDT (+5bp + ask)</label>
+              <label><input type="checkbox" data-field="require_hedge_venue" ${c.require_hedge_venue ? "checked" : ""}> Require short-hedge venue</label>
+            </div>
+            <div class="uab-field" style="gap:7px;">
+              <label><input type="checkbox" data-field="chime_enabled" ${c.chime_enabled ? "checked" : ""}> Audio chime on qualified spike</label>
+              <label><input type="checkbox" data-field="show_blocked" ${c.show_blocked ? "checked" : ""}> Show blocked safeguard audit</label>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    onControlChange(event) {
+      const el = event.target;
+      if (!el || !el.getAttribute) return;
+      const field = el.getAttribute("data-field");
+      if (!field) return;
+      const next = Object.assign({}, this.config);
+      if (el.type === "checkbox") {
+        next[field] = Boolean(el.checked);
+      } else {
+        next[field] = Number(el.value);
+      }
+      this.config = normalizeConfig(next);
+      saveStoredConfig(this.config);
+      if (field === "use_max_withdraw_fee" || field === "use_min_vol_krw_b") {
+        this.renderControls();
+      }
+      this.refresh();
+    }
+
+    onClick(event) {
+      const target = event.target;
+      if (!target || !target.closest) return;
+      const preset = target.closest("[data-size-preset]");
+      if (preset) {
+        this.config = normalizeConfig(Object.assign({}, this.config, {
+          trade_size_usd: Number(preset.getAttribute("data-size-preset")),
+        }));
+        saveStoredConfig(this.config);
+        this.renderControls();
+        this.refresh();
+        return;
+      }
+      if (target.closest("[data-action='refresh']")) {
+        this.refresh();
+        return;
+      }
+      if (target.closest("[data-action='test-chime']")) {
+        playAlertChime();
+      }
+    }
+
+    checkChime(payload) {
+      if (!this.config.chime_enabled || !payload) return [];
+      const rows = Array.isArray(payload.open_opportunities) ? payload.open_opportunities : [];
+      const triggered = [];
+      for (const row of rows) {
+        if (!row.alert_qualified) continue;
+        const key = `${row.symbol}:${Math.floor(Number(payload.last_scan_ms || 0) / 300000)}`;
+        if (!this.chimeSeenIds.has(key)) {
+          this.chimeSeenIds.add(key);
+          triggered.push(row.symbol);
+        }
+      }
+      if (triggered.length > 0) playAlertChime();
+      return triggered;
+    }
+
+    applyPayload(payload) {
+      this.payload = payload && typeof payload === "object" ? payload : null;
+      const body = this.payload || {};
+      const sum = body.summary || {};
+      this.connected = Boolean(body.connected);
+      this.openCount = Number(sum.open_wallet_book_swept) || 0;
+      this.blockedCount = Number(sum.blocked_count) || 0;
+      this.qualifiedCount = Number(sum.alert_qualified) || 0;
+      this.streamError = !body.ok && body.error
+        ? String(body.error)
+        : (!this.connected && this.openCount === 0 ? (body.error || "Scanner warming up…") : "");
+      this.checkChime(this.payload);
+    }
+
+    async refresh() {
+      if (this.inflight || typeof fetch !== "function") return;
+      this.inflight = true;
+      try {
+        const qs = buildQueryParams(this.config);
+        const resp = await fetch(`api/upbit/open-wallet-arb?${qs}`, { signal: AbortSignal.timeout(10000) });
+        if (!resp.ok) throw new Error(`Upbit arb HTTP ${resp.status}`);
+        this.applyPayload(await resp.json());
+      } catch (error) {
+        this.streamError = error && error.name === "TimeoutError"
+          ? "Scanner request timed out (10s)"
+          : String((error && error.message) || error);
+      } finally {
+        this.inflight = false;
+      }
+      this.renderLive();
+      if (typeof window !== "undefined" && window.updateMainTabLoading) {
+        window.updateMainTabLoading("upbitArb");
+      }
+    }
+
+    renderLive() {
+      if (typeof document === "undefined") return;
+      const metaEl = document.getElementById("upbitArbMeta");
+      const liveEl = document.getElementById("upbitArbLiveWrap");
+      if (!liveEl) return;
+
+      const body = this.payload || {};
+      const sum = body.summary || {};
+      const usdt = body.usdt_krw || null;
+      const stale = Number(body.data_age_ms) > 45000;
+      if (metaEl) {
+        metaEl.innerHTML = `
+          <div>${esc(body.server_time_kst || "Waiting for KST clock")}</div>
+          <div class="${stale ? "uab-stale" : ""}">Last scan: ${esc(fmtAge(body.data_age_ms))} (${Number(body.scan_duration_ms) || 0}ms · #${Number(body.scan_count) || 0})</div>
+          <div>KRW-USDT: ${usdt ? `${usdt.bid.toLocaleString()} / ${usdt.ask.toLocaleString()} KRW (${usdt.spread_bps.toFixed(1)} bp)` : "—"}</div>
+        `;
+      }
+
+      const openRows = Array.isArray(body.open_opportunities) ? body.open_opportunities : [];
+      const blockedRows = Array.isArray(body.blocked_audit) ? body.blocked_audit : [];
+      const activeSpikes = Array.isArray(body.active_spikes) ? body.active_spikes : [];
+      const historySpikes = Array.isArray(body.spike_history) ? body.spike_history : [];
+      const bestOpen = openRows[0] || null;
+
+      const errHtml = this.streamError
+        ? `<div class="uab-error"><span>${esc(this.streamError)}</span><button type="button" class="uab-btn" data-action="refresh">Retry</button></div>`
+        : "";
+
+      const qualifiedRows = openRows.filter((r) => r.alert_qualified);
+      const alertBanner = qualifiedRows.length > 0
+        ? `<div class="uab-alert-banner">OPEN-WALLET SPIKE QUALIFIED (${qualifiedRows.length}): ${qualifiedRows.map((r) => `${esc(r.symbol)} ${fmtSignedPct(r.net_pct)} (${fmtSignedUsd(r.net_usd)} on $${this.config.trade_size_usd}) via ${esc(r.cheapest_network || "?")}`).join(" · ")}</div>`
+        : "";
+
+      const openBodyHtml = openRows.length
+        ? openRows.map((r) => {
+            const netCls = r.net_pct > 0 ? "uab-pos" : "uab-neg";
+            const netTag = r.cheapest_network
+              ? `${esc(r.cheapest_network)}${r.network_verified ? " ✓" : ""}`
+              : "—";
+            const gasTxt = r.withdraw_fee_usd !== null && r.withdraw_fee_usd !== undefined
+              ? `$${Number(r.withdraw_fee_usd).toFixed(2)}`
+              : "—";
+            const conds = r.conditions || {};
+            const statusHtml = r.alert_qualified
+              ? `<span class="uab-pill good">QUALIFIED</span>`
+              : `${condPillHtml(conds.min_net_pct?.status, "NET")} ${conds.max_withdraw_fee_usd?.status === "WAITING" ? condPillHtml("WAITING", "GAS") : ""} ${conds.min_vol_krw_b?.status === "WAITING" ? condPillHtml("WAITING", "VOL") : ""} ${conds.require_hedge_venue?.status === "WAITING" ? condPillHtml("WAITING", "HEDGE") : ""}`;
+            return `<tr class="${r.alert_qualified ? "uab-row-hit" : ""}">
+              <td><span class="uab-sym">${esc(r.symbol)}</span><span class="uab-name">${esc(r.upbit_en || r.binance_name || "")}</span></td>
+              <td class="uab-num">${Number(r.vol_24h_krw_b).toFixed(1)}B</td>
+              <td class="uab-num">${r.upbit_spread_bps !== null ? `${Number(r.upbit_spread_bps).toFixed(1)} bp` : "—"}</td>
+              <td class="uab-num">$${Math.round(Number(r.upbit_l15_depth_usd || 0)).toLocaleString()}</td>
+              <td class="uab-num">${fmtSignedPct(r.gross_pct)}</td>
+              <td class="uab-num uab-muted">${Number(r.trade_fee_pct).toFixed(2)}% + ${gasTxt} (${netTag})</td>
+              <td class="uab-num ${netCls}">${fmtSignedPct(r.net_pct)}</td>
+              <td class="uab-num ${netCls}">${fmtSignedUsd(r.net_usd)}</td>
+              <td class="uab-num uab-muted">${r.rev_net_pct !== null ? fmtSignedPct(r.rev_net_pct) : "—"}</td>
+              <td>${hedgeBadgeHtml(r.hedge_venue, r.bn_funding_8h_pct)}</td>
+              <td>${statusHtml}</td>
+            </tr>`;
+          }).join("")
+        : `<tr><td colspan="11" class="uab-muted">Waiting for initial L1–L15 order-book sweep…</td></tr>`;
+
+      const combinedSpikes = activeSpikes.concat(historySpikes).slice(0, 50);
+      const spikeRowsHtml = combinedSpikes.length
+        ? combinedSpikes.map((s) => `<tr>
+            <td><span class="uab-pill ${s.status === "ACTIVE" ? "good" : "muted"}">${esc(s.status)}</span></td>
+            <td><span class="uab-sym">${esc(s.symbol)}</span> <span class="uab-muted">${esc(s.upbit_en || "")}</span></td>
+            <td>${esc(s.started_at_kst || "—")}</td>
+            <td class="uab-num">${esc(fmtDuration(s.duration_sec))} (${Number(s.samples) || 1}x)</td>
+            <td class="uab-num uab-pos">${fmtSignedPct(s.peak_net_pct)}</td>
+            <td class="uab-num uab-pos">${fmtSignedUsd(s.peak_net_usd)}</td>
+            <td>${esc(s.cheapest_network || "—")} ($${Number(s.withdraw_fee_usd || 0).toFixed(2)})</td>
+            <td>${hedgeBadgeHtml(s.hedge_venue, s.bn_funding_8h_pct)}</td>
+          </tr>`).join("")
+        : `<tr><td colspan="8" class="uab-muted">No verified open-wallet spikes ≥ +${Number(sum.recorder_min_net_pct || 0.5).toFixed(2)}% recorded yet. The EC2 daemon logs every spike 24/7 automatically.</td></tr>`;
+
+      const blockedPanelHtml = this.config.show_blocked
+        ? `<div class="uab-panel">
+            <h3><span>Execution Safeguard Audit — Blocked / Rejected (${blockedRows.length})</span><span class="uab-sub" style="margin:0;">Shown transparently so fake +10%–20% collisions &amp; 가두리 traps never trigger alerts</span></h3>
+            <div class="uab-table-wrap">
+              <table class="uab-table">
+                <thead><tr><th>Symbol</th><th>Upbit vs Binance Name</th><th class="uab-num">Gross %</th><th>Wallet</th><th>Blocking Safeguards</th></tr></thead>
+                <tbody>
+                  ${blockedRows.length
+                    ? blockedRows.map((r) => {
+                        const reasons = (r.blocking_safeguards || [])
+                          .map((k) => `${k}: ${(r.safeguards && r.safeguards[k] && r.safeguards[k].detail) || "BLOCKED"}`)
+                          .join(" · ");
+                        return `<tr>
+                          <td><span class="uab-sym">${esc(r.symbol)}</span></td>
+                          <td>${esc(r.upbit_en || "—")} <span class="uab-muted">vs</span> ${esc(r.binance_name || "—")}</td>
+                          <td class="uab-num ${r.gross_pct > 0 ? "uab-pos" : "uab-neg"}">${fmtSignedPct(r.gross_pct)}</td>
+                          <td><span class="uab-pill bad">${esc(r.wallet_state || "blocked")}</span></td>
+                          <td class="uab-reasons">${esc(reasons)}</td>
+                        </tr>`;
+                      }).join("")
+                    : `<tr><td colspan="5" class="uab-muted">No blocked markets in current scan.</td></tr>`}
+                </tbody>
+              </table>
+            </div>
+          </div>`
+        : "";
+
+      liveEl.innerHTML = `
+        ${errHtml}
+        ${alertBanner}
+        <div class="uab-safeguard-bar">
+          <strong>Hard Execution Safeguards (Always Enforced):</strong>
+          <span class="uab-pill good">Binance Spot TRADING</span>
+          <span class="uab-pill good">Token Identity Verified</span>
+          <span class="uab-pill good">Upbit Wallet Working</span>
+          <span class="uab-pill good">No Upbit 유의종목 Warning</span>
+          <span class="uab-pill good">Upbit-Safe Withdraw Rail Open</span>
+          <span class="uab-pill good">100% L1–L15 Depth Cover</span>
+        </div>
+        <div class="uab-grid-kpi">
+          <div class="uab-kpi">
+            <div class="uab-kpi-label">Active Overlap</div>
+            <div class="uab-kpi-val">${Number(sum.active_binance_trading) || 0} <span class="uab-sub">markets</span></div>
+          </div>
+          <div class="uab-kpi">
+            <div class="uab-kpi-label">Open-Wallet Swept</div>
+            <div class="uab-kpi-val">${Number(sum.open_wallet_book_swept) || 0} <span class="uab-sub">verified L15</span></div>
+          </div>
+          <div class="uab-kpi">
+            <div class="uab-kpi-label">Best Verified Net ($${this.config.trade_size_usd.toLocaleString()})</div>
+            <div class="uab-kpi-val ${bestOpen && bestOpen.net_pct > 0 ? "pos" : ""}">${bestOpen ? `${esc(bestOpen.symbol)} ${fmtSignedPct(bestOpen.net_pct)}` : "—"}</div>
+          </div>
+          <div class="uab-kpi">
+            <div class="uab-kpi-label">Qualified Now / 24h Log</div>
+            <div class="uab-kpi-val ${qualifiedRows.length > 0 ? "pos" : ""}">${qualifiedRows.length} <span class="uab-sub">/ ${combinedSpikes.length} logged</span></div>
+          </div>
+          <div class="uab-kpi">
+            <div class="uab-kpi-label">Safeguard Blocked</div>
+            <div class="uab-kpi-val warn">${Number(sum.blocked_count) || 0} <span class="uab-sub">traps filtered</span></div>
+          </div>
+        </div>
+        <div class="uab-panel">
+          <h3>
+            <span>Live Verified Open-Wallet Spreads (Exact $${this.config.trade_size_usd.toLocaleString()} Upbit L1–L15 Sweep)</span>
+            <span class="uab-sub" style="margin:0;">Sorted by Net % after Binance spot fee + Upbit fee + withdrawal gas</span>
+          </h3>
+          <div class="uab-table-wrap">
+            <table class="uab-table">
+              <thead>
+                <tr>
+                  <th>Coin</th>
+                  <th class="uab-num">24h Vol</th>
+                  <th class="uab-num">UP Spr</th>
+                  <th class="uab-num">L15 Depth</th>
+                  <th class="uab-num">Gross %</th>
+                  <th class="uab-num">Fees + Gas (Rail)</th>
+                  <th class="uab-num">Net %</th>
+                  <th class="uab-num">Net $</th>
+                  <th class="uab-num">Rev Net %</th>
+                  <th>Short Hedge &amp; FR</th>
+                  <th>Conditions</th>
+                </tr>
+              </thead>
+              <tbody>${openBodyHtml}</tbody>
+            </table>
+          </div>
+          <div class="uab-footnote">
+            Sources: ${esc((body.sources && body.sources.upbit_books) || "Upbit L1-L15")} · ${esc((body.sources && body.sources.upbit_wallets) || "Upbit wallet status")} · ${esc((body.sources && body.sources.binance_networks) || "Binance networks")}.
+            Read only — never places orders or withdraws funds. Always verify deposit address &amp; Travel Rule eligibility before manual transfer.
+          </div>
+        </div>
+        <div class="uab-panel">
+          <h3>
+            <span>24/7 Recorded Open-Wallet Spike Log (≥ +${Number(sum.recorder_min_net_pct || 0.5).toFixed(2)}% on $1,000)</span>
+            <span class="uab-sub" style="margin:0;">Measures real spike frequency &amp; duration so you verify transfer-time survivability</span>
+          </h3>
+          <div class="uab-table-wrap">
+            <table class="uab-table">
+              <thead>
+                <tr>
+                  <th>State</th>
+                  <th>Coin</th>
+                  <th>Started (KST)</th>
+                  <th class="uab-num">Duration</th>
+                  <th class="uab-num">Peak Net %</th>
+                  <th class="uab-num">Peak $</th>
+                  <th>Rail &amp; Gas</th>
+                  <th>Short Hedge &amp; FR</th>
+                </tr>
+              </thead>
+              <tbody>${spikeRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+        ${blockedPanelHtml}
+      `;
+    }
+
+    start() {
+      this.stop();
+      this.refresh();
+      this.timer = setInterval(() => this.refresh(), 5000);
+    }
+
+    stop() {
+      if (this.timer) {
+        clearInterval(this.timer);
+        this.timer = 0;
+      }
+    }
+
+    onTabActivated() {
+      if (typeof document === "undefined") return;
+      this.mount();
+      this.start();
+    }
+
+    onTabDeactivated() {
+      this.stop();
+    }
+  }
+
+  return new UpbitArbTab();
+});

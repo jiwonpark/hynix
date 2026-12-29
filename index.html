@@ -3140,6 +3140,14 @@
         </div>
         <span class="navLivePill" style="background:#0f766e;color:#fff;">READ</span>
       </button>
+      <button id="navTabUpbitArb" class="mainNavBtn" type="button">
+        <span class="navBtnIcon">⇄</span>
+        <div class="navBtnText">
+          <strong>Upbit Arb</strong>
+          <small>Open-wallet · $1k exact sweep</small>
+        </div>
+        <span class="navLivePill" style="background:#0f766e;color:#fff;">READ</span>
+      </button>
       <button id="navTabHistoricalMatches" class="mainNavBtn" type="button">
         <span class="navBtnIcon">⌕</span><div class="navBtnText"><strong>Historical Matches</strong><small>MACD setup · historical analogs</small></div>
         <span class="navLivePill" style="background:#7c3aed;color:#fff;">RESEARCH</span>
@@ -5428,6 +5436,7 @@
     <!-- UPBIT KRW BOOK PRESSURE, 24h, 09:00 KST MARKED         -->
     <!-- ======================================================= -->
     <div id="tabContentUpbitBook" class="mainTabLoading" data-loading-message="Connecting to the Upbit order book…" aria-busy="true" style="display:none;"></div>
+    <div id="tabContentUpbitArb" class="mainTabLoading" data-loading-message="Scanning Upbit KRW ↔ Binance Spot open-wallet books…" aria-busy="true" style="display:none;"></div>
     <div id="tabContentHistoricalMatches" class="mainTabLoading" data-loading-message="Loading completed candles for historical matches…" aria-busy="true" style="display:none;"></div>
     <div id="tabContentBurstGb" class="terminal-read-only mainTabLoading" data-loading-message="Loading live account, hourly scanner, and paper replay…" aria-busy="true" style="display:none;"></div>
 
@@ -5520,6 +5529,7 @@
   <script src="mtf-alignment-tab.js?v=20261201_mtf_alignment"></script>
   <script src="lighter-spread-tab.js?v=20261201_lighter_spread_kst"></script>
   <script src="upbit-book-tab.js?v=20261204_book_pressure"></script>
+  <script src="upbit-arb-tab.js?v=20261229_upbit_arb_v1"></script>
   <script src="historical-matches-tab.js?v=20261209_gallery_feed"></script>
   <script src="burst-gb-tab.js?v=20261226_hold_2"></script>
   <script>
@@ -11422,6 +11432,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       reversaltransformer: { id: "tabContentReversalTransformer", title: "ETH Alignment Research", parts: () => [progressPart("5m alignment tape", window.reversalTransformerTab?.artifact?.bars_5m?.length, `${window.reversalTransformerTab?.artifact?.bars_5m?.length || 0} bars`, Boolean(window.reversalTransformerTab?.errors?.artifact)), progressPart("Price + sign charts", Boolean(window.reversalTransformerTab?.priceSeries && window.reversalTransformerTab?.sign5Series && window.reversalTransformerTab?.equitySeries)), progressPart("Replay + signals", Boolean(window.reversalTransformerTab?.replay), window.reversalTransformerTab?.errors?.artifact || "", Boolean(window.reversalTransformerTab?.errors?.artifact))] },
       lighterspread: { id: "tabContentLighterSpread", title: "Lighter Spread Research", parts: () => [progressPart("Lighter ETH tape", window.lighterSpreadTab?.artifact?.prints?.length, `${window.lighterSpreadTab?.artifact?.prints?.length || 0} prints`, Boolean(window.lighterSpreadTab?.errors?.artifact)), progressPart("Price + equity charts", Boolean(window.lighterSpreadTab?.priceSeries && window.lighterSpreadTab?.equitySeries)), progressPart("Replay + signals", Boolean(window.lighterSpreadTab?.replay), window.lighterSpreadTab?.errors?.artifact || "", Boolean(window.lighterSpreadTab?.errors?.artifact))] },
       upbitbook: { id: "tabContentUpbitBook", title: "Upbit Book", parts: () => [progressPart("Order book stream", window.upbitBookTab?.connected && window.upbitBookTab?.watched > 0, `${window.upbitBookTab?.watched || 0} markets`, Boolean(window.upbitBookTab?.streamError)), progressPart("Live flow", window.upbitBookTab?.flowCount > 0, `${window.upbitBookTab?.flowCount || 0} names`), progressPart("Selected book", Boolean(window.upbitBookTab?.detailReady))] },
+      upbitarb: { id: "tabContentUpbitArb", title: "Upbit Arb", parts: () => [progressPart("Open-wallet scan", Boolean(window.upbitArbTab?.connected && window.upbitArbTab?.openCount > 0), `${window.upbitArbTab?.openCount || 0} verified`, Boolean(window.upbitArbTab?.streamError)), progressPart("Safeguard audit", (window.upbitArbTab?.blockedCount || 0) >= 0 && Boolean(window.upbitArbTab?.payload), `${window.upbitArbTab?.blockedCount || 0} blocked`)] },
       historicalmatches: { id: "tabContentHistoricalMatches", title: "Historical Matches", parts: () => [progressPart("Historical search + chart", Boolean(window.historicalMatchesTab?.loaded && !window.historicalMatchesTab?.loading && !window.historicalMatchesTab?.rendering), window.historicalMatchesTab?.error || "", Boolean(window.historicalMatchesTab?.error))] },
       burstgb: { id: "tabContentBurstGb", title: "Burst HistGB", parts: () => [progressPart("Account + hourly scanner", window.burstGbTab?.statusPayload?.success === true, window.burstGbTab?.errors?.status || "", Boolean(window.burstGbTab?.errors?.status)), progressPart("1h chart + paper replay", window.burstGbTab?.replayPayload?.success === true, window.burstGbTab?.errors?.replay || "", Boolean(window.burstGbTab?.errors?.replay))] },
     };
@@ -11522,6 +11533,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       const isReversalTransformer = normalized === "reversaltransformer";
       const isLighterSpread = normalized === "lighterspread";
       const isUpbitBook = normalized === "upbitbook";
+      const isUpbitArb = normalized === "upbitarb";
       const isHistoricalMatches = normalized === "historicalmatches";
       const isBurstGb = normalized === "burstgb";
       if ($("navTabBacktest")) $("navTabBacktest").classList.toggle("active", isBacktest);
@@ -11539,6 +11551,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       if ($("navTabReversalTransformer")) $("navTabReversalTransformer").classList.toggle("active", isReversalTransformer);
       if ($("navTabLighterSpread")) $("navTabLighterSpread").classList.toggle("active", isLighterSpread);
       if ($("navTabUpbitBook")) $("navTabUpbitBook").classList.toggle("active", isUpbitBook);
+      if ($("navTabUpbitArb")) $("navTabUpbitArb").classList.toggle("active", isUpbitArb);
       if ($("navTabHistoricalMatches")) $("navTabHistoricalMatches").classList.toggle("active", isHistoricalMatches);
       if ($("navTabBurstGb")) $("navTabBurstGb").classList.toggle("active", isBurstGb);
       if ($("tabContentBacktest")) $("tabContentBacktest").style.display = isBacktest ? "block" : "none";
@@ -11556,6 +11569,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       if ($("tabContentReversalTransformer")) $("tabContentReversalTransformer").style.display = isReversalTransformer ? "block" : "none";
       if ($("tabContentLighterSpread")) $("tabContentLighterSpread").style.display = isLighterSpread ? "block" : "none";
       if ($("tabContentUpbitBook")) $("tabContentUpbitBook").style.display = isUpbitBook ? "block" : "none";
+      if ($("tabContentUpbitArb")) $("tabContentUpbitArb").style.display = isUpbitArb ? "block" : "none";
       if ($("tabContentHistoricalMatches")) $("tabContentHistoricalMatches").style.display = isHistoricalMatches ? "block" : "none";
       if ($("tabContentBurstGb")) $("tabContentBurstGb").style.display = isBurstGb ? "block" : "none";
       const activeNav = isBacktest ? $("navTabBacktest")
@@ -11574,6 +11588,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
         : isHistoricalMatches ? $("navTabHistoricalMatches")
         : isBurstGb ? $("navTabBurstGb")
         : isUpbitBook ? $("navTabUpbitBook")
+        : isUpbitArb ? $("navTabUpbitArb")
         : $("navTabUpbitScanner");
       if (activeNav && window.matchMedia("(max-width: 1024px)").matches) {
         // Center the tab only inside the horizontal navigation strip. Native
@@ -11670,6 +11685,10 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
         if (!isUpbitBook && window.upbitBookTab) {
           window.upbitBookTab.onTabDeactivated();
         }
+        activateEngineWhenReady(() => window.upbitArbTab, isUpbitArb, "tabContentUpbitArb");
+        if (!isUpbitArb && window.upbitArbTab) {
+          window.upbitArbTab.onTabDeactivated();
+        }
       }, 60);
     }
     window.switchMainTab = switchMainTab;
@@ -11689,13 +11708,14 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
     if ($("navTabReversalTransformer")) $("navTabReversalTransformer").addEventListener("click", () => switchMainTab("reversalTransformer"));
     if ($("navTabLighterSpread")) $("navTabLighterSpread").addEventListener("click", () => switchMainTab("lighterSpread"));
     if ($("navTabUpbitBook")) $("navTabUpbitBook").addEventListener("click", () => switchMainTab("upbitBook"));
+    if ($("navTabUpbitArb")) $("navTabUpbitArb").addEventListener("click", () => switchMainTab("upbitArb"));
     if ($("navTabHistoricalMatches")) $("navTabHistoricalMatches").addEventListener("click", () => switchMainTab("historicalMatches"));
     if ($("navTabBurstGb")) $("navTabBurstGb").addEventListener("click", () => switchMainTab("burstGb"));
 
     // Restore saved tab on load
     try {
       const savedTab = localStorage.getItem("skhynix_active_tab");
-      if (savedTab === "trading" || savedTab === "lighter" || savedTab === "crypto" || savedTab === "lighterCrypto" || savedTab === "lighterMicro" || savedTab === "backtest" || savedTab === "pairs" || savedTab === "compound" || savedTab === "strategyLab" || savedTab === "upbitScanner" || savedTab === "multiSpan" || savedTab === "priceForecast" || savedTab === "reversalTransformer" || savedTab === "lighterSpread" || savedTab === "upbitBook" || savedTab === "historicalMatches" || savedTab === "burstGb") {
+      if (savedTab === "trading" || savedTab === "lighter" || savedTab === "crypto" || savedTab === "lighterCrypto" || savedTab === "lighterMicro" || savedTab === "backtest" || savedTab === "pairs" || savedTab === "compound" || savedTab === "strategyLab" || savedTab === "upbitScanner" || savedTab === "multiSpan" || savedTab === "priceForecast" || savedTab === "reversalTransformer" || savedTab === "lighterSpread" || savedTab === "upbitBook" || savedTab === "upbitArb" || savedTab === "historicalMatches" || savedTab === "burstGb") {
         switchMainTab(savedTab);
       }
     } catch (e) {}
