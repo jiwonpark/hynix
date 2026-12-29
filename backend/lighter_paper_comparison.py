@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Dict, Mapping, Optional
 
 MODELS = ("adaptive", "anchor", "frozen")
+CLASS_NAMES = ("down", "flat", "up")
 INITIAL_USD = 10_000.0
 STAKE_USD = 100.0
 WINDOW = 100
@@ -18,12 +19,71 @@ CHART_INTERVAL_MS = 10_000
 CHART_POINTS = 180
 
 
+def _empty_class_stats():
+    return {
+        name: {"predicted": 0, "hits": 0, "misses": 0}
+        for name in CLASS_NAMES
+    }
+
+
+def _class_stats_for(wallet):
+    """Return the persisted per-predicted-class counters, repairing old state."""
+    stats = wallet.get("class_stats")
+    if not isinstance(stats, dict):
+        stats = _empty_class_stats()
+        wallet["class_stats"] = stats
+    for name in CLASS_NAMES:
+        row = stats.get(name)
+        if not isinstance(row, dict):
+            row = {}
+            stats[name] = row
+        row["predicted"] = int(row.get("predicted") or 0)
+        row["hits"] = int(row.get("hits") or 0)
+        row["misses"] = int(row.get("misses") or 0)
+    return stats
+
+
+def _record_class_result(wallet, call, hit):
+    try:
+        class_index = int(call.get("class"))
+    except (AttributeError, TypeError, ValueError):
+        return
+    if not 0 <= class_index < len(CLASS_NAMES):
+        return
+    row = _class_stats_for(wallet)[CLASS_NAMES[class_index]]
+    row["predicted"] += 1
+    row["hits"] += int(hit)
+    row["misses"] += int(not hit)
+
+
+def migrate_class_stats(state):
+    """Add class counters to a legacy comparison without inventing old history."""
+    if not state or not isinstance(state.get("models"), dict):
+        return False
+    if all(isinstance(wallet.get("class_stats"), dict)
+           for wallet in state["models"].values()):
+        return False
+    for wallet in state["models"].values():
+        _class_stats_for(wallet)
+    for row in state.get("predictions", []):
+        actual = row.get("actual")
+        if not isinstance(actual, int) or not 0 <= actual < len(CLASS_NAMES):
+            continue
+        for name in MODELS:
+            call = row.get(name)
+            if isinstance(call, dict):
+                _record_class_result(state["models"][name], call, int(call.get("class") == actual))
+    state["class_stats_seeded"] = True
+    return True
+
+
 def start(timestamp_ms, weights):
     return {
         "started_ms": timestamp_ms, "anchor_weights": weights,
         "scored": 0, "missed": 0, "predictions": [], "curve": [],
         "models": {name: {
             "correct": 0, "brier_sum": 0.0, "recent": [],
+            "class_stats": _empty_class_stats(),
             "direction_calls": 0, "direction_hits": 0,
             "signals": 0, "entries": 0, "closed": 0, "wins": 0,
             "position": None, "trades": [], "realized": 0.0, "unrealized": 0.0,
@@ -49,6 +109,7 @@ def resolve(state, sample, now, label=None, move_bps=None):
         call = row[name]
         hit = int(call["class"] == label)
         wallet["correct"] += hit
+        _record_class_result(wallet, call, hit)
         wallet["brier_sum"] += sum((p - int(i == label)) ** 2
                                     for i, p in enumerate(call["probabilities"]))
         wallet["recent"].append(hit)
@@ -165,6 +226,10 @@ def report(state, pending):
     """Return a bounded snapshot. Caller owns the lock and copies for transport."""
     if not state:
         return None
+    # Older checkpoints predate class-conditional counters. Seed the bounded
+    # dashboard tail once so the new panels are useful immediately, while the
+    # coverage field keeps the UI honest about history that cannot be rebuilt.
+    migrate_class_stats(state)
     # The fast status poll carries one complete fallback frame. Historical
     # matrices go over the stream once, not in every dashboard response.
     predictions = forecast_rows(state, pending)
@@ -172,6 +237,10 @@ def report(state, pending):
                        for row in predictions[1:]]
     models = {}
     for name, wallet in state["models"].items():
+        class_stats = {
+            class_name: dict(values)
+            for class_name, values in _class_stats_for(wallet).items()
+        }
         recent = wallet["recent"]
         previous = recent[:-WINDOW]
         pos = wallet["position"]
@@ -185,15 +254,23 @@ def report(state, pending):
             "brier": wallet["brier_sum"] / scored if scored else None,
             "recent_accuracy": _mean(recent[-WINDOW:]),
             "previous_accuracy": _mean(previous) if len(previous) == WINDOW else None,
+            "class_stats": class_stats,
         }
     curve = state["curve"][:]
     if not curve or curve[-1]["time_ms"] != state["as_of_ms"]:
         curve.append(_point(state))
+    class_stats_coverage = min(
+        (sum(row["predicted"] for row in _class_stats_for(wallet).values())
+         for wallet in state["models"].values()),
+        default=0,
+    )
     return {
         "started_ms": state["started_ms"], "as_of_ms": state["as_of_ms"],
         "initial_usd": INITIAL_USD, "stake_usd": STAKE_USD, "window": WINDOW,
         "anchor_weights": state["anchor_weights"],
         "scored": scored, "missed": state["missed"],
+        "class_stats_coverage": class_stats_coverage,
+        "class_stats_seeded": bool(state.get("class_stats_seeded")),
         "pending": sum("comparison" in p for p in pending),
         "predictions": predictions, "models": models, "curve": curve,
         "entry_signals": [

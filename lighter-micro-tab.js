@@ -239,6 +239,71 @@
     </svg>`;
   }
 
+  const CLASS_HISTOGRAMS = [
+    {key: "down", label: "Down", index: 0, color: "#ff8188"},
+    {key: "up", label: "Up", index: 2, color: "#42d6ac"},
+    {key: "flat", label: "Flat", index: 1, color: "#ffd79f"},
+  ];
+
+  function classHitMissRows(data, selected, classInfo) {
+    const hasPersistedStats = finiteNumber(data.class_stats_coverage) > 0;
+    return selected.map(key => {
+      const stats = data.models?.[key]?.class_stats?.[classInfo.key];
+      if (hasPersistedStats && stats) {
+        const hits = finiteNumber(stats.hits);
+        const misses = finiteNumber(stats.misses);
+        return {key, hits, misses, predicted: finiteNumber(stats.predicted)};
+      }
+      let predicted = 0, hits = 0;
+      for (const prediction of data.predictions || []) {
+        const actual = finiteNumber(prediction.actual);
+        const call = prediction[key];
+        if (actual === null || !call || finiteNumber(call.class) !== classInfo.index) continue;
+        predicted += 1;
+        hits += Number(actual === classInfo.index);
+      }
+      return {key, hits, misses: predicted - hits, predicted};
+    }).filter(row => row.predicted !== null && row.predicted > 0);
+  }
+
+  function paperClassHitMissPlots(data, selected, width) {
+    const plots = CLASS_HISTOGRAMS.map(classInfo => {
+      const rows = classHitMissRows(data, selected, classInfo);
+      if (!rows.length) {
+        return `<section class="lm-class-histogram" aria-label="${classInfo.label} prediction hit and miss histogram">
+          <h5 style="color:${classInfo.color}">${classInfo.label} predictions</h5>
+          <div class="lm-empty-plot">No scored ${classInfo.label.toLowerCase()} predictions yet</div>
+        </section>`;
+      }
+      const maximum = Math.max(1, ...rows.flatMap(row => [row.hits, row.misses]));
+      const w = Math.max(250, Math.floor(width || 320)), left = 34, end = w - 8, top = 16, bottom = 133;
+      const chartHeight = bottom - top, group = (end - left) / rows.length;
+      const barWidth = Math.min(24, Math.max(10, group * .2));
+      const y = value => bottom - chartHeight * value / maximum;
+      const grid = [0, .5, 1].map(fraction => {
+        const value = maximum * fraction, yy = y(value);
+        return `<path d="M${left},${yy}H${end}" stroke="#29394a"/><text x="${left - 5}" y="${yy + 4}" text-anchor="end">${Math.round(value)}</text>`;
+      }).join("");
+      const bars = rows.map((row, index) => {
+        const center = left + group * (index + .5);
+        const hitX = center - barWidth - 1, missX = center + 1;
+        const hitY = y(row.hits), missY = y(row.misses);
+        const hitHeight = Math.max(0, bottom - hitY), missHeight = Math.max(0, bottom - missY);
+        const shortLabel = row.key === "anchor" ? "Frozen" : PAPER_MODELS[row.key].label;
+        return `${hitHeight ? `<rect x="${hitX}" y="${hitY}" width="${barWidth}" height="${hitHeight}" fill="#42d6ac"><title>${PAPER_MODELS[row.key].label}: ${row.hits} ${classInfo.label.toLowerCase()} hits</title></rect>` : ""}
+          ${missHeight ? `<rect x="${missX}" y="${missY}" width="${barWidth}" height="${missHeight}" fill="#ff8188"><title>${PAPER_MODELS[row.key].label}: ${row.misses} ${classInfo.label.toLowerCase()} misses</title></rect>` : ""}
+          <text x="${center}" y="149" text-anchor="middle" fill="${PAPER_MODELS[row.key].color}">${shortLabel}</text>`;
+      }).join("");
+      return `<section class="lm-class-histogram" aria-label="${classInfo.label} prediction hit and miss histogram">
+        <h5 style="color:${classInfo.color}">${classInfo.label} predictions</h5>
+        <svg viewBox="0 0 ${w} 164" role="img" aria-label="${classInfo.label} prediction hits and misses">
+          ${grid}${bars}<text x="${left}" y="10" fill="#42d6ac">Hits</text><text x="${left + 30}" y="10" fill="#ff8188">Misses</text>
+        </svg>
+      </section>`;
+    }).join("");
+    return `<div class="lm-class-histograms">${plots}</div>`;
+  }
+
   const MODEL_INPUTS = [
     ["depth_imbalance", "Depth balance", "Depth"],
     ["microprice_displacement", "Microprice gap", "Microprice"],
@@ -1076,6 +1141,7 @@
           .lm-inspector{margin-top:14px;min-width:0;--wire-plus:#56d9c1;--wire-minus:#ff9b7e}
           .lm-inspector h3,.lm-inspector h4{margin:0}.lm-inspector .lm-chart-head{gap:8px 16px}
           .lm-inspector .lm-btn{font-size:12px;padding:6px 10px;line-height:18px}
+          .lm-class-histograms{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.lm-class-histogram{min-width:0;border:1px solid #253242;border-radius:7px;padding:7px;background:#101e2c}.lm-class-histogram h5{font-size:11px;margin:0 0 3px}.lm-class-histogram svg{display:block;width:100%;height:auto}.lm-class-histogram .lm-empty-plot{padding:38px 4px;font-size:11px}
           .lm-inspector-title{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
           .lm-inspector .lm-source{margin:0}.lm-inspector-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
           .lm-frame{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;margin:10px 0 0;padding:9px 0;border-top:1px solid #29394a;font-size:12px}
@@ -1115,7 +1181,7 @@
           .lm-history .lm-table small{color:#9aaec2;margin-left:5px;font-size:11px}
           .lm-comparison .lm-scoreboard{margin-top:12px}.lm-scoreboard summary{cursor:pointer;font-size:13px;color:#b8d9ff}
           .lm-scoreboard summary+.lm-replay{margin-top:12px}
-          @media(max-width:1000px){.lm-comparison .lm-columns{grid-template-columns:1fr}}
+          @media(max-width:1000px){.lm-comparison .lm-columns{grid-template-columns:1fr}.lm-class-histograms{grid-template-columns:repeat(3,minmax(180px,1fr));overflow-x:auto}.lm-class-histogram{min-width:180px}}
           @media(max-width:600px){
             .lm-comparison .lm-table,.lm-comparison .lm-table th{font-size:11px}.lm-comparison .lm-table td,.lm-comparison .lm-table th{padding:6px 4px}
             .lm-comparison .lm-table td:first-child,.lm-comparison .lm-table th:first-child{position:sticky;left:0;background:#111923}
@@ -1255,6 +1321,9 @@
                 <h4>Hit / miss histogram</h4>
                 <div class="lm-source">Scored forecasts only · pending and missed labels excluded</div>
                 <div class="lm-plot" data-micro-ref="hitMissPlot"></div>
+                <h4>Prediction-class breakdown</h4>
+                <div class="lm-source" data-micro-ref="classHistogramNote">Down, up, and flat predictions · hit means the predicted class matched the resolved label</div>
+                <div class="lm-plot" data-micro-ref="classHistograms"></div>
                 <div class="scroll" data-micro-ref="progressTable"></div>
                 <div class="lm-source" data-micro-ref="progressNote"></div>
               </section>
@@ -2655,6 +2724,19 @@
         hitMissTarget.width = hitMissWidth;
         hitMissTarget.models = ids.join();
       }
+      const classTarget = this.refs.classHistograms;
+      const classWidth = classTarget.clientWidth;
+      if (!classTarget.firstChild || classTarget.data !== d || classTarget.width !== classWidth || classTarget.models !== ids.join()) {
+        classTarget.innerHTML = paperClassHitMissPlots(d, ids, classWidth);
+        classTarget.data = d;
+        classTarget.width = classWidth;
+        classTarget.models = ids.join();
+      }
+      const classCoverage = finiteNumber(d.class_stats_coverage) ?? 0;
+      const classScope = classCoverage < d.scored
+        ? `Class breakdown · ${classCoverage.toLocaleString("en-US")} of ${d.scored.toLocaleString("en-US")} scored forecasts counted · older labels were not backfilled`
+        : `Class breakdown · ${classCoverage.toLocaleString("en-US")} scored forecasts counted`;
+      this.setText("classHistogramNote", `${classScope} · hit = predicted class matched the resolved label`);
     }
 
     renderComparison() {
@@ -2662,10 +2744,10 @@
       const refs = this.refs;
       this.renderHistory();
       if (!d || !MODEL_IDS.every(k => d.models?.[k])) {
-        for (const ref of ["wallets", "equityPlot", "accuracyPlot", "hitMissPlot", "equityTable", "progressTable"]) {
+        for (const ref of ["wallets", "equityPlot", "accuracyPlot", "hitMissPlot", "classHistograms", "equityTable", "progressTable"]) {
           refs[ref].innerHTML = "";
         }
-        for (const ref of ["progressNote", "progressSummary", "equitySummary", "walletTerms"]) this.setText(ref, "");
+        for (const ref of ["progressNote", "progressSummary", "equitySummary", "walletTerms", "classHistogramNote"]) this.setText(ref, "");
         this.setText("walletSource", "Paper wallets unavailable · waiting for a fresh validated book");
         this.setText("comparisonSummary", "Waiting for matched predictions");
         return;

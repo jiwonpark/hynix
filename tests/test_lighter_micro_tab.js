@@ -598,10 +598,12 @@ async function run() {
   const wallet = {position:null, trades:[], equity:10000.25, realized:.25, unrealized:0,
     max_drawdown:0, signals:2, entries:1, closed:1, wins:1, marked_ms:wallNow,
     recent_accuracy:.64, previous_accuracy:.60, brier:.4, accuracy:.55,
+    class_stats:{down:{predicted:5,hits:3,misses:2},flat:{predicted:4,hits:2,misses:2},up:{predicted:6,hits:5,misses:1}},
     direction_accuracy:1, direction_calls:2, available:10000.25};
   const comparison = {
     models: modelFields(wallet), started_ms:wallNow-30000, as_of_ms:wallNow,
     initial_usd:10000, stake_usd:100, window:100, scored:200, pending:1, missed:1,
+    class_stats_coverage:200,
     curve:[{time_ms:wallNow-10000, equity:modelFields(10000), accuracy:modelFields(.6)},
            {time_ms:wallNow, equity:modelFields(10000.25), accuracy:modelFields(.64)}],
     predictions:[{time_ms:wallNow, mid:12345.00,
@@ -624,6 +626,10 @@ async function run() {
   assert.match(tab.refs.equityPlot.innerHTML, /<svg/);
   assert.match(tab.refs.accuracyPlot.innerHTML, /64.0%/);
   assert.match(tab.refs.hitMissPlot.innerHTML, /128 hits/);
+  assert.match(tab.refs.classHistograms.innerHTML, /Down predictions/);
+  assert.match(tab.refs.classHistograms.innerHTML, /Up predictions/);
+  assert.match(tab.refs.classHistograms.innerHTML, /Flat predictions/);
+  assert.match(tab.refs.classHistograms.innerHTML, /3 down hits/);
   tab.refs.equityPlot.clientWidth = 320;
   tab.renderPaperPlots();
   assert.match(tab.refs.equityPlot.innerHTML, /viewBox="0 0 320 170"/);
@@ -635,6 +641,7 @@ async function run() {
   assert.match(tab.refs.historyRows.innerHTML, /No paper fills/);
   assert.doesNotMatch(tab.refs.equityTable.innerHTML, /Adaptive/);
   assert.doesNotMatch(tab.refs.hitMissPlot.innerHTML, /Adaptive/);
+  assert.doesNotMatch(tab.refs.classHistograms.innerHTML, /Adaptive/);
   click("prints");
   assert.match(tab.refs.historyRows.innerHTML, /&lt;9007199254740993&gt;/);
   click("holdHistory");

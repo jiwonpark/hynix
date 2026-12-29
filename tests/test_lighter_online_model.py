@@ -197,6 +197,10 @@ def test_matched_forecasts_signal_without_capacity_and_resume_open_wallet(tmp_pa
     report = _comparison(model)
     assert report["scored"] == 1 and report["predictions"][-1]["actual"] == 2
     assert report["models"]["adaptive"]["accuracy"] == 1
+    adaptive_classes = report["models"]["adaptive"]["class_stats"]
+    assert sum(row["predicted"] for row in adaptive_classes.values()) == report["scored"]
+    assert sum(row["hits"] for row in adaptive_classes.values()) == report["models"]["adaptive"]["correct"]
+    assert report["class_stats_coverage"] == report["scored"]
     assert report["models"]["adaptive"]["direction_accuracy"] == 1
     assert report["models"]["frozen"]["direction_accuracy"] is None
     assert report["models"]["adaptive"]["position"]["side"] == -1
