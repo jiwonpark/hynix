@@ -6,11 +6,13 @@ from functools import lru_cache
 import numpy as np
 
 from . import burst_gb_strategy as gb
+from . import burst_turns as turns
 from .burst_hold_build import channel, lag
 from .burst_hold_feed import CACHE, SYMBOLS
 from .burst_hold_inventory import cs
 
 ID = "release_hold_pool"
+IDS = (ID, turns.ID)
 BASE = np.array([1.6, 0.8, 0.15, 0.15, 0.15, 0.15])
 # Weekly folds retain the research clock, including across process restarts.
 ANCHOR = (29428585 + 35) * 60
@@ -36,7 +38,11 @@ EXTRA = {
 def config(raw=None):
     raw = raw or {}
     c = gb.normalize_config(raw)
-    c["strategy_id"] = ID
+    c["strategy_id"] = raw.get("strategy_id", ID)
+    if c["strategy_id"] not in IDS:
+        raise ValueError("Unknown Hold strategy")
+    if c["strategy_id"] == turns.ID:
+        turns.configure(c, raw)
     c["enabled_coins"] = [s for s in SYMBOLS if s in raw.get("enabled_coins", SYMBOLS)]
     for key, (_, param, value, lo, hi) in OPTIONS.items():
         c["use_" + key] = raw.get("use_" + key, True) is True
@@ -245,6 +251,11 @@ def hold_scores(p, active, core, fast, slow, h, c, first):
 def decide(p, c, days=7):
     h = np.arange(len(p["close_s"])) * 12
     signals, raw, prob, mult, kelly = breakouts(p, c)
+    reference = signals
+    confirmed = c["strategy_id"] == turns.ID
+    if confirmed and not c["use_breakout"]:
+        signals = np.zeros_like(signals)
+        raw = np.zeros_like(raw)
     base, start, end, trim = campaigns(p["price"], h, raw, p["inventory"], c)
     active = base != 0
     fast, slow = channel_values(p, c)
@@ -253,8 +264,10 @@ def decide(p, c, days=7):
         core += active * slow * BASE * c["counter_pct"] / 100
     core[abs(core) < 1.0e-12] = 0.0
     first = max(0, len(h) - 24 * days)
+    # Include the pre-window hold decisions needed by the supplemental clock.
+    fit_first = max(0, first - 24 * 10) if confirmed else first
     scores = (
-        hold_scores(p, active, core, fast, slow, h, c, first)
+        hold_scores(p, active, core, fast, slow, h, c, fit_first)
         if c["use_learned"]
         else np.full((*core.shape, 2), np.nan)
     )
@@ -266,7 +279,7 @@ def decide(p, c, days=7):
     # Never let a channel reversal override a user-selected direction limit.
     if c["direction_mode"] != "both":
         target[target * (1 if c["direction_mode"] == "long_only" else -1) < 0] = 0
-    return {
+    d = {
         "signals": signals,
         "raw": raw,
         "prob": prob,
@@ -283,6 +296,13 @@ def decide(p, c, days=7):
         "target": target,
         "first": first,
     }
+    if confirmed:
+        longer = np.full_like(scores, np.nan)
+        if c["use_long_vote"]:
+            other = dict(c, hold_hours=c["long_vote_hours"])
+            longer = hold_scores(p, active, core, fast, slow, h, other, fit_first)
+        turns.combine(p, c, h, d, longer, reference)
+    return d
 
 
 def intent(d, i, j, step=0):
@@ -308,7 +328,8 @@ def signal_row(p, d, i, j):
         "p_real": float(d["prob"][i, j]),
         "ml_mult": float(d["mult"][i, j]),
         "kelly_mult": float(d["kelly"][i, j]),
-        "model_set": "Hold · GB + NN + ridge",
+        "model_set": "Confirmed turns · GB + NN + ridge" if "extra" in d else "Hold · GB + NN + ridge",
+        "setup": ("Turn" if "extra" in d and d["extra"][i, j] else "Breakout") if side else "Wait",
         "target_weight": float(d["target"][i, j]),
         "filled": False,
     }
@@ -355,7 +376,8 @@ def scanner(p, d, c, positions, source):
         add("ml_sizing", "ml_sizing", True, f"{e['ml_mult']:.2f}×", "Clipped", "sizing")
         add("kelly_vol", "kelly_vol", True, f"{e['kelly_mult']:.2f}×", c["kelly_target_vol"], "sizing")
         k = int(d["start"][i, j])
-        active = k >= 0
+        turn = "turn_side" in d and d["turn_side"][i, j] != 0
+        active = k >= 0 and not turn
         pos = positions.get(sym)
         add(
             "pressure",
@@ -400,7 +422,7 @@ def scanner(p, d, c, positions, source):
         )
         ix = 0 if (pos or {}).get("side") == "LONG" else 1
         keep = d["scores"][i, j]
-        check = bool(pos) and not active
+        check = bool(pos) and k < 0
         add(
             "channel",
             "channel",
@@ -417,6 +439,9 @@ def scanner(p, d, c, positions, source):
             "Long / short bp",
             "exit",
         )
+        if "extra" in d:
+            move = 100 * d["turn_side"][i, j] * (e["price"] / p["C1"][k, j] - 1) if turn else 0
+            turns.scan(c, d, j, add, check, ix, move, i - k if turn else -1)
         e.update(
             source=source,
             bar_close_s=e["close_time"],
@@ -607,7 +632,7 @@ def replay(p, d, c, days, fee_bp):
         "live_only_note": "Paper starts flat. Uses 5m closes with a 5m delay, funding and fees. Live lot sizes, order book, margin, partial fills and reconciliation are excluded. Turn signals can differ from adjusted targets.",
     }
     return {
-        "strategy_id": ID,
+        "strategy_id": c["strategy_id"],
         "source": "PAPER",
         "config": c,
         "summary": summary,

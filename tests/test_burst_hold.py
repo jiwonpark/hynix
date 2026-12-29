@@ -95,16 +95,20 @@ def live():
     }
 
 
-def test_replacement_gate_and_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("old,target", [(STRATEGY_ID, h.ID), (h.ID, h.turns.ID), (h.turns.ID, h.ID)])
+def test_replacement_gate_and_restart(tmp_path, monkeypatch, old, target):
     async def run():
         client = AsyncMock()
         state = tmp_path / "bot.json"
         bot = BurstGbBot(client, state_path=state)
+        if old in h.IDS:
+            bot.state.update(strategy_id=old, config=h.config({"strategy_id": old}))
+        original = bot.state["config"].copy()
         bot.state["enabled"] = True
         body = {
-            "strategy_id": h.ID,
-            "replace_strategy": STRATEGY_ID,
-            "config": h.config(),
+            "strategy_id": target,
+            "replace_strategy": old,
+            "config": h.config({"strategy_id": target}),
             "enabled": True,
             "confirm_live_trading": True,
         }
@@ -116,6 +120,8 @@ def test_replacement_gate_and_restart(tmp_path, monkeypatch):
             await bot.configure(body)
         with pytest.raises(ValueError):
             await bot.replace_strategy(dict(body, confirm_live_trading=1))
+        with pytest.raises(ValueError, match="Replay strategy"):
+            await bot.replace_strategy(dict(body, config=dict(original, strategy_id=old)))
         for account in (
             dict(live(), stale=True),
             dict(live(), timestamp=1),
@@ -138,15 +144,16 @@ def test_replacement_gate_and_restart(tmp_path, monkeypatch):
         client.request.side_effect = [[], [{"symbol": "XRPUSDT"}]]
         with pytest.raises(ValueError):
             await bot.replace_strategy(body)
-        assert bot.state["strategy_id"] == STRATEGY_ID and bot.state["enabled"]
+        assert bot.state["strategy_id"] == old and bot.state["enabled"]
         client.request.side_effect = [[], [], {"dualSidePosition": False}]
         await bot.replace_strategy(body)
-        assert bot.state["strategy_id"] == h.ID
+        assert bot.state["strategy_id"] == target
         assert bot.state["enabled"] and not bot.state["positions"]
         loaded = BurstGbBot(client, state_path=state)
-        assert loaded.state["strategy_id"] == h.ID and loaded.state["enabled"]
+        assert loaded.state["strategy_id"] == target and loaded.state["enabled"]
+        assert loaded.state["config"] == body["config"]
         assert "XRPUSDT" in loaded.state["config"]["enabled_coins"]
-        assert "XRPUSDT" not in loaded.state["saved_configs"][STRATEGY_ID]["enabled_coins"]
+        assert loaded.state["saved_configs"][old] == original
         with pytest.raises(ValueError):
             await bot.replace_strategy(body)
         client.create_order.assert_not_awaited()
@@ -186,6 +193,74 @@ def test_interrupted_order(tmp_path):
         assert new.state["positions"]["BTCUSDT"]["qty"] == 0.002
 
     run_in_loop(run())
+
+
+def turns_fixture():
+    p = fixture()
+    p["turnover_1h"] = np.ones_like(p["r4"]) * 100
+    # Both signs reverse over the last three five-minute bars.
+    p["price"][-4, :2] = [99.5, 100.5]
+    p["price"][-1, :2] = [99.7, 100.3]
+    p["C1"] = p["price"][::12]
+    c = h.config({"strategy_id": h.turns.ID, "use_learned": False, "use_long_vote": False})
+    return p, c
+
+
+def test_shared_turns_and_independent_conditions():
+    p, c = turns_fixture()
+    d = h.decide(p, c)
+    np.testing.assert_array_equal(d["extra"][-1], [1, -1, 0, 0, 0, 0])
+    np.testing.assert_allclose(d["target"][-1], [.05, -.05, 0, 0, 0, 0])
+    assert h.intent(d, 199, 0, 11)[0] == pytest.approx(.05)
+    statuses = h.scanner(p, d, c, {}, "PAPER")[h.SYMBOLS[0]]["conditions"]
+    states = {x["key"]: x["status"] for x in statuses}
+    assert states["quiet"] == "PASS" and states["reversal"] == "WAITING"
+    assert states["long_vote"] == "OFF"
+    assert not h.decide(p, dict(c, quiet_min=4))["signals"].any()
+    assert not h.decide(p, dict(c, use_quiet=False))["signals"].any()
+    assert not h.decide(p, dict(c, turn_bars=12))["signals"].any()
+    restricted = h.decide(p, dict(c, direction_mode="long_only"))
+    assert restricted["target"][-1, 0] == pytest.approx(.1)
+    assert not restricted["target"][-1, 1]
+    # A concurrent primary campaign blocks a turn fill but never its marker.
+    p["r4"][-2, 0] = .01
+    busy = h.decide(p, c)
+    assert busy["extra"][-1, 0] == 1 and busy["turn_side"][-1, 0] == 0
+    assert len(h.replay(p, busy, c, 7, 5)["entry_signals"]) == 3
+    # Disabling breakout execution leaves peer observations available.
+    p["r4"][-2, 2:4] = .01
+    peer = dict(c, use_quiet=False, use_breakout=False)
+    assert h.decide(p, peer)["extra"][-1, 0] == 1
+    assert not h.decide(p, dict(peer, pullback_peers=3))["extra"].any()
+    with pytest.raises(ValueError, match="turnover"):
+        h.decide(dict(p, turnover_1h=None), c)
+
+
+@pytest.mark.parametrize("price,reduce", [(100.4, True), (96.5, True), (99.8, False)])
+def test_turn_live_exit_uses_completed_close_only(tmp_path, monkeypatch, price, reduce):
+    p, c = turns_fixture()
+    d = h.decide(p, c)
+    bar = int(p["close_s"][-1])
+    monkeypatch.setattr(time, "time", lambda: bar + 600)
+    sym = h.SYMBOLS[0]
+    client = AsyncMock()
+    pos = dict(symbol=sym, position_amt=1, mark_price=price, notional=price)
+    client.get_detailed_account_overview.return_value = dict(live(), positions=[pos])
+    bot = BurstGbBot(client, state_path=tmp_path / "bot.json")
+    bot.state.update(enabled=True, strategy_id=h.turns.ID, config=c,
+                     positions={sym: dict(qty=1, side="LONG", entry_price=99.7)})
+    bot.hold_decisions = AsyncMock(return_value=(p, d))
+    bot._ensure_exchange_rules = AsyncMock(return_value={sym: (.01, .01, 5)})
+    bot._get_klines_paginated = AsyncMock(return_value=[
+        [bar * 1000, 99.7, 101, 95, price, 1, 0, 100, 1, 1, 50],
+        [(bar + 300) * 1000, price, 101, 95, 95, 1, 0, 100, 1, 1, 50],
+    ])
+    bot.place_hold = AsyncMock()
+    run_in_loop(bot.tick_hold())
+    if reduce:
+        bot.place_hold.assert_awaited_once_with(sym, -1, True, bar, 0, "Release")
+    else:
+        bot.place_hold.assert_not_awaited()
 
 
 def test_flat_replay_does_not_inherit_pre_window_positions():

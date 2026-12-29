@@ -87,7 +87,7 @@ class HoldExecution:
             target = body.get("strategy_id")
             old = self.state["strategy_id"]
             if (
-                target not in (gb.STRATEGY_ID, hold.ID)
+                target not in (gb.STRATEGY_ID, *hold.IDS)
                 or target == old
                 or body.get("replace_strategy") != old
                 or body.get("confirm_live_trading") is not True
@@ -95,12 +95,15 @@ class HoldExecution:
                 or not isinstance(body.get("config"), dict)
             ):
                 raise ValueError("Refresh and explicitly confirm the current strategy replacement")
-            cfg = hold.config(body["config"]) if target == hold.ID else gb.normalize_config(body["config"])
+            if body["config"].get("strategy_id", target) != target:
+                raise ValueError("Replay strategy differs from requested strategy")
+            cfg = (hold.config(dict(body["config"], strategy_id=target))
+                   if target in hold.IDS else gb.normalize_config(body["config"]))
             if not cfg["enabled_coins"]:
                 raise ValueError("Select at least one market")
             if any(body["config"].get(k) != v for k, v in cfg.items() if k != "strategy_id"):
                 raise ValueError("Run a fresh replay with valid settings before switching")
-            if target == hold.ID:
+            if target in hold.IDS:
                 await self.hold_decisions(cfg)
             else:
                 self._bundle()
@@ -114,7 +117,7 @@ class HoldExecution:
             if "archive_tab4" in body or "confirm_archive_tab4" in body:
                 review = body.get("archive_tab4")
                 if (
-                    target != hold.ID
+                    target not in hold.IDS
                     or body.get("confirm_archive_tab4") is not True
                     or not review
                     or not isinstance(review, dict)
@@ -136,7 +139,7 @@ class HoldExecution:
         verify_account(final)
         if differences(final, {}):
             raise ValueError("Markets changed during activation")
-        if target == hold.ID:
+        if target in hold.IDS:
             hold.current()
 
         # No awaits between checking ownership and persisting the two locked states.
@@ -207,7 +210,7 @@ class HoldExecution:
             error = f"{pending['symbol']} order outcome unresolved. Use Reconcile before trading."
         return {
             "success": True,
-            "strategy_id": hold.ID,
+            "strategy_id": c["strategy_id"],
             "enabled": self.state["enabled"],
             "venue": "binance_futures",
             "server_time_ms": int(1000 * now),
@@ -219,7 +222,7 @@ class HoldExecution:
             "data_age_seconds": round(now - stamp, 1) if stamp else None,
             "scan_error": error,
             "config": copy.deepcopy(c),
-            "default_config": hold.config(),
+            "default_config": hold.config({"strategy_id": c["strategy_id"]}),
             "account": acc,
             "scanner": scanner,
             "forming_1h": {},
@@ -283,7 +286,7 @@ class HoldExecution:
                 "entry_time_ms": (prev or {}).get("entry_time_ms", when),
                 "order_id": resp.get("orderId"),
                 "target_weight": job["weight"],
-                "model_set": hold.ID,
+                "model_set": self.state["strategy_id"],
                 "bar_close_s": job["bar"],
             }
         self._log_event(
@@ -360,19 +363,23 @@ class HoldExecution:
             if not pos and (not w or step != bar or not self.state["enabled"] or not fresh):
                 continue
             if pos and step != bar and w:
-                if not c["use_take_profit"]:
+                turn = "turn_side" in d and d["turn_side"][i, j] != 0
+                watch = (c["use_turn_tp"] or c["use_turn_sl"]) if turn else c["use_take_profit"]
+                if not watch:
                     continue
                 candles = await self._get_klines_paginated(sym, "5m", 14)
                 prices, _ = gb.parse_raw_klines(candles, 300, step)
                 ref = p["C1"][first, j]
-                side = 1 if d["raw"][first, j] > 0 else -1
-                if not any(
-                    side * (prices[a][3] / ref - 1) * 100 >= c["tp_pct"] - 1.0e-10
-                    for a in range(bar, step, 300)
-                ):
+                side = int(d["turn_side"][i, j]) if turn else (1 if d["raw"][first, j] > 0 else -1)
+                moves = (side * (prices[a][3] / ref - 1) for a in range(bar, step, 300))
+                if turn:
+                    if not any(hold.turns.hit(move, c) for move in moves):
+                        continue
+                elif not any(move * 100 >= c["tp_pct"] - 1.0e-10 for move in moves):
                     continue
                 w = 0.0
-            targets[sym] = (w, l, s, fresh)
+            label = "Turn" if "turn_side" in d and d["turn_side"][i, j] else "Breakout"
+            targets[sym] = (w, l, s, fresh, label)
         if not targets:
             self.state["hold_step"] = step
             return
@@ -394,7 +401,7 @@ class HoldExecution:
         # Reserve a step before any order. Retrying a partially completed batch is unsafe.
         self.state["hold_step"] = step
         self._save_state()
-        for sym, (weight, l, s, fresh) in targets.items():
+        for sym, (weight, l, s, fresh, label) in targets.items():
             if sym not in rules:
                 continue
             pos = self.state["positions"].get(sym)
@@ -446,5 +453,5 @@ class HoldExecution:
                 reducing,
                 bar,
                 weight,
-                "Release" if goal == 0 else "Adjust" if old else "Breakout",
+                "Release" if goal == 0 else "Adjust" if old else label,
             )

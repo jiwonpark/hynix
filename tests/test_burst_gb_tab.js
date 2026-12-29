@@ -44,12 +44,13 @@ assert.match(js, /Paper entry \(faint = skipped signal\)/, "Must show left/right
 console.log("Burst HistGB tab wiring and UI invariants passed");
 
 // Run the confirmation logic against an in-memory terminal. No network access.
-async function verifyHoldPreview() {
-  const original = "sz_r48_gb_percoin_cv", target = "release_hold_pool";
+async function verifyHoldPreview(original, target) {
+  const turns = target === "hold_frequency_retrace_one";
   const settings = {
     strategy_id:target, enabled_coins:["ETHUSDT","XRPUSDT"], direction_mode:"both",
     exchange_leverage:5, risk_scale:1, per_coin_cap:2.5, max_gross_leverage:4.5
   };
+  if (turns) Object.assign(settings, {turn_pct:10, use_turn_tp:true, turn_tp_pct:0.6, use_turn_sl:true, turn_sl_pct:3});
   const live = {strategy_id:original, enabled:true, account:{authenticated:true}, hold_ready:true, hold_bar_s:3600};
   const preview = {config:{...settings}, strategy_id:target, summary:{end_time_s:3600}};
   const fake = new tab.constructor();
@@ -57,7 +58,8 @@ async function verifyHoldPreview() {
   let dialogs = 0;
   global.window = {terminalLockManager:{}, confirm: text => {
     assert.match(text, /XRPUSDT/);
-    assert.match(text, /No automatic stop loss/);
+    assert.match(text, turns ? /Confirmed turns · shared.*LIVE Binance/ : /No automatic stop loss/);
+    if (turns) assert.match(text, /Turn profit 0.6%, loss 3%/);
     return ++dialogs === 2;
   }};
   global.fetch = async (url, opts) => {
@@ -102,4 +104,6 @@ async function verifyHoldPreview() {
   assert.equal(requests[1].body.confirm_live_trading,true);
   console.log("Hold preview and authenticated replacement checks passed");
 }
-verifyHoldPreview().catch(e=>{ console.error(e); process.exitCode=1; });
+verifyHoldPreview("sz_r48_gb_percoin_cv", "release_hold_pool")
+  .then(() => verifyHoldPreview("release_hold_pool", "hold_frequency_retrace_one"))
+  .catch(e=>{ console.error(e); process.exitCode=1; });

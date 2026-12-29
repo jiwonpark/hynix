@@ -237,6 +237,9 @@ def build(end):
     # hold training labels. The final row has no available future trade.
     ix = h[:-1] + 1
     prices = np.divide(flow[ix], qty[ix], out=np.zeros_like(flow[ix]), where=qty[ix] > 0)
+    # Turnover for the completed hour, ending at each decision timestamp.
+    money = cs(flow.sum(axis=2))
+    frame["turnover_1h"] = money[h] - money[h - 12]
     frame.update(inventory=inv, price=p[h[0] :], funding=f[h[0] :], quotes=prices, **swing)
     if not all(np.isfinite(a).all() for a in frame.values()):
         raise ValueError("Invalid Hold inputs")

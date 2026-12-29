@@ -1,4 +1,4 @@
-/* Hyperion Burst. Five-coin HistGB and six-coin Hold share one live executor.
+/* Hyperion Burst. HistGB, Hold and Confirmed turns share one live executor.
  * Live-ready Binance Futures executor (starts OFF, gated by terminal auth + explicit confirm),
  * per-condition PASS/WAITING/OFF/UNAVAILABLE/N/A badges, separate always-active execution safeguards,
  * and causal paper replay with a strictly position-independent `entry_signals` stream.
@@ -12,8 +12,10 @@
 
   const SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "DOGEUSDT"];
   const HIST = "sz_r48_gb_percoin_cv", HOLD = "release_hold_pool";
-  const markets = (id) => id === HOLD ? [...SYMBOLS.slice(0,3), "XRPUSDT", ...SYMBOLS.slice(3)] : SYMBOLS;
-  const strategyName = (id) => id === HOLD ? "Hold · All idle hours" : "Burst HistGB";
+  const TURNS = "hold_frequency_retrace_one";
+  const sixCoin = id => id === HOLD || id === TURNS;
+  const markets = (id) => sixCoin(id) ? [...SYMBOLS.slice(0,3), "XRPUSDT", ...SYMBOLS.slice(3)] : SYMBOLS;
+  const strategyName = (id) => id === TURNS ? "Confirmed turns · shared" : id === HOLD ? "Hold · All idle hours" : "Burst HistGB";
   const holdRules = [
     ["pressure", "Flow tilt", [["flow_pct", "%"]]],
     ["inventory", "Opposing inventory trim", [["trim_pct", "%"]]],
@@ -22,6 +24,28 @@
     ["learned", "Keep if value exceeds", [["hold_min_bp","bp"],["hold_hours","h"],["damage_pct","% penalty"]]]
   ];
   const holdSize = [["active_pct","% base"],["xrp_pct","% XRP"],["budget","× budget"],["tolerance_pct","% tolerance"]];
+  const turnRules = [
+    ["breakout", "Primary breakout · priority", [["breakout_pct", "% of target"]]],
+    ["quiet", "Quiet reversal · fade 1h", []],
+    ["quiet_move", "Quiet · absolute 1h move >", [["quiet_min", "× RMS"]]],
+    ["quiet_volume", "Quiet · hourly volume <", [["quiet_max_volume", "× mean"]]],
+    ["turn_confirm", "Quiet · turn back", [["turn_bars", "× 5m"]]],
+    ["pullback", "Pullback · prior net breadth ≥", [["pullback_peers", "peers"]]],
+    ["pullback_move", "Pullback · 1h against peers", []],
+    ["pullback_confirm", "Pullback · turn with peers", [["pullback_bars", "× 5m"]]],
+    ["reversal", "Fade 4h on opposite 1h", []],
+    ["reversal_move", "Fade · absolute 4h move >", [["reversal_min", "× 2 RMS"]]],
+    ["reversal_volume", "Fade · hourly volume >", [["reversal_min_volume", "× mean"]]],
+    ["reversal_trend", "Fade · agree with trend", [["trend_hours", "h"]]],
+    ["turn_tp", "End turn · favorable move", [["turn_tp_pct", "%"]]],
+    ["turn_sl", "End turn · adverse move", [["turn_sl_pct", "%"]]],
+    ["turn_timeout", "End turn · timeout", [["turn_timeout_hours", "h"]]],
+    ["long_vote", "Longer horizon · keep above", [["long_vote_min_bp", "bp"], ["long_vote_hours", "h"]]],
+    ["price_vote", "Keep · squared price moves", [["price_vote_bars", "× 5m"]]]
+  ];
+  const turnSize = [["turn_pct", "% equity / calls"], ["rms_hours", "h RMS"], ["rms_floor_pct", "% RMS floor"], ["volume_hours", "h volume mean"]];
+  const rulesFor = id => id === TURNS ? [...holdRules, ...turnRules] : holdRules;
+  const sizingFor = id => id === TURNS ? [...holdSize, ...turnSize] : holdSize;
   const holdInputs = (fields,cfg) => fields.map(([k,unit]) =>
     `<label><input id="bgbThr_${k}" class="bgb-num" type="number" step="any" value="${Number(cfg[k])}" /> ${unit}</label>`).join(" ");
   const STATUS_POLL_MS = 60000;
@@ -398,12 +422,20 @@
             <label>Replay strategy <select id="bgbStrategy" class="bgb-sel" disabled>
               <option value="sz_r48_gb_percoin_cv">Burst HistGB · 5 coins</option>
               <option value="release_hold_pool">Hold · All idle hours · 6 coins</option>
+              <option value="hold_frequency_retrace_one">Confirmed turns · shared · 6 coins</option>
             </select></label>
             <span id="bgbPreviewNote" style="flex:1;min-width:180px">Loading live strategy…</span>
             <button id="bgbReplace" type="button" class="bgb-btn bgb-btn-primary" hidden>Replace live strategy</button>
           </div>
           <div id="bgbHoldInfo" class="bgb-banner" style="display:none">
             <span><b>Hold · All idle hours</b> · BTC, ETH, SOL, BNB, DOGE and XRP. Hourly breakout signals, trees and neural nets for sizing, an inventory forecast and a weekly regression for exits. XRP uses tree sizing only. The channel can reverse a small target. Idle rules can keep existing units after the breakout ends. Only active breakouts can add exposure. Execution starts five minutes later. The adjusted direction can differ from the entry arrow.</span>
+          </div>
+          <div id="bgbTurnsInfo" class="bgb-banner" style="display:none">
+            <span><b>Confirmed turns · shared</b> · Six coins, long and short. Breakouts use supervised trees, neural sizing except on XRP, and inventory adjustment. No RL.
+            On other hourly closes, quiet reversals, basket pullbacks and high-volume reversals vote. Opposites cancel.
+            Turn size divides by that hour’s signal count (minimum one), recalculated hourly within spare capacity.
+            Primary requests and uninterrupted holds take priority. A matching channel or a majority of enabled ridge and price votes can retain existing breakout units.
+            Turn exits use the signal price and completed 5m closes, with a 5m execution delay. No exchange stop. Orders and fills can differ from arrows.</span>
           </div>
           <div id="bgbCvInfo" class="bgb-banner warn">
             <span><b>Model disclosure:</b> 5-yr CV study scored <b>+221.8%/yr</b>, worst drop <b>-38.2%</b>, Calmar <b>5.81</b>, peak <b>3.32×</b> (2022–2025 folds saw later years in training; 2026 was forward-in-time). Live bars (≥ 2026-12-16 UTC) use <code>live_2027</code> (trained 2022–2026); earlier replay bars use <code>fold_2026</code> (trained 2022–2025 only) for zero leakage. Aggressive default: <b>1.0× scale / 4.5× gross cap</b>.</span>
@@ -499,7 +531,7 @@
               <button id="bgbBtnResetCfg" class="bgb-btn" type="button">Reset Defaults</button>
             </div>
             <p style="font-size:10.5px;color:#64748b;margin:6px 0 0;">
-              Run Paper Replay to test edits. Live changes require unlock. To edit active Hold settings, pause and reconcile to flat first.
+              Run Paper Replay to test edits. Live changes require unlock. To edit active Hold or Confirmed turns settings, pause and reconcile to flat first.
             </p>
           </section>
 
@@ -544,6 +576,8 @@
       byId("bgbBtnResetCfg")?.addEventListener("click", () => {
         const def = this.statusPayload?.defaults?.[this.preview] || this.statusPayload?.default_config;
         if (def) {
+          this.replayFeeBps = def.fee_bps;
+          byId("bgbReplayFee").value = this.replayFeeBps;
           this.draftConfig = {...def, strategy_id:this.preview};
           this.renderConditions();
           this._setToast("Draft reset. Run Paper Replay to check the defaults.");
@@ -600,7 +634,10 @@
         });
       });
       document.getElementById("tabContentBurstGb").addEventListener("change", (e) => {
-        if (e.target.closest(".bgb-grid2")) this._readDraftFromDom();
+        if (e.target.closest(".bgb-grid2") || e.target.id === "bgbReplayFee") {
+          this._readDraftFromDom();
+          if (this.preview === TURNS) this.renderConditions();
+        }
       });
       this._highlightDayBtns();
     }
@@ -652,7 +689,7 @@
           this.draftConfig = {...data.config, strategy_id:data.strategy_id};
         }
         this._updateNavPill(Boolean(data.enabled));
-        const latest = this.preview === HOLD ? data.hold_bar_s : data.last_completed_bar_s;
+        const latest = sixCoin(this.preview) ? data.hold_bar_s : data.last_completed_bar_s;
         if (latest && !this.loadingReplay && (this.replayPayload?.summary?.end_time_s < latest ||
             (this.errors.replay && !this.replayPayload))) this.loadReplay();
       } catch (err) {
@@ -672,6 +709,10 @@
       }
       this.loadingReplay = true;
       this.errors.replay = null;
+      if (this.preview === TURNS) {
+        this.replayFeeBps = this.draftConfig?.fee_bps ?? this.replayFeeBps;
+        this.renderConditions();
+      }
       const sumEl = document.getElementById("bgbReplaySummary");
       if (sumEl) sumEl.textContent = `Running ${this.replayDays}d causal paper replay (fetching 5m + 1h bars across 6 coins)…`;
       if (!this.replayPayload) this._drawCanvasNotice(`Loading ${this.replayDays}d causal replay…`);
@@ -764,9 +805,9 @@
       cfg.exchange_leverage = num("bgbExchLev", cfg.exchange_leverage);
       cfg.max_book_spread_bps = num("bgbMaxSpread", cfg.max_book_spread_bps);
       cfg.fee_bps = num("bgbReplayFee", cfg.fee_bps);
-      if (this.preview === HOLD) {
-        for (const [key] of holdRules) cfg["use_"+key] = checked("bgbUse_"+key,cfg["use_"+key]);
-        for (const [key] of [...holdSize,...holdRules.flatMap(rule => rule[2])]) cfg[key] = num("bgbThr_"+key,cfg[key]);
+      if (sixCoin(this.preview)) {
+        for (const [key] of rulesFor(this.preview)) cfg["use_"+key] = checked("bgbUse_"+key,cfg["use_"+key]);
+        for (const [key] of [...sizingFor(this.preview),...rulesFor(this.preview).flatMap(rule => rule[2])]) cfg[key] = num("bgbThr_"+key,cfg[key]);
       }
       this.draftConfig = cfg;
       return cfg;
@@ -782,13 +823,13 @@
       if (!window.terminalLockManager?.token) return this._setToast("Unlock the terminal first.",true);
       const cfg = this._readDraftFromDom();
       if (this.errors.status || !st.account?.authenticated || st.account.stale) return this._setToast("Refresh account data first.",true);
-      if (target===HOLD && (!st.hold_ready || this.replayPayload?.summary?.end_time_s !== st.hold_bar_s)) return this._setToast("Wait for an up-to-date Hold replay.",true);
+      if (sixCoin(target) && (!st.hold_ready || this.replayPayload?.summary?.end_time_s !== st.hold_bar_s)) return this._setToast("Wait for an up-to-date Hold replay.",true);
       const checked = this.replayPayload?.config;
       if (!checked || this.replayPayload.strategy_id !== target || this.errors.replay ||
           Object.keys(checked).some(k => JSON.stringify(cfg[k]) !== JSON.stringify(checked[k]))) {
         return this._setToast("Run Paper Replay for these settings before switching.",true);
       }
-      const review = target === HOLD && cfg.enabled_coins.includes(st.tab4_review?.symbol) ? st.tab4_review : null;
+      const review = sixCoin(target) && cfg.enabled_coins.includes(st.tab4_review?.symbol) ? st.tab4_review : null;
       const blocked = cfg.enabled_coins.find(s=>st.market_conflicts?.[s] && s!==review?.symbol);
       if (blocked) return this._setToast(st.market_conflicts[blocked], true);
       if (review && !window.confirm([
@@ -802,6 +843,7 @@
         "Replace "+strategyName(st.strategy_id)+" and arm "+strategyName(target)+" for LIVE Binance Futures orders?",
         "Markets · "+cfg.enabled_coins.join(", "), "Direction · "+cfg.direction_mode,
         "Scale "+cfg.risk_scale+"× · Coin cap "+cfg.per_coin_cap+"× · Account cap "+cfg.max_gross_leverage+"× · Exchange "+cfg.exchange_leverage+"×",
+        target===TURNS ? "Breakouts and turns can open positions. Turn size "+cfg.turn_pct+"% of equity divided by signal count. Turn profit "+(cfg.use_turn_tp?cfg.turn_tp_pct+"%":"off")+", loss "+(cfg.use_turn_sl?cfg.turn_sl_pct+"%":"off")+", timeout "+(cfg.use_turn_timeout?cfg.turn_timeout_hours+"h":"off")+". These use delayed closes. No exchange stop. Breakouts can be retained past expiry." :
         target===HOLD ? "The channel can reverse a small breakout. Idle rules can keep positions past the time limit. No automatic stop loss." : "Idle retention ends. HistGB uses five markets.",
         ...(review ? ["The verified "+review.symbol+" record in Tab 4 will also be archived."] : []),
         "Requires flat markets and no working orders. No positions are closed by switching. Live losses are possible."
@@ -923,19 +965,20 @@
       const enabled = Boolean(st?.enabled);
       const sel = document.getElementById("bgbStrategy");
       const previewing = st && this.preview!==st.strategy_id;
-      const candidate = this.preview===HOLD;
+      const candidate = sixCoin(this.preview);
       if (st) {
         sel.disabled = !st.defaults;
         sel.value = this.preview;
         document.getElementById("bgbActiveTitle").textContent = strategyName(st.strategy_id)+" · 1h";
         document.getElementById("bgbScanTitle").textContent = previewing ? "Paper preview · "+strategyName(this.preview) : "Live scanner · "+strategyName(st.strategy_id);
-        document.getElementById("bgbHoldInfo").style.display = candidate ? "flex" : "none";
+        document.getElementById("bgbHoldInfo").style.display = this.preview === HOLD ? "flex" : "none";
+        document.getElementById("bgbTurnsInfo").style.display = this.preview === TURNS ? "flex" : "none";
         for (const id of ["bgbLegacy","bgbCvInfo"]) document.getElementById(id).style.display = candidate ? "none" : "";
         const button = document.getElementById("bgbReplace");
         button.hidden = !previewing;
         button.style.display = previewing ? "inline-block" : "none";
         const review = candidate && this.draftConfig?.enabled_coins?.includes(st.tab4_review?.symbol) ? st.tab4_review : null;
-        button.textContent = review ? "Review Tab 4 & switch to Hold" : "Replace live with "+strategyName(this.preview);
+        button.textContent = review ? "Review Tab 4 & switch to "+strategyName(this.preview) : "Replace live with "+strategyName(this.preview);
         const unavailable = candidate && !st.hold_ready;
         const conflict = (this.draftConfig?.enabled_coins || []).filter(s=>s!==review?.symbol).map(s => st.market_conflicts?.[s]).find(Boolean);
         button.disabled = unavailable || !st.account?.authenticated || st.account.stale || !!this.errors.status;
@@ -1063,7 +1106,7 @@
             <td>${mlm}</td>
             <td>${kel}</td>
             <td><b>${tw}</b></td>
-            <td><span class="${badgeClass(ev.signal_label)}">${esc(ev.signal_label || "—")}</span></td>
+            <td><span class="${badgeClass(ev.signal_label)}">${esc(ev.signal_label || "—")}</span>${this.preview===TURNS && ev.signal_dir ? " "+esc(ev.setup) : ""}</td>
             <td>${posTxt}</td>
           </tr>
         `;
@@ -1088,8 +1131,14 @@
       if (!cfg || !rowsEl) return;
 
       if (titleEl) titleEl.textContent = `Strategy Conditions & Verdicts (${this.selectedSymbol})`;
-      const liveEv = this.statusPayload?.strategy_id===this.preview ? this.statusPayload?.scanner?.[this.selectedSymbol] : null;
-      const paperEv = this.replayPayload?.latest_paper_eval?.[this.selectedSymbol];
+      const matches = (payload) => payload?.strategy_id === this.preview && payload.config &&
+        Object.keys(payload.config).every(k => JSON.stringify(payload.config[k]) === JSON.stringify(cfg[k]));
+      const turns = this.preview === TURNS;
+      const current = !turns || (matches(this.statusPayload) && !this.errors.status && !this.statusPayload.scan_error);
+      const simulated = !turns || (matches(this.replayPayload) && !this.loadingReplay && !this.errors.replay &&
+        this.replayPayload.summary?.end_time_s === this.statusPayload?.hold_bar_s);
+      const liveEv = current && this.statusPayload?.strategy_id===this.preview ? this.statusPayload?.scanner?.[this.selectedSymbol] : null;
+      const paperEv = simulated ? this.replayPayload?.latest_paper_eval?.[this.selectedSymbol] : null;
       if (stampEl) stampEl.textContent = `LIVE · ${liveEv?.bar_close_kst || "—"} / PAPER · ${paperEv?.bar_close_kst || "—"}`;
 
       if (coinsEl) {
@@ -1122,12 +1171,12 @@
         { key: "max_hold_exit", useKey: "use_max_hold", label: "Max-Hold Exit", thrHtml: `<input id="bgbThr_max_hold_hours" class="bgb-num" type="number" step="1" min="1" max="336" value="${cfg.max_hold_hours}" />h` },
       ];
 
-      const hold = this.preview===HOLD;
+      const hold = sixCoin(this.preview);
       specs.find(s => s.key==="ml_sizing").thrHtml += " " + holdInputs([["ml_mult_min","× min"],["ml_mult_max","× max"]],cfg);
-      document.getElementById("bgbHoldSize").innerHTML = hold ? holdInputs(holdSize,cfg) : "";
+      document.getElementById("bgbHoldSize").innerHTML = hold ? holdInputs(sizingFor(this.preview),cfg) : "";
       if (hold) {
         for (const sp of specs) sp.label = sp.label.replace("HistGB","Model").replace("Take-Profit Exit","End breakout · profit").replace("Max-Hold Exit","End breakout · time");
-        for (const [key,label,params] of holdRules) specs.push({key,label,useKey:"use_"+key,thrHtml:holdInputs(params,cfg)});
+        for (const [key,label,params] of rulesFor(this.preview)) specs.push({key,label,useKey:"use_"+key,thrHtml:holdInputs(params,cfg)});
       }
       rowsEl.innerHTML = specs.map((sp) => {
         const lc = liveMap[sp.key];
@@ -1137,9 +1186,15 @@
         const meas = lc ? lc.measured : pc ? "Paper "+pc.measured : "—";
         const tipL = lc ? `${lc.detail} (threshold: ${lc.threshold})` : "No live evaluation yet";
         const tipP = pc ? `${pc.detail} (measured: ${pc.measured})` : "Run paper replay";
-        return `
+        const section = turns && ({
+          z4_gate:"Primary breakout · entry", ml_sizing:"Primary sizing", tp_exit:"Primary expiry",
+          pressure:"Size adjustments", channel:"Retain existing units", breakout:"Primary signal",
+          quiet:"Extra entries · quiet reversal and pullback", reversal:"Extra entries · volume reversal",
+          turn_tp:"Extra exits · any enabled threshold", long_vote:"Additional retention votes"
+        })[sp.key];
+        return `${section ? '<div class="bgb-cond-hdr" style="padding:10px 0 5px">'+section+'</div>' : ''}
           <div class="bgb-cond-row">
-            <input type="checkbox" id="bgbUse_${sp.key}" ${cfg[sp.useKey] ? "checked" : ""} />
+            <input type="checkbox" aria-label="${esc(sp.label)}" id="bgbUse_${sp.key}" ${cfg[sp.useKey] ? "checked" : ""} />
             <span title="${esc(tipL)}"><b>${esc(sp.label)}</b></span>
             <span>${sp.thrHtml}</span>
             <span style="color:#334155;">${esc(meas)}</span>
@@ -1768,7 +1823,7 @@
             <td>${s.p_real != null ? (s.p_real * 100).toFixed(1) + "%" : "—"}</td>
             <td>${s.ml_mult != null ? s.ml_mult.toFixed(2) + "×" : "—"}</td>
             <td>${s.target_weight > 0 ? "+" : ""}${Number(s.target_weight).toFixed(2)}×</td>
-            <td><code>${esc(s.model_set)}</code></td>
+            <td><code>${esc(s.model_set)}</code>${s.setup ? " · "+esc(s.setup) : ""}</td>
             <td><span class="${badgeClass(s.filled ? "PASS" : "OFF")}">${s.filled ? "FILLED" : "SIGNAL ONLY"}</span></td>
           </tr>
         `).join("") + `</tbody></table>`;

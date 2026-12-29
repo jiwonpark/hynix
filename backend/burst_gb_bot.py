@@ -130,15 +130,18 @@ class BurstGbBot(HoldExecution):
             if isinstance(raw, dict):
                 base["enabled"] = bool(raw.get("enabled", False))
                 strategy = raw.get("strategy_id", STRATEGY_ID)
-                if strategy not in (STRATEGY_ID, hold.ID):
+                if strategy not in (STRATEGY_ID, *hold.IDS):
                     raise ValueError("Unknown stored strategy")
                 base["strategy_id"] = strategy
                 for name in ("saved_configs","pending_order","hold_step","armed_at_s","reconcile_warnings"):
                     if name in raw:
                         base[name] = raw[name]
-                if strategy == hold.ID and (not raw.get("armed_at_s") or not isinstance(raw.get("config"),dict)):
+                if strategy in hold.IDS and (not raw.get("armed_at_s") or not isinstance(raw.get("config"),dict)):
                     raise ValueError("Missing Hold activation state")
-                base["config"] = (hold.config if strategy==hold.ID else normalize_config)(raw.get("config"))
+                if strategy in hold.IDS:
+                    base["config"] = hold.config(dict(raw["config"], strategy_id=strategy))
+                else:
+                    base["config"] = normalize_config(raw.get("config"))
                 if isinstance(raw.get("positions"), dict):
                     base["positions"] = raw["positions"]
                 if isinstance(raw.get("last_traded_bar_s"), dict):
@@ -872,7 +875,7 @@ class BurstGbBot(HoldExecution):
     async def run_once(self) -> None:
         """One background tick: exit checks (~30s), plus full 1h scan & entries on new closed UTC hour."""
         async with self._lock:
-            if self.state['strategy_id']==hold.ID:
+            if self.state['strategy_id'] in hold.IDS:
                 try:
                     await self.tick_hold()
                     self._last_scan_error = None
@@ -940,7 +943,9 @@ class BurstGbBot(HoldExecution):
         if self.state["strategy_id"] != before:
             return await self.get_status()
         status["saved_configs"] = copy.deepcopy(self.state.get("saved_configs",{}))
-        status["defaults"] = {STRATEGY_ID:DEFAULT_CONFIG,hold.ID:hold.config()}
+        status["defaults"] = {STRATEGY_ID: DEFAULT_CONFIG, **{
+            key: hold.config({"strategy_id": key}) for key in hold.IDS
+        }}
         status["market_conflicts"] = {
             s: reason for s in ALL_SYMBOLS
             if self.conflict_checker and (reason := self.conflict_checker(s))
@@ -975,7 +980,7 @@ class BurstGbBot(HoldExecution):
             self._last_account = overview
         except Exception as exc:
             overview = {"authenticated": False, "error": str(exc), "positions": []}
-        if self.state["strategy_id"] == hold.ID:
+        if self.state["strategy_id"] in hold.IDS:
             return await self.hold_status(overview)
 
         ex_pos = overview.get("positions") or [] if overview.get("authenticated") else []
@@ -1038,12 +1043,12 @@ class BurstGbBot(HoldExecution):
         async with self._lock:
             if body.get("strategy_id", STRATEGY_ID)!=self.state["strategy_id"]:
                 raise ValueError("Strategy changes require explicit replacement confirmation")
-            if self.state["strategy_id"]==hold.ID and (self.state["enabled"] or self.state["positions"] or self.state.get("pending_order")):
+            if self.state["strategy_id"] in hold.IDS and (self.state["enabled"] or self.state["positions"] or self.state.get("pending_order")):
                 raise ValueError("Pause Hold and reconcile to flat before changing its live rules")
             merged = dict(self.state["config"])
             if isinstance(body, dict):
                 merged.update(body)
-            self.state["config"] = (hold.config if self.state["strategy_id"]==hold.ID else normalize_config)(merged)
+            self.state["config"] = (hold.config if self.state["strategy_id"] in hold.IDS else normalize_config)(merged)
             self._log_event("info", "Updated live strategy configuration")
             self._save_state()
         return await self.get_status(refresh=False)
@@ -1055,7 +1060,7 @@ class BurstGbBot(HoldExecution):
                     raise ValueError("Already armed")
                 if strategy_id != self.state["strategy_id"]:
                     raise ValueError("Active strategy changed. Refresh before arming.")
-                if strategy_id == hold.ID:
+                if strategy_id in hold.IDS:
                     await self.hold_decisions(self.state["config"])
                     if self.state.get('pending_order'):
                         raise ValueError("Reconcile pending Hold order first")
@@ -1065,7 +1070,7 @@ class BurstGbBot(HoldExecution):
                 if not overview.get("authenticated"):
                     raise ValueError(overview.get("error") or "Binance Futures API not authenticated")
                 await self._ensure_exchange_rules(force=True)
-                if strategy_id == hold.ID:
+                if strategy_id in hold.IDS:
                     verify_account(overview)
                     if differences(overview,self.state["positions"]):
                         raise ValueError("Position mismatch")
@@ -1084,7 +1089,7 @@ class BurstGbBot(HoldExecution):
 
     async def reconcile(self) -> Dict[str, Any]:
         async with self._lock:
-            if self.state["strategy_id"] == hold.ID:
+            if self.state["strategy_id"] in hold.IDS:
                 await self.reconcile_hold()
                 if self.state["reconcile_warnings"]:
                     raise ValueError("Review unmatched exchange positions")
@@ -1102,7 +1107,7 @@ class BurstGbBot(HoldExecution):
         async with self._lock:
             self.state["enabled"] = False
             self._save_state()
-            if self.state["strategy_id"] == hold.ID:
+            if self.state["strategy_id"] in hold.IDS:
                 await self.reconcile_hold()
                 if self.state["reconcile_warnings"]:
                     raise ValueError("Cannot flatten positions with unmatched exchange quantities")
@@ -1138,12 +1143,12 @@ class BurstGbBot(HoldExecution):
     ) -> Dict[str, Any]:
         days_c = max(1, min(30, int(days)))
         strategy = (config_override or {}).get('strategy_id',self.state['strategy_id'])
-        if strategy not in (hold.ID,STRATEGY_ID):
+        if strategy not in (STRATEGY_ID, *hold.IDS):
             raise ValueError("Unknown strategy")
         stored = self.state["config"] if strategy==self.state["strategy_id"] else self.state.get("saved_configs",{}).get(strategy,{})
         merged = dict(stored)
-        if strategy==hold.ID:
-            cfg = hold.config({**merged, **(config_override or {})})
+        if strategy in hold.IDS:
+            cfg = hold.config({**merged, **(config_override or {}), "strategy_id": strategy})
             fee = fee_bps if fee_bps is not None else cfg['fee_bps']
             async with self._hold_replay_lock:
                 panel = await asyncio.to_thread(hold.current)

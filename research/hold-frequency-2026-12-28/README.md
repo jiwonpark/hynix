@@ -4,7 +4,15 @@
 
 [Interactive replay](http://127.0.0.1:60192/archive?s=257&e=0&w=2&c=1&risk=dd&year=2026#chart) · [33 qualifiers and their rules](index.md) · [Monthly results](all-months.csv) · [Full screen](screen.csv) · [Detailed comparisons](tested.csv) · [December paper trades](december-trades.csv)
 
-## Decision
+## Terminal rollout · December 29
+
+**Confirmed turns · shared** is replay row 257 and terminal strategy `hold_frequency_retrace_one`. Select it in Burst HistGB to preview it. The authenticated replacement flow checks that the six markets are flat and free of working orders. It preserves the previous configuration and starts with signals from completed hours after activation. Publishing this option leaves the running strategy unchanged.
+
+The terminal uses the six-coin paper model with 5× exchange leverage and a 4.5× gross limit for additions. A breakout requests 99% of its original target. A turn requests 10% of equity divided by the number of fresh turn signals that hour, with a minimum divisor of one. Hourly sizing uses remaining capacity. Turn exits default to a 0.6% favorable move, a 3% adverse move or 24 hours. Price tests use completed five-minute closes relative to the signal price. Orders follow five minutes later. These are bot-managed exits and can slip. Breakouts have their own separate exit rules.
+
+After rebuilding the research inputs below, use `python3 -B "$HYNIX/research/hold-frequency-2026-12-28/verify_turns.py"` with the same environment to compare the terminal with the archived turn signals and [paper histories](paper-history.csv), including the [later sample](paper-later.csv). The archive table uses a different fill model. See `tests/test_burst_hold.py` for offline tests with a simulated exchange.
+
+## Original research decision
 
 Keep the live Hold configuration. Follow **Confirmed turns · shared** and **Quiet reversal · 5% size** on new observations. The first was most consistent under cost changes. The second traded more often, won more often and lost less in the short December test. The incremental advantage of each remains uncertain. Every available period has been inspected.
 
