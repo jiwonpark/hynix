@@ -608,30 +608,26 @@ async function run() {
   const comparisonStatus = tab.status;
   const names = ["adaptive", "anchor", "sequence_mlp", "frozen"];
   const modelFields = (value) => Object.fromEntries(names.map(k => [k, value]));
+  const edges = [null,-4,-2,-1,-.5,-.2,.2,.5,1,2,4,null];
+  const buckets = edges.slice(1).map((high,i) => ({low:edges[i],high,key:"test_"+i}));
   const wallet = {position:null, trades:[], equity:10000.25, realized:.25, unrealized:0,
     max_drawdown:0, signals:2, entries:1, closed:1, wins:1, marked_ms:wallNow,
     recent_accuracy:.64, previous_accuracy:.60, brier:.4, accuracy:.55,
     class_stats:{down:{predicted:5,hits:3,misses:2},flat:{predicted:4,hits:2,misses:2},up:{predicted:6,hits:5,misses:1}},
-    move_stats:{
-      "lte_-10":{samples:20,hits:12,misses:8}, "-10_to_-8":{samples:30,hits:18,misses:12},
-      "-8_to_-6":{samples:25,hits:16,misses:9}, "-6_to_-4":{samples:20,hits:11,misses:9},
-      "-4_to_-2":{samples:20,hits:13,misses:7}, "-2_to_0":{samples:40,hits:22,misses:18},
-      "0_to_2":{samples:30,hits:19,misses:11}, "2_to_4":{samples:10,hits:7,misses:3},
-      "4_to_6":{samples:5,hits:4,misses:1}, "6_to_8":{samples:0,hits:0,misses:0},
-      "8_to_10":{samples:0,hits:0,misses:0}, "gte_10":{samples:0,hits:0,misses:0},
-    },
+    move_stats:Object.fromEntries(buckets.map(({key},i) => [key,
+      i===0 ? {samples:20,hits:12,misses:8} : {samples:6,hits:4,misses:2}])),
     direction_accuracy:1, direction_calls:2, available:10000.25};
   const comparison = {
     models: modelFields(wallet), started_ms:wallNow-30000, as_of_ms:wallNow,
     initial_usd:10000, stake_usd:100, window:100, scored:200, pending:1, missed:1,
-    class_stats_coverage:200, move_stats_coverage:200,
+    class_stats_coverage:200, move_stats_coverage:80, move_buckets_bps:buckets,
     curve:[{time_ms:wallNow-10000, equity:modelFields(10000), accuracy:modelFields(.6)},
            {time_ms:wallNow, equity:modelFields(10000.25), accuracy:modelFields(.64)}],
     predictions:[{time_ms:wallNow, mid:12345.00,
       ...modelFields({class:2, probabilities:[.1,.2,.7], action:1, execution:"occupied"})}],
   };
   comparison.matched = {models:modelFields({...wallet,correct:128, up_down_accuracy:.517, start_equity:10000, equity_change:.25}),
-    started_ms:wallNow-20000, moves:160, scored:200, pending:1, missed:0, move_stats_coverage:200};
+    started_ms:wallNow-20000, moves:160, scored:200, pending:1, missed:0, move_stats_coverage:80};
   wallet.correct = 128;
   comparison.models.adaptive = {...wallet, trades:[{side:1, qty:.01, opened_ms:wallNow-6000,
     closed_ms:wallNow-1000, entry:100, exit:125, pnl:.25}]};
@@ -656,7 +652,15 @@ async function run() {
   assert.match(tab.refs.classHistograms.innerHTML, /Adaptive · price move distribution/);
   assert.match(tab.refs.classHistograms.innerHTML, /Frozen at launch · price move distribution/);
   assert.match(tab.refs.classHistograms.innerHTML, /Uniform · price move distribution/);
-  assert.match(tab.refs.classHistograms.innerHTML, /≤ -10%/);
+  assert.match(tab.refs.classHistogramNote.textContent, /80 of 200/);
+  assert.match(tab.refs.classHistogramNote.textContent, /flat ±0.2 bps/);
+  assert.match(tab.refs.classHistograms.innerHTML, /\[-0.2, \+0.2\] bps/);
+  assert.match(tab.refs.classHistograms.innerHTML, /&lt; -4 bps/);
+  assert.match(tab.refs.classHistograms.innerHTML, /&gt; \+4 bps/);
+  assert.doesNotMatch(tab.refs.classHistograms.innerHTML, /-10%|NaN|undefined/);
+  tab.refs.classHistograms.clientWidth = 320;
+  tab.renderPaperPlots();
+  assert.match(tab.refs.classHistograms.innerHTML, /viewBox="0 0 304 193"/);
   assert.match(tab.refs.classHistograms.innerHTML, /12 hits/);
   assert.match(tab.refs.classHistograms.innerHTML, /8 misses/);
   tab.refs.equityPlot.clientWidth = 320;

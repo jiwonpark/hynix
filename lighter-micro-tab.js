@@ -240,98 +240,51 @@
     </svg>`;
   }
 
-  const MOVE_HISTOGRAMS = [
-    {key: "lte_-10", label: "≤ -10%"},
-    {key: "-10_to_-8", label: "-10% to -8%"},
-    {key: "-8_to_-6", label: "-8% to -6%"},
-    {key: "-6_to_-4", label: "-6% to -4%"},
-    {key: "-4_to_-2", label: "-4% to -2%"},
-    {key: "-2_to_0", label: "-2% to 0%"},
-    {key: "0_to_2", label: "0% to +2%"},
-    {key: "2_to_4", label: "+2% to +4%"},
-    {key: "4_to_6", label: "+4% to +6%"},
-    {key: "6_to_8", label: "+6% to +8%"},
-    {key: "8_to_10", label: "+8% to +10%"},
-    {key: "gte_10", label: "≥ +10%"},
-  ];
-
-  function moveBucketIndex(moveBps) {
-    const value = finiteNumber(moveBps);
-    if (value === null) return -1;
-    if (value <= -1000) return 0;
-    if (value <= -800) return 1;
-    if (value <= -600) return 2;
-    if (value <= -400) return 3;
-    if (value <= -200) return 4;
-    if (value <= 0) return 5;
-    if (value <= 200) return 6;
-    if (value <= 400) return 7;
-    if (value <= 600) return 8;
-    if (value <= 800) return 9;
-    if (value < 1000) return 10;
-    return 11;
-  }
-
-  function moveHitMissRows(data, selected, bucketInfo) {
-    const hasPersistedStats = finiteNumber(data.move_stats_coverage) > 0;
-    const bucketIndex = MOVE_HISTOGRAMS.indexOf(bucketInfo);
-    return selected.map(key => {
-      const stats = data.models?.[key]?.move_stats?.[bucketInfo.key];
-      if (hasPersistedStats && stats) {
-        return {
-          key,
-          hits: finiteNumber(stats.hits) ?? 0,
-          misses: finiteNumber(stats.misses) ?? 0,
-          samples: finiteNumber(stats.samples) ?? 0,
-        };
+  function paperMoveHitMissPlots(data, selected, width, buckets) {
+    // The server supplies the exact bin order and edges used to count outcomes.
+    if (!buckets?.length) return '<div class="lm-empty-plot">Waiting for basis-point ranges</div>';
+    const models = selected.map(key => ({
+      model: PAPER_MODELS[key],
+      rows: buckets.map(bucket => data.models[key].move_stats?.[bucket.key]),
+    }));
+    const peak = Math.max(1, ...models.flatMap(({rows}) =>
+      rows.flatMap(r => [r?.hits || 0, r?.misses || 0])));
+    const w = Math.max(304, Math.floor(width || 560) - 22);
+    const left = 38, end = w - 6, top = 35, bottom = 164;
+    const group = (end - left) / buckets.length, barWidth = Math.min(24, group * .37);
+    const y = value => bottom - (bottom - top) * value / peak;
+    const signedEdge = v => v > 0 ? `+${v}` : String(v);
+    const ticks = [...new Set([0, Math.round(peak/2), peak])].map(count =>
+      `<path d="M${left},${y(count)}H${end}" stroke="#29394a"/><text x="${left-6}" y="${y(count)+4}" text-anchor="end">${count}</text>`
+    ).join("");
+    const boundaries = buckets.slice(1).map(({low},i) => {
+      const x = left + group * (i+1);
+      return `<path d="M${x},${bottom}v5" stroke="#819ab1"/><text x="${x}" y="183" text-anchor="middle">${escapeHtml(signedEdge(low))}</text>`;
+    }).join("");
+    const plots = models.map(({model, rows}) => {
+      const title = `<h5 style="color:${model.color}">${model.label} · price move distribution</h5>`;
+      if (rows.some(r => !r) || !rows.some(r => r.samples)) {
+        return `<section class="lm-class-histogram">${title}<div class="lm-empty-plot">No scored price moves yet</div></section>`;
       }
-      let samples = 0, hits = 0;
-      for (const prediction of data.predictions || []) {
-        if (moveBucketIndex(prediction.move_bps) !== bucketIndex) continue;
-        const actual = finiteNumber(prediction.actual);
-        const call = prediction[key];
-        if (actual === null || !call) continue;
-        samples += 1;
-        hits += Number(actual === finiteNumber(call.class));
-      }
-      return {key, hits, misses: samples - hits, samples};
-    });
-  }
-
-  function paperMoveHitMissPlots(data, selected, width) {
-    const plots = selected.map(modelKey => {
-      const model = PAPER_MODELS[modelKey];
-      const rows = MOVE_HISTOGRAMS.map(bucket => moveHitMissRows(data, [modelKey], bucket)[0]);
-      const samples = rows.reduce((sum, row) => sum + row.samples, 0);
-      if (!samples) {
-        return `<section class="lm-class-histogram" aria-label="${model.label} price move hit and miss histogram">
-          <h5 style="color:${model.color}">${model.label} · price move distribution</h5>
-          <div class="lm-empty-plot">No scored price moves yet</div>
-        </section>`;
-      }
-      const maximum = Math.max(1, ...rows.flatMap(row => [row.hits, row.misses]));
-      const w = Math.max(680, Math.floor(width || 760)), left = 42, end = w - 10, top = 18, bottom = 174;
-      const chartHeight = bottom - top, group = (end - left) / rows.length;
-      const barWidth = Math.min(24, Math.max(12, group * .23));
-      const y = value => bottom - chartHeight * value / maximum;
-      const grid = [0, .5, 1].map(fraction => {
-        const value = maximum * fraction, yy = y(value);
-        return `<path d="M${left},${yy}H${end}" stroke="#29394a"/><text x="${left - 5}" y="${yy + 4}" text-anchor="end">${Math.round(value)}</text>`;
-      }).join("");
-      const bars = rows.map((row, index) => {
-        const center = left + group * (index + .5);
-        const hitX = center - barWidth - 1, missX = center + 1;
-        const hitY = y(row.hits), missY = y(row.misses);
-        const hitHeight = Math.max(0, bottom - hitY), missHeight = Math.max(0, bottom - missY);
-        const label = MOVE_HISTOGRAMS[index].label;
-        return `${hitHeight ? `<rect x="${hitX}" y="${hitY}" width="${barWidth}" height="${hitHeight}" fill="#42d6ac"><title>${label}: ${row.hits} hits</title></rect>` : ""}
-          ${missHeight ? `<rect x="${missX}" y="${missY}" width="${barWidth}" height="${missHeight}" fill="#ff4d5e"><title>${label}: ${row.misses} misses</title></rect>` : ""}
-          <text x="${center}" y="193" text-anchor="middle" fill="#b8c8da" font-size="10" transform="rotate(-18 ${center} 193)">${label}</text>`;
+      const bars = rows.map(({hits, misses, samples}, i) => {
+        const {low,high} = buckets[i];
+        const x = left + group * i, center = x + group / 2;
+        const flat = low < 0 && high > 0;
+        const range = low === null ? `< ${high}` : high === null ? `> +${low}`
+          : `${low > 0 ? "(" : "["}${signedEdge(low)}, ${signedEdge(high)}${high < 0 ? ")" : "]"}`;
+        const label = `${escapeHtml(range)} bps · ${samples} samples · ${hits} hits · ${misses} misses`;
+        return `<g><title>${label}</title>
+          <rect x="${x}" y="${top}" width="${group}" height="${bottom-top}" fill="${flat ? "#c8d9ff" : "transparent"}" fill-opacity=".09"/>
+          ${flat ? `<text x="${center}" y="${top-5}" text-anchor="middle">Flat</text>` : ""}
+          <rect x="${center-barWidth-1}" y="${y(hits)}" width="${barWidth}" height="${bottom-y(hits)}" fill="#42d6ac"/>
+          <rect x="${center+1}" y="${y(misses)}" width="${barWidth}" height="${bottom-y(misses)}" fill="#ff8188"/>
+        </g>`;
       }).join("");
       return `<section class="lm-class-histogram" aria-label="${model.label} price move hit and miss histogram">
-        <h5 style="color:${model.color}">${model.label} · price move distribution</h5>
-        <svg viewBox="0 0 ${w} 214" role="img" aria-label="${model.label} price movement percentage hits and misses" style="min-width:${w}px">
-          ${grid}${bars}<text x="${left}" y="10" fill="#42d6ac">Hits</text><text x="${left + 30}" y="10" fill="#ff4d5e">Misses</text>
+        ${title}
+        <svg viewBox="0 0 ${w} 193" role="img" aria-label="${model.label} realized price moves in basis points">
+          <text x="${left}" y="13">Forecasts</text><text x="${end}" y="13" text-anchor="end">Move · bps</text>
+          ${ticks}${boundaries}${bars}
         </svg>
       </section>`;
     }).join("");
@@ -1453,7 +1406,7 @@
                 <div class="lm-source">Scored forecasts only · pending and missed labels excluded</div>
                 <div class="lm-plot" data-micro-ref="hitMissPlot"></div>
                 <h4>Price-move hit / miss buckets</h4>
-                <div class="lm-source" data-micro-ref="classHistogramNote">Realized price movement in 2% buckets from -10% to +10% · green = hit · red = miss</div>
+                <div class="lm-source" data-micro-ref="classHistogramNote">Waiting for realized price moves in basis points</div>
                 <div class="lm-plot" data-micro-ref="classHistograms"></div>
                 <div class="scroll" data-micro-ref="progressTable"></div>
                 <div class="lm-source" data-micro-ref="progressNote"></div>
@@ -2860,7 +2813,7 @@
       const classTarget = this.refs.classHistograms;
       const classWidth = classTarget.clientWidth;
       if (!classTarget.firstChild || classTarget.data !== d || classTarget.width !== classWidth || classTarget.models !== ids.join()) {
-        classTarget.innerHTML = paperMoveHitMissPlots(scores, ids, classWidth);
+        classTarget.innerHTML = paperMoveHitMissPlots(scores, ids, classWidth, d.move_buckets_bps);
         classTarget.data = d;
         classTarget.width = classWidth;
         classTarget.models = ids.join();
@@ -2869,7 +2822,10 @@
       const moveScope = moveCoverage < scores.scored
         ? `Price-move buckets · ${moveCoverage.toLocaleString("en-US")} of ${scores.scored.toLocaleString("en-US")} scored forecasts counted · older labels were not backfilled`
         : `Price-move buckets · ${moveCoverage.toLocaleString("en-US")} scored forecasts counted`;
-      this.setText("classHistogramNote", `${moveScope} · green = hit · red = miss · realized move over the label horizon`);
+      const flat = d.move_buckets_bps?.find(b => b.low < 0 && b.high > 0);
+      this.setText("classHistogramNote", flat
+        ? `${moveScope} · 1 bp = 0.01% · flat ±${flat.high} bps · green = hit · red = miss · outer bars include larger moves`
+        : "Waiting for basis-point ranges");
     }
 
     renderComparison() {

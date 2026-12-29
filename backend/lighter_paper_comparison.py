@@ -6,27 +6,21 @@ All forecasts are made before any portfolio sees the current book.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import math
 from typing import Any, Dict, Mapping, Optional
 
 MODELS = ("adaptive", "anchor", "sequence_mlp", "frozen")
 CLASS_NAMES = ("down", "flat", "up")
-# Realized moves are stored in basis points; the dashboard renders these as
-# readable two-percentage-point ranges from -10% through +10%.
-MOVE_STATS_VERSION = 2
-MOVE_BUCKETS = (
-    ("lte_-10", "≤ -10%"),
-    ("-10_to_-8", "-10% to -8%"),
-    ("-8_to_-6", "-8% to -6%"),
-    ("-6_to_-4", "-6% to -4%"),
-    ("-4_to_-2", "-4% to -2%"),
-    ("-2_to_0", "-2% to 0%"),
-    ("0_to_2", "0% to +2%"),
-    ("2_to_4", "+2% to +4%"),
-    ("4_to_6", "+4% to +6%"),
-    ("6_to_8", "+6% to +8%"),
-    ("8_to_10", "+8% to +10%"),
-    ("gte_10", "≥ +10%"),
+# Five-second BTC moves are usually fractions of a basis point to a few bps.
+# Exact cutoffs belong to the bin nearer zero, including both flat boundaries.
+FLAT_BPS = 0.20
+MOVE_STATS_VERSION = 3
+MOVE_EDGES_BPS = (-4, -2, -1, -0.5, -FLAT_BPS, FLAT_BPS, 0.5, 1, 2, 4)
+MOVE_BUCKETS = tuple(
+    {"key": (f"bps_lt_{high}" if low is None else f"bps_gt_{low}" if high is None
+             else f"bps_{low}_to_{high}"), "low": low, "high": high}
+    for low, high in zip((None, *MOVE_EDGES_BPS), (*MOVE_EDGES_BPS, None))
 )
 INITIAL_USD = 10_000.0
 STAKE_USD = 100.0
@@ -75,27 +69,12 @@ def _record_class_result(wallet, call, hit):
 
 
 def _empty_move_stats():
-    return {
-        key: {"samples": 0, "hits": 0, "misses": 0}
-        for key, _label in MOVE_BUCKETS
-    }
+    return {bucket["key"]: {"samples": 0, "hits": 0, "misses": 0} for bucket in MOVE_BUCKETS}
 
 
-def _move_stats_for(wallet):
-    """Return realized-price-move counters, repairing old state in place."""
-    stats = wallet.get("move_stats")
-    if not isinstance(stats, dict):
-        stats = _empty_move_stats()
-        wallet["move_stats"] = stats
-    for key, _label in MOVE_BUCKETS:
-        row = stats.get(key)
-        if not isinstance(row, dict):
-            row = {}
-            stats[key] = row
-        row["samples"] = int(row.get("samples") or 0)
-        row["hits"] = int(row.get("hits") or 0)
-        row["misses"] = int(row.get("misses") or 0)
-    return stats
+def _move_coverage(group):
+    return min((sum(row["samples"] for row in w["move_stats"].values())
+                for w in group["models"].values()), default=0)
 
 
 def _move_bucket(move_bps):
@@ -105,37 +84,15 @@ def _move_bucket(move_bps):
         return None
     if not math.isfinite(value):
         return None
-    # move_bps is basis points, so 2% is 200 bps.
-    if value <= -1000.0:
-        return "lte_-10"
-    if value <= -800.0:
-        return "-10_to_-8"
-    if value <= -600.0:
-        return "-8_to_-6"
-    if value <= -400.0:
-        return "-6_to_-4"
-    if value <= -200.0:
-        return "-4_to_-2"
-    if value <= 0.0:
-        return "-2_to_0"
-    if value <= 200.0:
-        return "0_to_2"
-    if value <= 400.0:
-        return "2_to_4"
-    if value <= 600.0:
-        return "4_to_6"
-    if value <= 800.0:
-        return "6_to_8"
-    if value < 1000.0:
-        return "8_to_10"
-    return "gte_10"
+    index = bisect_right(MOVE_EDGES_BPS, value) if value < 0 else bisect_left(MOVE_EDGES_BPS, value)
+    return MOVE_BUCKETS[index]["key"]
 
 
 def _record_move_result(wallet, move_bps, hit):
     key = _move_bucket(move_bps)
     if key is None:
         return
-    row = _move_stats_for(wallet)[key]
+    row = wallet["move_stats"][key]
     row["samples"] += 1
     row["hits"] += int(hit)
     row["misses"] += int(not hit)
@@ -166,33 +123,39 @@ def migrate_move_stats(state):
     """Rebuild realized-move counters using the bounded retained forecast tail."""
     if not state or not isinstance(state.get("models"), dict):
         return False
-    version_changed = state.get("move_stats_version") != MOVE_STATS_VERSION
-    missing = [
-        name for name in state["models"]
-        if not isinstance(state["models"].get(name, {}).get("move_stats"), dict)
-    ]
-    if version_changed:
-        for wallet in state["models"].values():
-            wallet["move_stats"] = _empty_move_stats()
-        missing = list(state["models"])
-        state["move_stats_version"] = MOVE_STATS_VERSION
-    else:
-        for wallet in state["models"].values():
-            _move_stats_for(wallet)
-    if not missing and not version_changed:
-        return False
-    for row in state.get("predictions", []):
-        move_bps = row.get("move_bps")
-        actual = row.get("actual")
-        if move_bps is None or not isinstance(actual, int):
+    changed = state.get("move_stats_version") != MOVE_STATS_VERSION
+    keys = {bucket["key"] for bucket in MOVE_BUCKETS}
+    repaired = False
+    for group in (state, state.get("matched")):
+        if not group:
             continue
-        for name in missing:
-            call = row.get(name)
-            if isinstance(call, dict):
-                _record_move_result(state["models"][name], move_bps,
-                                    int(call.get("class") == actual))
-    state["move_stats_seeded"] = True
-    return True
+        # The old percentage totals cannot be split reliably. Only replay the
+        # retained individual predictions, respecting the MLP enrollment time.
+        targets = {}
+        for name, wallet in group["models"].items():
+            stats = wallet.get("move_stats")
+            if (changed or not isinstance(stats, dict) or set(stats) != keys
+                    or any(not isinstance(r, dict) or not {"samples", "hits", "misses"} <= r.keys()
+                           for r in stats.values())):
+                wallet["move_stats"] = _empty_move_stats()
+                targets[name] = wallet
+        if not targets:
+            continue
+        repaired = True
+        for row in state.get("predictions", []):
+            actual = row.get("actual")
+            if actual not in (0, 1, 2) or row["time_ms"] < group["started_ms"]:
+                continue
+            if group is not state and not all(k in row for k in MODELS):
+                continue
+            for name, wallet in targets.items():
+                call = row.get(name)
+                if isinstance(call, dict):
+                    _record_move_result(wallet, row.get("move_bps"), int(call.get("class") == actual))
+    if repaired:
+        state["move_stats_version"] = MOVE_STATS_VERSION
+        state["move_stats_seeded"] = True
+    return repaired
 
 
 def _scores():
@@ -433,7 +396,7 @@ def _matched_report(state, pending):
     return {
         **matched, "models": models,
         "pending": sum("sequence_mlp" in p.get("comparison", {}) for p in pending),
-        "move_stats_coverage": matched["scored"],
+        "move_stats_coverage": _move_coverage(matched),
     }
 
 
@@ -469,11 +432,6 @@ def report(state, pending):
          for wallet in state["models"].values()),
         default=0,
     )
-    move_stats_coverage = min(
-        (sum(row["samples"] for row in _move_stats_for(wallet).values())
-         for wallet in state["models"].values()),
-        default=0,
-    )
     return {
         "started_ms": state["started_ms"], "as_of_ms": state["as_of_ms"],
         "initial_usd": INITIAL_USD, "stake_usd": STAKE_USD, "window": WINDOW,
@@ -482,7 +440,8 @@ def report(state, pending):
         "matched": _matched_report(state, pending),
         "class_stats_coverage": class_stats_coverage,
         "class_stats_seeded": bool(state.get("class_stats_seeded")),
-        "move_stats_coverage": move_stats_coverage,
+        "move_stats_coverage": _move_coverage(state),
+        "move_buckets_bps": list(MOVE_BUCKETS),
         "move_stats_seeded": bool(state.get("move_stats_seeded")),
         "pending": sum("comparison" in p for p in pending),
         "predictions": predictions, "models": models, "curve": curve,

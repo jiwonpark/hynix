@@ -464,3 +464,65 @@ def test_mlp_wallet_joins_legacy_session_without_backfill_or_reset(tmp_path):
     assert report["curve"][-1]["accuracy"]["sequence_mlp"] == 1
     model.flush()
     assert _comparison(LighterOnlineQuoteModel(*paths)) == report
+
+
+def test_move_histogram_uses_symmetric_basis_point_edges_and_inclusive_flat():
+    from backend import lighter_paper_comparison as paper
+    from backend.lighter_online_model import MIN_MOVE_BPS
+
+    assert paper.MOVE_EDGES_BPS == (-4, -2, -1, -.5, -MIN_MOVE_BPS, MIN_MOVE_BPS, .5, 1, 2, 4)
+    keys = [b["key"] for b in paper.MOVE_BUCKETS]
+    assert len(set(keys)) == 11
+    assert {paper._move_bucket(x) for x in (-.2, -.001, 0, .1, .2)} == {keys[5]}
+    for sign in (-1, 1):
+        for i, edge in enumerate((.2, .5, 1, 2, 4)):
+            assert paper._move_bucket(sign * edge) == keys[5 + sign*i]
+            assert paper._move_bucket(sign * (edge + .0001)) == keys[5 + sign*(i+1)]
+    for invalid in (None, "", float("nan"), float("inf")):
+        assert paper._move_bucket(invalid) is None
+
+
+def test_histogram_upgrade_preserves_scores_and_rebins_only_retained_results(tmp_path):
+    from backend import lighter_paper_comparison as paper
+
+    paths = tmp_path / "model.json", tmp_path / "tape.jsonl"
+    model = LighterOnlineQuoteModel(*paths)
+    model._weights()[2][2] = 4
+    for i in range(75):
+        model.observe(snapshot(1000+5000*i, 100+(i % 5)*.01))
+    model.flush()
+    doc = json.loads(paths[0].read_text())
+    state = doc["comparison"]
+    state["move_stats_version"] = 2
+    for group in (state, state["matched"]):
+        for wallet in group["models"].values():
+            wallet["move_stats"] = {"0_to_2": {"samples":74, "hits":20, "misses":54}}
+    tail = state["predictions"]
+    state["matched"]["started_ms"] = tail[3]["time_ms"]
+    tail[3]["actual"] = None
+    tail[4].pop("sequence_mlp")
+    paths[0].write_text(json.dumps(doc))
+    restored = LighterOnlineQuoteModel(*paths)
+    report = _comparison(restored)
+    assert report["move_buckets_bps"] == list(paper.MOVE_BUCKETS)
+    assert report["move_stats_coverage"] == 58
+    assert report["matched"]["move_stats_coverage"] == 55
+    assert report["scored"] == report["matched"]["scored"] == 74
+    assert restored._state["sequence_mlp"] == doc["sequence_mlp"]
+    for k, w in report["models"].items():
+        old = state["models"][k]
+        for field in ("equity", "position", "trades", "correct", "class_stats"):
+            assert w[field] == old[field]
+        stats = report["matched"]["models"][k]["move_stats"]
+        assert "0_to_2" not in stats
+        assert sum(r["samples"] for r in stats.values()) == 55
+        assert sum(r["hits"] for r in stats.values()) == sum(
+            row[k]["class"] == row["actual"] for row in tail[5:]
+        )
+    restored.flush()
+    resumed = LighterOnlineQuoteModel(*paths)
+    assert _comparison(resumed) == report
+    resumed.observe(snapshot(1000+5000*75, 100.04))
+    updated = _comparison(resumed)["matched"]
+    assert updated["move_stats_coverage"] == 56
+    assert updated["models"]["sequence_mlp"]["move_stats"]["bps_-0.2_to_0.2"]["samples"] == 1

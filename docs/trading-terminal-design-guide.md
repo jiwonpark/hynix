@@ -77,6 +77,14 @@ skipped entries. An exact tie earns half credit. The three-class score breaks
 ties down. Show rolling 100-label accuracy and wait for two complete windows
 before reporting a change. The uniform control never signals.
 
+The BTC hit and miss histograms group realized five-second moves in basis
+points. The flat bin includes both ±0.2 bps boundaries. The other cutoffs
+are ±0.5, ±1, ±2 and ±4 bps. Values exactly on an edge go in the bin closer
+to zero. The two outer bars include moves beyond ±4 bps. The API supplies
+the ranges for all models. The charts share a count scale. When the ranges
+change, rebuild the counters from retained, resolved forecasts and report
+their actual coverage separately from all-time and matched score counts.
+
 The wallets account for the classifier's existing action stream. Each wallet
 reserves up to $100 for one position, enters at displayed top size, marks to
 opposite-side depth, and closes at the first executable book at or after the

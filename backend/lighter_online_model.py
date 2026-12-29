@@ -43,7 +43,7 @@ MAX_LABEL_LAG_MS = 5_000
 # stays stricter in the runtime; this cap only keeps a stalled tick from
 # erasing the quote the horizon is supposed to learn from.
 MODEL_OBSERVE_MAX_AGE_MS = HORIZON_MS
-MIN_MOVE_BPS = 0.20
+MIN_MOVE_BPS = paper.FLAT_BPS
 CONFIDENCE_THRESHOLD = 0.45
 DEFAULT_MIN_EXPECTED_EDGE_BPS = 0.50
 LEARNING_RATE = 0.05
