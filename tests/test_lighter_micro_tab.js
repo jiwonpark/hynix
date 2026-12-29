@@ -301,6 +301,14 @@ function testForecastInspector() {
   assert.match(r.traceAdaptiveAction.innerHTML,/wallet busy/);
   assert.match(r.traceFrozenAction.innerHTML,/filled/);
   assert.match(r.modelDirection.textContent,/UP · 45.2%/);
+  view.setShadowModel({
+    architecture: {sequence_length: 16, hidden_units: 24, update: "causal online SGD after each matured label"},
+    last_prediction: {sequence_mlp: {class: "up", action: 1, probabilities: {down: .2, flat: .3, up: .5}}},
+  });
+  assert.match(r.traceMlp.innerHTML,/Sequence MLP architecture/);
+  assert.match(r.traceMlp.innerHTML,/16 snapshots/);
+  assert.match(r.traceMlp.innerHTML,/24 ReLU units/);
+  assert.match(r.traceMlpSource.textContent,/causal online SGD/);
   press("traceWeights");
   assert.match(r.traceAdaptive.innerHTML,/Depth balance → Up .*1.000/);
   press("traceEffects");

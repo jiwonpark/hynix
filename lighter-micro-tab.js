@@ -393,6 +393,70 @@
       ${links}${inputs}${outputs}</svg><div class="lm-source">${largest}</div>`;
   }
 
+  function sequenceMlpDiagram(width, sequenceLength, hiddenUnits, prediction) {
+    const w = Math.max(520, Math.floor(width || 760));
+    const height = 330;
+    const inputX = 112;
+    const hiddenLeft = Math.round(w * 0.46);
+    const hiddenRight = Math.round(w * 0.66);
+    const outputX = w - 112;
+    const top = 42;
+    const bottom = height - 42;
+    const inputY = index => top + index * (bottom - top) / Math.max(1, sequenceLength - 1);
+    const hiddenColumns = Math.min(6, Math.max(1, Math.ceil(Math.sqrt(hiddenUnits))));
+    const hiddenRows = Math.ceil(hiddenUnits / hiddenColumns);
+    const hiddenX = index => hiddenLeft + (hiddenRight - hiddenLeft) * (index % hiddenColumns) / Math.max(1, hiddenColumns - 1);
+    const hiddenY = index => top + (bottom - top) * Math.floor(index / hiddenColumns) / Math.max(1, hiddenRows - 1);
+    const outputY = index => 96 + index * 62;
+    const text = (x, y, value, align = "start", style = "") =>
+      `<text x="${x}" y="${y}" text-anchor="${align}" class="${style}">${escapeHtml(value)}</text>`;
+    const probabilities = MOVE_CLASSES.map((name, index) => {
+      const raw = prediction?.probabilities;
+      if (Array.isArray(raw)) return finiteNumber(raw[index]);
+      return finiteNumber(raw?.[name.toLowerCase()]);
+    });
+    const predictedClass = prediction?.class;
+    const predictedIndex = typeof predictedClass === "string"
+      ? MOVE_CLASSES.findIndex(name => name.toLowerCase() === predictedClass.toLowerCase())
+      : Number.isInteger(predictedClass) ? predictedClass : -1;
+    const inputLines = Array.from({length: sequenceLength}, (_, index) => {
+      const y = inputY(index);
+      return Array.from({length: hiddenColumns}, (_, column) => {
+        const x = hiddenLeft + (hiddenRight - hiddenLeft) * column / Math.max(1, hiddenColumns - 1);
+        return `<path d="M${inputX},${y} C${inputX + 70},${y} ${x - 70},${hiddenY(column)} ${x},${hiddenY(column)}" fill="none" stroke="#57728c" stroke-opacity=".24" stroke-width=".8"/>`;
+      }).join("");
+    }).join("");
+    const outputLines = Array.from({length: hiddenUnits}, (_, index) =>
+      MOVE_CLASSES.map((_, output) => `<path d="M${hiddenX(index)},${hiddenY(index)} C${outputX - 70},${hiddenY(index)} ${outputX - 45},${outputY(output)} ${outputX},${outputY(output)}" fill="none" stroke="#8a6ca2" stroke-opacity=".22" stroke-width=".8"/>`).join("")
+    ).join("");
+    const inputs = Array.from({length: sequenceLength}, (_, index) => {
+      const y = inputY(index);
+      const offset = sequenceLength - 1 - index;
+      const label = offset === 0 ? "t" : `t−${offset}`;
+      return `<rect x="${inputX - 37}" y="${y - 12}" width="74" height="24" rx="5" fill="#132435" stroke="#6f9abb" stroke-width="1"/>
+        ${text(inputX - 5, y + 4, label, "end", "top")}${text(inputX + 28, y + 4, "6f", "middle", "axis")}`;
+    }).join("");
+    const hidden = Array.from({length: hiddenUnits}, (_, index) => {
+      const x = hiddenX(index), y = hiddenY(index);
+      return `<circle cx="${x}" cy="${y}" r="5" fill="#251f35" stroke="#d98cff" stroke-width="1.1"><title>ReLU hidden unit ${index + 1}</title></circle>`;
+    }).join("");
+    const outputs = MOVE_CLASSES.map((name, index) => {
+      const y = outputY(index), probability = probabilities[index];
+      const active = index === predictedIndex;
+      const value = probability === null ? "—" : pctScore(probability);
+      return `<circle cx="${outputX}" cy="${y}" r="8" fill="${active ? "#e4edf6" : "#0c1520"}" stroke="#d98cff" stroke-width="1.5"/>
+        ${text(outputX + 16, y - 2, name, "start", active ? "top" : "")}${text(outputX + 16, y + 14, value, "start", "axis")}`;
+    }).join("");
+    const outputSummary = probabilities.every(value => value !== null)
+      ? `Latest shadow output · Down ${pctScore(probabilities[0])} · Flat ${pctScore(probabilities[1])} · Up ${pctScore(probabilities[2])}`
+      : "Latest shadow output unavailable";
+    return `<svg viewBox="0 0 ${w} ${height}" aria-label="Sequence MLP architecture: ${sequenceLength} snapshots with 6 features, ${hiddenUnits} ReLU hidden units, and Down Flat Up outputs" role="img">
+      ${text(inputX, 18, `${sequenceLength} snapshots`, "middle", "axis")}${text((hiddenLeft + hiddenRight) / 2, 18, `${hiddenUnits} ReLU units`, "middle", "axis")}${text(outputX, 18, "3 logits", "middle", "axis")}
+      ${inputLines}${outputLines}${inputs}${hidden}${outputs}
+      ${text(inputX, height - 12, "each snapshot carries six scaled features", "middle", "axis")}${text((hiddenLeft + hiddenRight) / 2, height - 12, "causal online SGD", "middle", "axis")}
+    </svg><div class="lm-source">${escapeHtml(outputSummary)} · topology schematic; connection widths are not weight magnitudes</div>`;
+  }
+
   // The two panes share one clock and one immutable forecast. Only its
   // eventual outcome can change while the user is inspecting a past book.
   class ForecastInspector {
@@ -440,6 +504,7 @@
         this.observer = new Observer(() => { if (tab.active) this.draw(); });
         this.observer.observe?.(r.traceAdaptive);
         this.observer.observe?.(r.traceFrozen);
+        this.observer.observe?.(r.traceMlp);
       }
       this.render();
     }
@@ -570,6 +635,35 @@
         target.raw = this.raw;
         target.drawWidth = width;
       }
+      this.drawMlpArchitecture();
+    }
+
+    setShadowModel(model) {
+      this.shadowModel = model || null;
+      this.drawMlpArchitecture();
+    }
+
+    drawMlpArchitecture() {
+      const target = this.r.traceMlp;
+      if (!target) return;
+      const model = this.shadowModel;
+      if (!model) {
+        target.innerHTML = '<div class="lm-wait">Waiting for shadow model status</div>';
+        this.tab.setText("traceMlpSource", "Causal architecture schematic · waiting for model status");
+        this.tab.setText("traceMlpAction", "Shadow only");
+        return;
+      }
+      const architecture = model.architecture || {};
+      const prediction = model.last_prediction?.sequence_mlp || null;
+      const width = target.clientWidth;
+      const sequenceLength = Math.max(1, Math.floor(finiteNumber(architecture.sequence_length) || 16));
+      const hiddenUnits = Math.max(1, Math.floor(finiteNumber(architecture.hidden_units) || 24));
+      target.innerHTML = sequenceMlpDiagram(width, sequenceLength, hiddenUnits, prediction);
+      const action = prediction?.action;
+      this.tab.setText("traceMlpAction", action > 0 ? "Long signal · shadow" : action < 0 ? "Short signal · shadow" : "No paper action · shadow");
+      this.tab.setText("traceMlpSource", `${architecture.update || "Causal online SGD"} · shadow comparison · not the paper wallet`);
+      target.frame = model.last_update_timestamp_ms || model.last_observation_timestamp_ms || null;
+      target.drawWidth = width;
     }
 
     render() {
@@ -1190,6 +1284,9 @@
           .lm-diagram{background:#0c1520;border:1px solid #29394a;border-radius:8px;padding:12px;min-width:0}
           .lm-diagram h4{font-size:14px}.lm-diagram .lm-chart-head{gap:6px}
           .lm-diagram .lm-decision{font-size:12px;font-weight:600}
+          .lm-diagram.lm-mlp-diagram{grid-column:1/-1}
+          .lm-mlp-diagram .lm-mlp-legend{display:flex;gap:8px 14px;flex-wrap:wrap;color:#9aaec2;font-size:11px;margin-top:7px}
+          .lm-mlp-diagram .lm-mlp-legend b{color:#e4edf6}
           .lm-wires svg{display:block;width:100%;height:auto;overflow:visible}
           .lm-wires text{font-family:inherit;font-size:12px;fill:#dae7f3;font-weight:500}
           .lm-wires .axis{fill:#9aaec2;font-size:11px;font-weight:400}
@@ -1329,6 +1426,12 @@
                 <div class="lm-chart-head"><h4 style="color:${PAPER_MODELS.anchor.color}">Frozen at launch</h4><div class="lm-decision" data-micro-ref="traceFrozenAction"></div></div>
                 <div class="lm-source" data-micro-ref="traceLaunch">Fixed weights</div>
                 <div class="lm-wires" data-micro-ref="traceFrozen"></div>
+              </section>
+              <section class="lm-diagram lm-mlp-diagram" aria-label="Sequence MLP shadow model">
+                <div class="lm-chart-head"><h4 style="color:#d98cff">Sequence MLP · shadow</h4><div class="lm-decision" data-micro-ref="traceMlpAction">Shadow only</div></div>
+                <div class="lm-source" data-micro-ref="traceMlpSource">Causal architecture schematic · waiting for model status</div>
+                <div class="lm-wires" data-micro-ref="traceMlp"></div>
+                <div class="lm-mlp-legend"><span><b>Input:</b> 16 snapshots × 6 features</span><span><b>Hidden:</b> 24 ReLU units</span><span><b>Output:</b> Down / Flat / Up logits</span></div>
               </section>
             </div>
             <div class="lm-footer"><span data-micro-ref="traceExplanation"></span><span data-micro-ref="traceUniform"></span></div>
@@ -2949,10 +3052,11 @@
     }
 
     renderOnlineModel() {
-      this.inspector.fromStatus(this.status?.online_model);
+      const model = this.status?.online_model;
+      this.inspector.fromStatus(model);
+      this.inspector.setShadowModel(model);
       this.renderModelClock();
       this.renderComparison();
-      const model = this.status?.online_model;
       if (!model) {
         ["onlineRecorded", "onlineLabels", "onlineAdaptiveAccuracy", "onlineAccuracyDelta",
           "onlineMlpAccuracy", "onlineMlpDelta", "onlineLate", "onlineLifetimeCoverage", "onlineMajority", "onlineMajorityHelp"]
