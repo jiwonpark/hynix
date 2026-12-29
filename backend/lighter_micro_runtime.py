@@ -858,7 +858,7 @@ class LighterMicroRuntime:
                 try:
                     entry = self.entry_config
                     payload = await self.client.micro_market_snapshot(
-                        self.runtime_config.market_id, 5,
+                        self.runtime_config.market_id, 10,
                         max(entry.trade_flow_lookback_ms, entry.momentum_lookback_ms),
                         max_quote_age_ms=MODEL_OBSERVE_MAX_AGE_MS,
                     )

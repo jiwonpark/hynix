@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from . import lighter_paper_comparison as paper
+from . import lighter_hybrid as hybrid
 
 
 MODEL_VERSION = 2
@@ -249,8 +250,8 @@ def _quote_from_snapshot(snapshot: Any, depth_levels: int = 5) -> Optional[Dict[
         "flow_sell": flow_sell,
         "trade_count": len(trades),
         "top_size_balance": (_finite(bids[0].size) - _finite(asks[0].size)) / top_total,
-        "bids": [[_finite(level.price), _finite(level.size)] for level in bids[:depth_levels]],
-        "asks": [[_finite(level.price), _finite(level.size)] for level in asks[:depth_levels]],
+        "bids": [[_finite(level.price), _finite(level.size)] for level in bids[:hybrid.DEPTH]],
+        "asks": [[_finite(level.price), _finite(level.size)] for level in asks[:hybrid.DEPTH]],
         "trades": [
             {
                 "timestamp_ms": int(row.timestamp_ms),
@@ -394,7 +395,20 @@ class LighterOnlineQuoteModel:
         self._feature_history: Deque[List[float]] = deque(maxlen=SEQUENCE_LENGTH - 1)
         self._state = self._default_state()
         self._recent: Deque[Tuple[int, int, int]] = deque()
+        self._hybrid = None
+        self._hybrid_error = None
         self._load()
+        # Load separately from legacy checkpoint migration. A damaged seed must
+        # never reset the other learners, outstanding labels or portfolios.
+        source = self.state_path.with_name("lighter_hybrid_seed.json")
+        try:
+            if "hybrid" in self._state:
+                self._hybrid = hybrid.OnlineHybrid(self._state["hybrid"])
+                del self._state["hybrid"]
+            elif source.is_file():
+                self._hybrid = hybrid.OnlineHybrid(json.loads(source.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
+            self._hybrid_error = str(error)[:180]
 
     @staticmethod
     def _default_state() -> Dict[str, Any]:
@@ -464,7 +478,7 @@ class LighterOnlineQuoteModel:
                 with self.tape_path.open("rb") as stream:
                     stream.seek(0, os.SEEK_END)
                     if stream.tell():
-                        stream.seek(max(0, stream.tell() - 16_384))
+                        stream.seek(max(0, stream.tell() - 196_608))
                         tail = stream.read().splitlines()
                         for raw in tail[-SEQUENCE_LENGTH:]:
                             row = json.loads(raw.decode("utf-8"))
@@ -641,6 +655,14 @@ class LighterOnlineQuoteModel:
                 "frozen": frozen_probabilities,
                 "sequence_mlp": sequence_mlp_probabilities,
             }
+            hybrid_trace = None
+            if self._hybrid and not self._hybrid_error:
+                try:
+                    hybrid_trace = self._hybrid.observe(quote, MAX_LABEL_LAG_MS)
+                except Exception as error:
+                    self._hybrid_error = str(error)[:180] or type(error).__name__
+            if hybrid_trace:
+                predictions["hybrid"] = hybrid_trace["forecasts"][0]["probabilities"]
             decisions = {key: self._action_with_edge(values, quote)
                          for key, values in predictions.items()}
             (adaptive_action, adaptive_expected_move,
@@ -672,7 +694,7 @@ class LighterOnlineQuoteModel:
                 forecasts = {}
                 for key, values in predictions.items():
                     # Legacy sessions join on the first executable book.
-                    if key == "sequence_mlp" and not executable and key not in comparison["models"]:
+                    if key in ("sequence_mlp", "hybrid") and not executable and key not in comparison["models"]:
                         continue
                     action, expected_move, expected_edge, edge_passed = decisions[key]
                     forecasts[key] = {
@@ -686,8 +708,11 @@ class LighterOnlineQuoteModel:
                         "edge_filter_threshold_bps": self._min_expected_edge_bps,
                         "edge_filter_passed": edge_passed,
                     }
+                # Keep the exact five-level execution book used before the
+                # ten-level learner joined. All wallets use this same book.
+                book = dict(quote, bids=quote["bids"][:5], asks=quote["asks"][:5])
                 sample["comparison"] = paper.record(
-                    comparison, quote, forecasts, executable, HORIZON_MS, MAX_LABEL_LAG_MS,
+                    comparison, book, forecasts, executable, HORIZON_MS, MAX_LABEL_LAG_MS,
                 )
                 # Freeze the parameters that issued this forecast. The live matrix
                 # mutates in place as soon as another label arrives.
@@ -696,6 +721,8 @@ class LighterOnlineQuoteModel:
                     "weights": self.adaptive_weights,
                     "updates": int(self._state["adaptive_metrics"]["samples"]),
                 }
+                if "hybrid" in forecasts:
+                    sample["comparison"]["trace"]["hybrid"] = hybrid_trace
                 if "sequence_mlp" in forecasts:
                     # Keep a compact forecast-time view, never a reference to
                     # mutable weights. Avoid shipping all 2,304 input weights.
@@ -818,6 +845,8 @@ class LighterOnlineQuoteModel:
                 "last_prediction": copy.deepcopy(self._state.get("last_prediction")),
                 "frozen": frozen,
                 "adaptive": adaptive,
+                "hybrid": copy.deepcopy(self._hybrid.status()) if self._hybrid else None,
+                "hybrid_error": self._hybrid_error,
                 "sequence_mlp": sequence_mlp,
                 "architecture": {
                     "linear": f"{len(FEATURE_NAMES)} features → {len(CLASS_NAMES)} softmax logits",
@@ -825,7 +854,8 @@ class LighterOnlineQuoteModel:
                     "sequence_length": SEQUENCE_LENGTH,
                     "hidden_units": MLP_HIDDEN_UNITS,
                     "update": "causal online SGD after each matured label",
-                    "role": "Independent paper wallets for Adaptive, Frozen at launch, Sequence MLP and Uniform",
+                    "hybrid": "10-level CNN + trailing 8-print GRU → 8-book causal TCN → 5/15/30/60s",
+                    "role": "Independent paper wallets, shared five-second execution rules",
                 },
                 "improvement": {
                     "accuracy_delta_pp": (
@@ -1059,6 +1089,8 @@ class LighterOnlineQuoteModel:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         document = dict(self._state)  # serialized while holding the model lock
         document["pending"] = list(self._pending)
+        if self._hybrid:
+            document["hybrid"] = self._hybrid.checkpoint()
         temporary = self.state_path.with_name(self.state_path.name + ".tmp")
         temporary.write_text(json.dumps(document, separators=(",", ":"), allow_nan=False), encoding="utf-8")
         with temporary.open("rb") as stream:

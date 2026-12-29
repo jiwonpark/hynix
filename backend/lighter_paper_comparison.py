@@ -126,7 +126,7 @@ def migrate_move_stats(state):
     changed = state.get("move_stats_version") != MOVE_STATS_VERSION
     keys = {bucket["key"] for bucket in MOVE_BUCKETS}
     repaired = False
-    for group in (state, state.get("matched")):
+    for group in (state, state.get("matched"), state.get("hybrid_matched")):
         if not group:
             continue
         # The old percentage totals cannot be split reliably. Only replay the
@@ -146,7 +146,7 @@ def migrate_move_stats(state):
             actual = row.get("actual")
             if actual not in (0, 1, 2) or row["time_ms"] < group["started_ms"]:
                 continue
-            if group is not state and not all(k in row for k in MODELS):
+            if group is not state and not all(k in row for k in group["models"]):
                 continue
             for name, wallet in targets.items():
                 call = row.get(name)
@@ -191,10 +191,14 @@ def join_sequence_mlp(state, timestamp_ms):
     models = state["models"]
     if "sequence_mlp" not in models:
         models["sequence_mlp"] = _wallet(timestamp_ms)
-    state["matched"] = {
-        "started_ms": timestamp_ms, "scored": 0, "missed": 0, "moves": 0,
+    state["matched"] = _cohort(models, timestamp_ms)
+
+
+def _cohort(models, timestamp_ms):
+    return {
+        "started_ms": timestamp_ms, "scored": 0, "missed": 0, "moves": 0, "down": 0,
         "models": {key: {
-            **_scores(), "up_down_hits": 0, "start_equity": w["equity"],
+            **_scores(), "up_down_hits": 0, "down_hits": 0, "start_equity": w["equity"],
             "start_entries": w["entries"], "start_signals": w["signals"],
         } for key, w in models.items()},
     }
@@ -225,29 +229,35 @@ def resolve(state, sample, now, label=None, move_bps=None):
     state["predictions"].append(row)
     del state["predictions"][:-HISTORY]
     # Pre-upgrade pending calls still belong to their original wallets only.
-    matched = state.get("matched")
-    if matched and (row["time_ms"] < matched["started_ms"] or not all(k in row for k in MODELS)):
-        matched = None
+    groups = [g for g in (state.get("matched"), state.get("hybrid_matched"))
+              if g and row["time_ms"] >= g["started_ms"] and all(k in row for k in g["models"])]
     if label is None:
         state["missed"] += 1
-        if matched:
-            matched["missed"] += 1
+        for group in groups:
+            group["missed"] += 1
         return
-    if matched:
-        matched["scored"] += 1
-        matched["moves"] += int(label != 1)
+    for group in groups:
+        group["scored"] += 1
+        group["moves"] += int(label != 1)
+        if "down" in group:
+            group["down"] += int(label == 0)
     for name, wallet in state["models"].items():
         call = row.get(name)
         if call is None:
             continue
         wallet.setdefault("scored", state["scored"])
         _score(wallet, call, label, move_bps)
-        if matched:
-            scores = matched["models"][name]
+        for group in groups:
+            if name not in group["models"]:
+                continue
+            scores = group["models"][name]
             _score(scores, call, label, move_bps)
             if label != 1:
                 down, _, up = call["probabilities"]
-                scores["up_down_hits"] += 0.5 if up == down else int((up > down) == (label == 2))
+                hit = .5 if up == down else int((up > down) == (label == 2))
+                scores["up_down_hits"] += hit
+                if label == 0 and "down" in group:
+                    scores["down_hits"] += hit
     state["scored"] += 1
 
 
@@ -326,7 +336,7 @@ def _mean(values):
 
 
 def _point(state):
-    scores = state.get("matched", state)["models"]
+    scores = state.get("hybrid_matched", state.get("matched", state))["models"]
     return {
         "time_ms": state["as_of_ms"],
         "equity": {k: w["equity"] if w.get("marked_ms") == state["as_of_ms"] else None
@@ -339,6 +349,13 @@ def record(state, quote, forecasts, executable, horizon, lag):
     now = quote["timestamp_ms"]
     if "sequence_mlp" in forecasts:
         join_sequence_mlp(state, now)
+    if "hybrid" in forecasts and "hybrid_matched" not in state:
+        state["models"].setdefault("hybrid", _wallet(now))
+        state["hybrid_matched"] = _cohort(state["models"], now)
+    # Even during a context warm-up or an unavailable forecast, mark and
+    # close existing positions on the same book. Never synthesize a signal.
+    for name in state["models"].keys() - forecasts.keys():
+        _mark(state["models"][name], quote, 0, executable, horizon, lag)
     state["as_of_ms"] = now
     row = {"time_ms": now, "mid": quote["mid"], **forecasts}
     for name, call in forecasts.items():
@@ -352,7 +369,7 @@ def record(state, quote, forecasts, executable, horizon, lag):
         result = _mark(state["models"][name], quote, call["action"], executable, horizon, lag)
         call["execution"] = "edge" if edge_blocked and result is None else result
     curve = state["curve"]
-    if not curve or now == state.get("matched", {}).get("started_ms") or now - curve[-1]["time_ms"] >= CHART_INTERVAL_MS:
+    if not curve or now == state.get("hybrid_matched", state.get("matched", {})).get("started_ms") or now - curve[-1]["time_ms"] >= CHART_INTERVAL_MS:
         curve.append(_point(state))
         del curve[:-CHART_POINTS]
     return row
@@ -378,14 +395,19 @@ def _public_scores(scores, scored):
     }
 
 
-def _matched_report(state, pending):
-    matched = state.get("matched")
+def _matched_report(state, pending, key_name="matched"):
+    matched = state.get(key_name)
     if not matched:
         return None
     models = {}
     for key, scores in matched["models"].items():
         wallet = state["models"][key]
+        down = matched.get("down", 0)
+        up = matched["moves"] - down
+        balanced = (.5 * (scores["down_hits"]/down + (scores["up_down_hits"]-scores["down_hits"])/up)
+                    if down and up else None)
         models[key] = {
+            "balanced_direction": balanced,
             **_public_scores(scores, matched["scored"]),
             "up_down_accuracy": scores["up_down_hits"] / matched["moves"] if matched["moves"] else None,
             "signals": wallet["signals"] - scores["start_signals"],
@@ -395,7 +417,7 @@ def _matched_report(state, pending):
         }
     return {
         **matched, "models": models,
-        "pending": sum("sequence_mlp" in p.get("comparison", {}) for p in pending),
+        "pending": sum(all(k in p.get("comparison", {}) for k in matched["models"]) for p in pending),
         "move_stats_coverage": _move_coverage(matched),
     }
 
@@ -437,7 +459,8 @@ def report(state, pending):
         "initial_usd": INITIAL_USD, "stake_usd": STAKE_USD, "window": WINDOW,
         "anchor_weights": state["anchor_weights"],
         "scored": state["scored"], "missed": state["missed"],
-        "matched": _matched_report(state, pending),
+        "matched": _matched_report(state, pending, "hybrid_matched") or _matched_report(state, pending),
+        "mlp_matched": _matched_report(state, pending) if "hybrid_matched" in state else None,
         "class_stats_coverage": class_stats_coverage,
         "class_stats_seeded": bool(state.get("class_stats_seeded")),
         "move_stats_coverage": _move_coverage(state),
@@ -447,6 +470,6 @@ def report(state, pending):
         "predictions": predictions, "models": models, "curve": curve,
         "entry_signals": [
             {"time_ms": p["time_ms"], "model": name, "side": p[name]["action"]}
-            for p in predictions for name in MODELS if name in p and p[name]["action"]
+            for p in predictions for name in state["models"] if name in p and p[name]["action"]
         ],
     }

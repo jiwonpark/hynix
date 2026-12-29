@@ -111,6 +111,7 @@
     adaptive: {label: "Adaptive", color: "#70c3ff", note: "Updates on each label"},
     anchor: {label: "Frozen at launch", color: "#ffbd61", note: "Same starting weights"},
     sequence_mlp: {label: "Sequence MLP", color: "#dc99ff", note: "16 snapshots · online learning"},
+    hybrid: {label: "CNN + GRU + TCN", color: "#53d6bc", note: "Raw book + trades · 5s execution"},
     frozen: {label: "Uniform", color: "#a4b6cc", note: "Equal probabilities"},
   };
   const MODEL_IDS = Object.keys(PAPER_MODELS);
@@ -192,7 +193,7 @@
         if (prev === null || t - prev > 20000 || t === last) dots += `<circle cx="${xx}" cy="${yy}" r="2.5" fill="${color}"/>`;
         prev = t;
       }
-      const dash = key === "adaptive" ? "" : key === "anchor" ? "7 4" : key === "sequence_mlp" ? "12 3" : "2 5";
+      const dash = key === "adaptive" ? "" : key === "anchor" ? "7 4" : key === "sequence_mlp" ? "12 3" : key === "hybrid" ? "8 3 2 3" : "2 5";
       return `<path d="${path}" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="${dash}"/>${dots}`;
     }).join("");
     const hover = points.map((p, i) => {
@@ -233,7 +234,7 @@
       const hitHeight = Math.max(0, bottom - hitY), missHeight = Math.max(0, bottom - missY);
       return `${hitHeight ? `<rect x="${hitX}" y="${hitY}" width="${barWidth}" height="${hitHeight}" fill="#42d6ac"><title>${PAPER_MODELS[row.key].label}: ${row.hits} hits</title></rect>` : ""}
         ${missHeight ? `<rect x="${missX}" y="${missY}" width="${barWidth}" height="${missHeight}" fill="#ff8188"><title>${PAPER_MODELS[row.key].label}: ${row.misses} misses</title></rect>` : ""}
-        <text x="${center}" y="153" text-anchor="middle" fill="${PAPER_MODELS[row.key].color}">${group < 112 ? ({anchor:"Frozen", sequence_mlp:"MLP"})[row.key] || PAPER_MODELS[row.key].label : PAPER_MODELS[row.key].label}</text>`;
+        <text x="${center}" y="153" text-anchor="middle" fill="${PAPER_MODELS[row.key].color}">${group < 112 ? ({anchor:"Frozen", sequence_mlp:"MLP", hybrid:"Hybrid", adaptive:"Adapt."})[row.key] || PAPER_MODELS[row.key].label : PAPER_MODELS[row.key].label}</text>`;
     }).join("");
     return `<svg viewBox="0 0 ${w} 170" role="img" aria-label="Hits and misses among ${scored} scored forecasts">
       ${grid}${bars}<text x="${left}" y="10" fill="#42d6ac">Hits</text><text x="${left + 38}" y="10" fill="#ff8188">Misses</text>
@@ -304,6 +305,28 @@
     .toLocaleString("en-US", {signDisplay: "exceptZero", minimumFractionDigits: places, maximumFractionDigits: places});
   const isVector = (v, size) => Array.isArray(v) && v.length === size && v.every(Number.isFinite);
   const isMatrix = W => Array.isArray(W) && W.length === 3 && W.every(w => isVector(w, MODEL_INPUTS.length));
+
+  function hybridDiagram(trace) {
+    const values = trace?.activations;
+    if (!isVector(values?.cnn,12) || !isVector(values?.gru,8) || !isVector(values?.tcn,16)
+        || !trace.forecasts?.every(f => isVector(f.probabilities,3))) return "";
+    const layer = (name, units) => `<div><strong>${name}</strong>
+      <div class="lm-activation">${units.map((v,i) =>
+        `<i style="background:${v < 0 ? "#ff8188" : "#53d6bc"};opacity:${.1+.9*Math.abs(v)}" title="Unit ${i+1} · ${signed(v,4)}"></i>`).join("")}</div></div>`;
+    const rows = trace.forecasts.map(f => {
+      const [down, flat, up] = f.probabilities;
+      return [f.horizon_ms === 5000 ? "<b>5s · wallet</b>" : (f.horizon_ms/1000)+"s",
+        pctScore(down), pctScore(flat), pctScore(up),
+        finiteNumber(f.magnitude_bps)?.toFixed(2) ?? "—", finiteNumber(f.volatility_bps)?.toFixed(2) ?? "—"];
+    });
+    return `<div class="lm-hybrid-grid">
+        ${layer("Book CNN · "+ Number(trace.levels) +" levels per side", values.cnn)}
+        ${layer("Trade GRU · "+ Number(trace.prints) +" prints", values.gru)}
+        ${layer("Causal TCN · 8 books", values.tcn)}
+      </div>
+      <div class="lm-source">Latest book and tape encodings feed the temporal network · green positive, red negative · brightness shows activation strength</div>
+      <div class="scroll">${paperTable(["Horizon","Down","Flat","Up","Size · bps","Volatility · bps"],rows,"")}</div>`;
+  }
 
   function modelDiagram(width, features, weights, prediction, raw) {
     const w = Math.max(230, Math.floor(width || 500));
@@ -586,6 +609,16 @@
         target.drawWidth = width;
       }
       this.drawMlpArchitecture();
+      const target = this.r.traceHybrid;
+      if (target && target.frame !== row) {
+        target.frame = row;
+        const hybrid = row?.trace?.hybrid;
+        target.innerHTML = row?.hybrid ? hybridDiagram(hybrid) : "";
+        this.tab.setText("traceHybridSource", target.innerHTML
+          ? `${kstClock(row.time_ms)} KST · ${displayValue(hybrid.updates)} online updates · forecast-time activations · only 5s drives the wallet`
+          : "No hybrid forecast for this book");
+        this.r.traceHybridAction.innerHTML = "";
+      }
     }
 
     drawMlpArchitecture() {
@@ -628,7 +661,7 @@
       r.traceResult.hidden = !scored || !!this.held;
       if (scored && !this.held) {
         const result = key => MOVE_CLASSES[scored[key].class] + (scored[key].class === scored.actual ? " ✓" : " ×");
-        this.tab.setText("traceResult", `Inspect last scored · ${kstClock(scored.time_ms)} KST · Actual ${MOVE_CLASSES[scored.actual]} · Adaptive ${result("adaptive")} · Frozen ${result("anchor")}${scored.sequence_mlp ? " · MLP " + result("sequence_mlp") : ""}`);
+        this.tab.setText("traceResult", `Inspect last scored · ${kstClock(scored.time_ms)} KST · Actual ${MOVE_CLASSES[scored.actual]} · Adaptive ${result("adaptive")} · Frozen ${result("anchor")}${scored.sequence_mlp ? " · MLP " + result("sequence_mlp") : ""}${scored.hybrid ? " · Hybrid " + result("hybrid") : ""}`);
       }
       this.tab.setText("traceExplanation", this.raw ? "Weight of each input in the class score" : "Contribution to class score · scaled input × weight");
       this.clock();
@@ -646,6 +679,7 @@
       };
       r.traceAdaptiveAction.innerHTML = decision(row.adaptive);
       r.traceFrozenAction.innerHTML = decision(row.anchor);
+      if (r.traceHybridAction) r.traceHybridAction.innerHTML = row.hybrid ? decision(row.hybrid) : "";
       if (r.traceMlpAction) r.traceMlpAction.innerHTML = row.sequence_mlp ? decision(row.sequence_mlp) : "";
     }
   }
@@ -1229,6 +1263,10 @@
           .lm-diagram h4{font-size:14px}.lm-diagram .lm-chart-head{gap:6px}
           .lm-diagram .lm-decision{font-size:12px;font-weight:600}
           .lm-diagram.lm-mlp-diagram{grid-column:1/-1}
+          .lm-hybrid-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;font-size:12px;margin:12px 0}
+          .lm-activation{display:flex;gap:3px;margin-top:6px}.lm-activation i{flex:1;height:16px;border-radius:3px}
+          .lm-hybrid .scroll{overflow-x:auto;margin-top:8px}.lm-hybrid .lm-table th{color:#abc0d6}
+          @media(max-width:660px){.lm-hybrid-grid{grid-template-columns:1fr;gap:8px}.lm-activation i{height:10px}}
           .lm-mlp-diagram .lm-mlp-legend{display:flex;gap:8px 14px;flex-wrap:wrap;color:#9aaec2;font-size:11px;margin-top:7px}
           .lm-mlp-diagram .lm-mlp-legend b{color:#e4edf6}
           .lm-wires svg{display:block;width:100%;height:auto;overflow:visible}
@@ -1377,6 +1415,11 @@
                 <div class="lm-wires" data-micro-ref="traceMlp"></div>
                 <div class="lm-mlp-legend"><span><b>Inputs from left</b> · depth, microprice, flow, spread, mid move, top size</span><span><b>Dots</b> · brighter means more activation</span><span><b>Lines</b> · strongest input per unit and all nonzero output links</span></div>
               </section>
+              <section class="lm-diagram lm-mlp-diagram lm-hybrid" aria-label="Hybrid forecast">
+                <div class="lm-chart-head"><h4 style="color:${PAPER_MODELS.hybrid.color}">CNN + GRU + TCN · paper</h4><div class="lm-decision" data-micro-ref="traceHybridAction"></div></div>
+                <div class="lm-source" data-micro-ref="traceHybridSource">Waiting for the first eight books</div>
+                <div data-micro-ref="traceHybrid"></div>
+              </section>
             </div>
             <div class="lm-footer"><span data-micro-ref="traceExplanation"></span><span data-micro-ref="traceUniform"></span></div>
             <button class="lm-result" type="button" data-micro-ref="traceResult" hidden></button>
@@ -1392,6 +1435,7 @@
             <section class="lm-panel" aria-label="Matched model results">
               <div class="scroll" data-micro-ref="matchedResults"></div>
               <div class="lm-source" data-micro-ref="matchedNote"></div>
+              <div data-micro-ref="hybridProgress"></div>
             </section>
             <div class="lm-columns">
               <section class="lm-panel">
@@ -2833,7 +2877,7 @@
       const refs = this.refs;
       this.renderHistory();
       if (!d || !["adaptive", "anchor", "frozen"].every(k => d.models?.[k])) {
-        for (const ref of ["wallets", "matchedResults", "equityPlot", "accuracyPlot", "hitMissPlot", "classHistograms", "equityTable", "progressTable"]) {
+        for (const ref of ["wallets", "matchedResults", "hybridProgress", "equityPlot", "accuracyPlot", "hitMissPlot", "classHistograms", "equityTable", "progressTable"]) {
           refs[ref].innerHTML = "";
         }
         for (const ref of ["matchedNote", "progressNote", "progressSummary", "equitySummary", "walletTerms", "classHistogramNote"]) this.setText(ref, "");
@@ -2843,21 +2887,37 @@
       }
       const scores = d.matched || d;
       const ids = this.selectedModels().filter(k => d.models[k]), {adaptive, anchor} = scores.models;
+      const launch = d.matched?.models?.hybrid ? "hybrid" : "MLP";
+      const h = model.hybrid;
+      refs.hybridProgress.innerHTML = "";
+      if (model.hybrid_error) {
+        refs.hybridProgress.innerHTML = '<div class="lm-delayed">Hybrid learning unavailable · ' + escapeHtml(model.hybrid_error) + '</div>';
+      } else if (h?.scores && ["all","hybrid",""].includes(refs.modelFilter.value)) {
+        const info = h.pretrain, change = h.last_change || {};
+        const deltas = ["cnn","gru","tcn"].map(k => k.toUpperCase()+" "+(finiteNumber(change[k])?.toExponential(1) ?? "—")).join(" · ");
+        refs.hybridProgress.innerHTML = `<h4>Hybrid learning · ${displayValue(h.steps)} online updates</h4>
+          <div class="lm-source">${this.comparisonStale ? "STALE · " : ""}${displayValue(info.train_windows)} training windows · ${displayValue(info.test_windows)} later test windows · ${h.latest ? "latest update " + formatKstDateTime(h.last_update_ms) : "warming up " + Number(h.context) + " / " + Number(h.window)} · last weight change (L2) · ${deltas}</div>
+          <div class="scroll">${paperTable(["Horizon","Scored","Missed","Up vs down","Balanced","Test balanced","Brier ↓","Size MAE · bps","Volatility MAE · bps"],
+            h.scores.map(s => [Number(s.horizon_ms)/1000+"s", displayValue(s.scored), displayValue(s.missed), pctScore(s.up_down_accuracy),
+              pctScore(s.balanced),pctScore(info.holdout?.[s.horizon_ms]?.balanced), finiteNumber(s.brier)?.toFixed(4) ?? "—",
+              finiteNumber(s.magnitude_mae_bps)?.toFixed(2) ?? "—", finiteNumber(s.volatility_mae_bps)?.toFixed(2) ?? "—"]), "")}</div>
+          <div class="lm-source">Live scores use continuous book paths since training began. Gaps over 5s invalidate a path. Test scores use the reserved end of the historical tape. MAE is mean absolute error.</div>`;
+      }
       refs.matchedResults.innerHTML = d.matched ? paperTable(
-        ["Model", "Down / flat / up", "Up vs down", "Brier ↓", "Signals", "Entries", "Equity change"],
+        ["Model", "Down / flat / up", "Up vs down", "Balanced", "Brier ↓", "Signals", "Entries", "Equity change"],
         ids.map(key => {
           const w = scores.models[key];
-          return [nameTag(key), pctScore(w.accuracy), key === "frozen" ? "Tie" : pctScore(w.up_down_accuracy),
+          return [nameTag(key), pctScore(w.accuracy), key === "frozen" ? "Tie" : pctScore(w.up_down_accuracy), pctScore(w.balanced_direction),
             w.brier?.toFixed(4) ?? "—", w.signals, w.entries, w.equity_change == null ? "Delayed" : pnlText(w.equity_change)];
         })) : "";
       this.setText("matchedNote", d.matched
-        ? `Up vs down compares probabilities on ${scores.moves} non-flat moves, including skipped trades. Ties count half. Equity change uses each wallet’s balance when the MLP joined.${this.comparisonStale ? " Last known results · feed stale." : ""}`
+        ? `Up vs down compares probabilities on ${scores.moves} non-flat moves, including skipped trades. Ties count half. Balanced gives both directions equal weight. Wallet changes include all activity since the ${launch} joined.${this.comparisonStale ? " Last known results · feed stale." : ""}`
         : "Waiting for the Sequence MLP wallet’s first eligible book");
       refs.wallets.innerHTML = paperWallets(d);
       this.setText("walletSource", `Lighter BTC · book ${formatKstDateTime(d.as_of_ms)} · ${usd(d.initial_usd, 0)} each at launch · lifetime totals`);
       this.setText("walletTerms", `Each wallet tracks the model’s directional signals with one position up to ${usd(d.stake_usd, 0)}. Entries cross the spread at the touch. Exits use the first fresh book with enough depth after ${model.horizon_ms / 1000}s. Fees ${model.exchange_fee_bps} bps. Delayed fills can outlive a missed label. Uniform assigns equal probabilities, breaks ties down for accuracy and never signals. Strategy replay and real balances are separate.`);
-      this.setText("comparisonSummary", `${d.matched ? "Matched since MLP launch" : "Since"} ${formatKstDateTime(scores.started_ms)} · ${scores.scored} scored · ${scores.pending} pending · ${scores.missed} missed`);
-      this.setText("equitySummary", `${d.matched ? "Change since MLP launch" : "Change from " + usd(d.initial_usd, 0)} · realized + open P&L in USD · balances below are lifetime`);
+      this.setText("comparisonSummary", `${d.matched ? "Matched since " + launch + " launch" : "Since"} ${formatKstDateTime(scores.started_ms)} · ${scores.scored} scored · ${scores.pending} pending · ${scores.missed} missed`);
+      this.setText("equitySummary", `${d.matched ? "Change since " + launch + " launch" : "Change from " + usd(d.initial_usd, 0)} · realized + open P&L in USD · balances below are lifetime`);
       this.setText("progressSummary", `Rolling accuracy · last ${Math.min(scores.scored, d.window)} labels · Adaptive vs Frozen ${pctDelta(adaptive.recent_accuracy, anchor.recent_accuracy)}${d.matched ? " · MLP vs Adaptive " + pctDelta(scores.models.sequence_mlp.recent_accuracy, adaptive.recent_accuracy) : ""}`);
       this.renderPaperPlots();
       refs.equityTable.innerHTML = paperTable(["Model", "Available", "Equity", "Net P&L"], ids.map(k => {
@@ -2884,7 +2944,7 @@
       this.renderHistoryHealth();
       const {historyView: view, heldHistory, refs} = this;
       const status = heldHistory || this.status, d = status?.online_model?.comparison;
-      const ids = this.selectedModels();
+      const ids = this.selectedModels().filter(k => !d || d.models?.[k]);
       refs.holdHistory.disabled = !status;
       this.setText("holdHistory", heldHistory ? "Resume history" : "Pause history");
       refs.holdHistory.setAttribute("aria-pressed", String(Boolean(heldHistory)));
@@ -2935,7 +2995,7 @@
             const scored = Number.isInteger(p.actual);
             const cells = ids.map(k => {
               const call = p[k];
-              if (!call) return "Before launch";
+              if (!call) return "No forecast";
               const hit = !scored ? "" : call.class === p.actual ? '<b class="lm-positive">✓</b>' : '<b class="lm-negative">×</b>';
               const action = call.action ? `${sideText(call.action)} · ${reason[call.execution] || "—"}` : call.execution === "edge" ? "Below expected edge" : "No signal";
               return `${hit} ${labels[call.class]} ${pctScore(call.probabilities[call.class])}<small>${action}</small>`;
@@ -3086,7 +3146,7 @@
       }
       const edge = model.edge_filter || {};
       const architecture = model.architecture || {};
-      this.setText("onlineFeatureSource", `LINEAR · ${(model.features || []).join(" · ") || "unavailable"} · SHADOW · ${architecture.sequence_mlp || "sequence MLP unavailable"} · fee ${displayValue(model.exchange_fee_bps)} bps · spread included · expected-edge gate ${edge.enabled ? `ON ≥ ${displayValue(edge.min_expected_edge_bps)} bps` : "OFF"}`);
+      this.setText("onlineFeatureSource", `LINEAR · ${(model.features || []).join(" · ") || "unavailable"} · PAPER · ${architecture.sequence_mlp || "sequence MLP unavailable"} · fee ${displayValue(model.exchange_fee_bps)} bps · spread included · expected-edge gate ${edge.enabled ? `ON ≥ ${displayValue(edge.min_expected_edge_bps)} bps` : "OFF"}`);
     }
 
     paperConditionPayload() {

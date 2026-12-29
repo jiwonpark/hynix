@@ -63,13 +63,45 @@ requests a compact replay with every signal, fill and trade and just the latest
 condition evaluation. The default API retains all evaluations.
 
 The Order-Flow Lab compares Adaptive, Frozen at launch (the original starting
-weights), Sequence MLP and the Uniform control. Each starts with $10,000 in
-an independent paper wallet. The MLP joins an existing session on the first
-executable book. Preserve earlier balances, trades, learned weights, original
-frozen weights and pending calls. No shadow signals become retroactive fills.
-The comparison window starts at MLP enrollment and uses the same forecasts
-for all models. Equity change uses each wallet's balance immediately before
-that book. Display lifetime balances and per-model start times separately.
+weights), Sequence MLP, CNN + GRU + TCN and the Uniform control. Each starts
+with $10,000 in an independent paper wallet on its first executable book
+with a forecast. Preserve prior balances, trades, learned weights, original
+frozen weights and pending calls. No historical signals create fills.
+The default comparison begins at hybrid enrollment and scores only books
+with all five forecasts. The earlier four-model scores continue under
+`mlp_matched`. Signals, entries and equity change cover each wallet's activity
+since enrollment, including activity while another model is warming up.
+Display lifetime balances and per-model start times separately. Balanced
+direction accuracy averages up and down recall once both have occurred.
+
+The hybrid CNN consumes adjacent levels from ten bids and asks. The GRU
+reads the latest eight individual prints available per snapshot, oldest first.
+Its state starts at zero for each trailing tape. The causal TCN combines
+eight successive book and trade encodings with dilations 1, 2 and 4.
+The model inspector shows the pooled CNN outputs, GRU state and final TCN
+activations captured when the forecast was issued. The weight and contribution
+controls apply to the linear and MLP diagrams. The hybrid's four forecasts
+show probabilities, absolute move size and realized volatility in basis points.
+Volatility is the square root of the sum of squared book-to-book returns.
+
+Each 5, 15, 30 and 60 second head learns move probability and conditional
+direction along with size and volatility. Only the five-second probabilities
+enter the shared wallet rules, including the existing class-average expected
+edge and five levels of execution depth. A gap over five seconds invalidates
+incomplete training paths and restarts the eight-book context. Pending
+five-second paper calls still follow the common scoring and exit windows.
+Online updates train all encoders on newly observed outcomes and persist with
+the paper wallets. The hybrid learning panel reports these continuous-path
+labels independently of matched wallet scores.
+
+Run `python -m scripts.pretrain_lighter_hybrid TAPE.jsonl.gz SEED.json`
+to train a fresh seed. Training uses the first 80% of the chronological tape,
+rejects targets crossing the split and reserves the later segment for a frozen
+test. The original archive has five levels on each side. Missing depth is
+masked and each print can appear in several trailing snapshots. The seed
+contains weights and evaluation metadata only. A saved online checkpoint
+takes precedence on restart. The existing six-feature walk-forward replay
+does not test the hybrid. Its test results appear in the hybrid learning panel.
 
 Score the original forecast on every resolved book, even while occupied.
 Up vs down compares the two probabilities on actual non-flat moves, including

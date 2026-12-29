@@ -288,6 +288,10 @@ function testForecastInspector() {
     sequence_mlp:{class:2, probabilities:[.2,.3,.5], action:1, execution:"filled"},
     frozen:blank,
   };
+  row.hybrid = {...row.sequence_mlp, execution:"edge", action:0};
+  row.trace.hybrid = {time_ms:t, updates:31, levels:10, prints:7,
+    activations:{cnn:Array(12).fill(-.3), gru:Array(8).fill(.4), tcn:Array(16).fill(.1)},
+    forecasts:[5,15,30,60].map(n=>({horizon_ms:n*1000,probabilities:[.2,.3,.5],magnitude_bps:.45,volatility_bps:.68}))};
   row.trace.mlp = {incoming:[[0,.75,2,.1]], inputs:Array(96).fill(.2), hidden:[.5,...Array(23).fill(0)], updates:11,
     weights:[Array(24).fill(-.1),Array(24).fill(0),Array(24).fill(.5)],bias:[0,0,0]};
   const batch = {
@@ -311,6 +315,11 @@ function testForecastInspector() {
   assert.match(r.traceMlp.innerHTML,/16 snapshots/);
   assert.match(r.traceMlp.innerHTML,/24 ReLU units/);
   assert.match(r.traceMlpSource.textContent,/11 online updates/);
+  assert.match(r.traceHybrid.innerHTML,/Book CNN · 10 levels/);
+  assert.match(r.traceHybrid.innerHTML,/Trade GRU · 7 prints/);
+  assert.match(r.traceHybrid.innerHTML,/60s/);
+  assert.match(r.traceHybridSource.textContent,/31 online updates/);
+  assert.match(r.traceHybridAction.innerHTML,/below expected edge/);
   press("traceWeights");
   assert.match(r.traceAdaptive.innerHTML,/Depth balance → Up .*1.000/);
   assert.match(r.traceMlp.innerHTML,/Depth balance → ReLU 1/);
@@ -674,6 +683,21 @@ async function run() {
   assert.match(tab.refs.equityTable.innerHTML, /Sequence MLP/);
   assert.doesNotMatch(tab.refs.matchedResults.innerHTML, /Adaptive/);
   assert.match(tab.refs.classHistograms.innerHTML, /Sequence MLP/);
+  comparison.models.hybrid = {...wallet, started_ms:wallNow-12000};
+  comparison.matched.models.hybrid = {...comparison.matched.models.adaptive,balanced_direction:.531};
+  tab.status.online_model.hybrid = {steps:86,last_update_ms:wallNow,latest:{},last_change:{cnn:.0001,gru:.0002,tcn:.0003},
+    pretrain:{train_windows:6500,test_windows:755,holdout:{"5000":{balanced:.512}}},
+    scores:[{horizon_ms:5000,scored:43,missed:2,up_down_accuracy:.53,balanced:.522,brier:.61}]};
+  tab.refs.modelFilter.value = "hybrid";
+  tab.refs.modelFilter.listeners.get("change")();
+  assert.match(tab.refs.wallets.innerHTML,/CNN \+ GRU \+ TCN/);
+  assert.match(tab.refs.comparisonSummary.textContent,/Matched since hybrid/);
+  assert.match(tab.refs.matchedResults.innerHTML,/53.1%/);
+  assert.match(tab.refs.hybridProgress.innerHTML,/86 online updates/);
+  assert.match(tab.refs.hybridProgress.innerHTML,/51.2%/);
+  assert.match(tab.refs.hybridProgress.innerHTML,/52.2%/);
+  assert.match(tab.refs.classHistograms.innerHTML,/CNN \+ GRU \+ TCN/);
+  assert.doesNotMatch(tab.refs.hybridProgress.innerHTML,/NaN|undefined/);
   tab.refs.modelFilter.value = "frozen";
   tab.refs.modelFilter.listeners.get("change")();
   assert.match(tab.refs.historyRows.innerHTML, /No paper fills/);
