@@ -8,7 +8,7 @@ const js = fs.readFileSync(path.join(root, "burst-gb-tab.js"), "utf8");
 
 // 1. index.html wiring
 assert.match(html, /id="navTabBurstGb"/, "Missing nav button for Burst HistGB tab");
-assert.match(html, /id="navPillBurstGb"[^>]*>OFF</, "Nav pill must start OFF");
+assert.match(html, /id="navPillBurstGb"[^>]*>—</, "Do not claim the bot is off before status loads");
 assert.match(
   html,
   /<div id="tabContentBurstGb"[^>]*mainTabLoading[^>]*aria-busy="true"/,
@@ -43,6 +43,28 @@ assert.match(js, /Paper entry \(faint = skipped signal\)/, "Must show left/right
 
 console.log("Burst HistGB tab wiring and UI invariants passed");
 
+function verifyMissingStatus() {
+  const elements = {};
+  const get = id => elements[id] ||= { style:{}, classList:{toggle(){}} };
+  global.document = {getElementById:get};
+  try {
+    const instance = new tab.constructor();
+    instance.errors.status = "Timed out";
+    instance.renderHeaderAndAccount();
+    assert.equal(get("bgbStateBadge").textContent,"UNKNOWN");
+    assert.equal(get("bgbBtnToggle").disabled,true);
+    assert.match(get("bgbAccountStrip").innerHTML,/Unavailable/);
+    instance.statusPayload = {enabled:true, strategy_id:"release_hold_pool",account:{authenticated:false}};
+    instance.renderHeaderAndAccount();
+    assert.equal(get("bgbStateBadge").textContent,"UNKNOWN");
+    assert.equal(get("bgbBtnToggle").disabled,false,"A known armed bot can still be paused");
+    instance.errors.status = null;
+    instance.renderHeaderAndAccount();
+    assert.equal(get("bgbStateBadge").textContent,"LIVE · ARMED");
+  } finally { delete global.document; }
+}
+verifyMissingStatus();
+
 // Run the confirmation logic against an in-memory terminal. No network access.
 async function verifyHoldPreview(original, target) {
   const turns = target === "hold_frequency_retrace_one";
@@ -70,6 +92,11 @@ async function verifyHoldPreview(original, target) {
     _readDraftFromDom(){return this.draftConfig;}, _setToast(){}, _updateNavPill(){}, renderAll(){}});
   await fake._replace();
   window.terminalLockManager.token = "mock";
+  await fake._replace();
+  live.account.timestamp_ms = Date.now() - 16000;
+  await fake._replace();
+  assert.equal(dialogs, 0);
+  live.account.timestamp_ms = Date.now();
   fake.draftConfig.risk_scale = 0.7;
   await fake._replace();
   fake.draftConfig.risk_scale = 1;

@@ -49,6 +49,8 @@
   const holdInputs = (fields,cfg) => fields.map(([k,unit]) =>
     `<label><input id="bgbThr_${k}" class="bgb-num" type="number" step="any" value="${Number(cfg[k])}" /> ${unit}</label>`).join(" ");
   const STATUS_POLL_MS = 60000;
+  // Match the execution service's maximum age for an authenticated snapshot.
+  const ACCOUNT_TTL_MS = 15000;
   const API_TIMEOUT_MS = 45000;
 
   function getApiPrefix() {
@@ -374,7 +376,7 @@
     _updateNavPill(enabled) {
       const pill = typeof document !== "undefined" ? document.getElementById("navPillBurstGb") : null;
       if (!pill) return;
-      pill.textContent = enabled ? "LIVE" : "OFF";
+      pill.textContent = enabled == null ? "—" : enabled ? "LIVE" : "OFF";
       pill.style.background = enabled ? "#059669" : "#64748b";
     }
 
@@ -399,7 +401,7 @@
             <div>
               <h2 class="bgb-title">
                 <span id="bgbActiveTitle">Burst · Binance Futures</span>
-                <span id="bgbStateBadge" class="bgb-badge bgb-off">OFF</span>
+                <span id="bgbStateBadge" class="bgb-badge bgb-off">CHECKING</span>
                 <span id="bgbModelBadge" class="bgb-badge bgb-off">Model: —</span>
               </h2>
               <p class="bgb-sub" id="bgbLegacy">
@@ -411,7 +413,7 @@
               <span id="bgbToast" class="bgb-toast"></span>
               <button id="bgbBtnRefresh" class="bgb-btn" type="button">↻ Refresh</button>
               <button id="bgbBtnReconcile" class="bgb-btn" type="button">Reconcile</button>
-              <button id="bgbBtnToggle" class="bgb-btn bgb-btn-arm" type="button">Arm Live Trading</button>
+              <button id="bgbBtnToggle" class="bgb-btn bgb-btn-arm" type="button" disabled>Checking status</button>
               <button id="bgbBtnFlatten" class="bgb-btn bgb-btn-danger" type="button">Flatten All</button>
             </div>
           </div>
@@ -565,7 +567,7 @@
       byId("bgbBtnRefresh")?.addEventListener("click", () => {
         this._setToast("");
         this.loadStatus(true);
-        this.loadReplay();
+        if (!this.replayPayload || this.errors.replay) this.loadReplay();
       });
       byId("bgbBtnReplay")?.addEventListener("click", () => {
         this._readDraftFromDom();
@@ -653,7 +655,7 @@
       this.active = true;
       this.mount();
       this._initChartsIfNeeded();
-      if (this.statusPayload) this.renderAll();
+      this.renderAll();
       this.loadStatus(false);
       if (!this.replayPayload) this.loadReplay();
       if (!this._pollTimer) {
@@ -667,6 +669,7 @@
 
     onTabDeactivated() {
       this.active = false;
+      clearTimeout(this._accountExpiry);
       if (this._pollTimer) {
         clearInterval(this._pollTimer);
         this._pollTimer = null;
@@ -680,12 +683,12 @@
     async loadStatus(refresh = false) {
       if (this.loadingStatus) return;
       this.loadingStatus = true;
-      this.errors.status = null;
       try {
-        const data = await apiGet(`/api/burst-gb/status${refresh ? "?refresh=true" : ""}`, 35000);
+        const data = await apiGet(`/api/burst-gb/status${refresh ? "?refresh=true" : ""}`, 75000);
         if (!data || data.success !== true) throw new Error(data?.error || "Status request failed");
+        this.errors.status = null;
         this.statusPayload = data;
-        if (!this.draftConfig && data.config) {
+        if (!this.draftConfig?.strategy_id && data.config) {
           this.draftConfig = {...data.config, strategy_id:data.strategy_id};
         }
         this._updateNavPill(Boolean(data.enabled));
@@ -694,6 +697,7 @@
             (this.errors.replay && !this.replayPayload))) this.loadReplay();
       } catch (err) {
         this.errors.status = String(err?.message || err);
+        this._updateNavPill(null);
       } finally {
         this.loadingStatus = false;
         this.renderAll();
@@ -766,6 +770,8 @@
     }
 
     _readDraftFromDom() {
+      // During initial load, a window change must still use the server's active strategy.
+      if (!this.draftConfig && !this.statusPayload?.config) return null;
       const cfg = Object.assign({}, this.draftConfig || this.statusPayload?.config || {});
       const byId = (id) => document.getElementById(id);
       const checked = (id, fb) => (byId(id) ? Boolean(byId(id).checked) : fb);
@@ -817,12 +823,18 @@
       return this.draftConfig?.strategy_id || this.statusPayload?.strategy_id || HIST;
     }
 
+    _freshAccount() {
+      const a = this.statusPayload?.account;
+      const age = Date.now() - a?.timestamp_ms;
+      return !!a?.authenticated && !a.stale && !this.errors.status && age >= -2000 && age < ACCOUNT_TTL_MS;
+    }
+
     async _replace() {
       const st = this.statusPayload, target = this.preview;
       if (!st || st.strategy_id === target || this.busyAction || this.loadingReplay) return;
       if (!window.terminalLockManager?.token) return this._setToast("Unlock the terminal first.",true);
       const cfg = this._readDraftFromDom();
-      if (this.errors.status || !st.account?.authenticated || st.account.stale) return this._setToast("Refresh account data first.",true);
+      if (!this._freshAccount()) return this._setToast("Refresh account data first.",true);
       if (sixCoin(target) && (!st.hold_ready || this.replayPayload?.summary?.end_time_s !== st.hold_bar_s)) return this._setToast("Wait for an up-to-date Hold replay.",true);
       const checked = this.replayPayload?.config;
       if (!checked || this.replayPayload.strategy_id !== target || this.errors.replay ||
@@ -866,6 +878,7 @@
 
     async _saveConfig() {
       if (this.busyAction) return;
+      if (!this._freshAccount() || this.statusPayload.strategy_id !== this.preview) return this._setToast("Refresh account and strategy first.",true);
       this.busyAction = true;
       this._setToast("Saving live config…");
       try {
@@ -886,6 +899,7 @@
       if (this.busyAction || !this.statusPayload) return;
       const next = !this.statusPayload.enabled;
       if (next) {
+        if (!this._freshAccount()) return this._setToast("Refresh account data first.",true);
         const cfg = this.statusPayload.config || {};
         const ok = window.confirm(
           `Arm autonomous LIVE Binance Futures orders for ${strategyName(this.statusPayload.strategy_id)}?\n\n` +
@@ -963,6 +977,17 @@
       const strip = document.getElementById("bgbAccountStrip");
 
       const enabled = Boolean(st?.enabled);
+      const known = typeof st?.enabled === "boolean" && !this.errors.status;
+      const fresh = this._freshAccount();
+      clearTimeout(this._accountExpiry);
+      if (fresh && this.active) {
+        this._accountExpiry = setTimeout(() => {
+          this.renderHeaderAndAccount();
+          this.renderScanner();
+          this.renderSubTable();
+        },
+          Math.max(1, st.account.timestamp_ms + ACCOUNT_TTL_MS - Date.now()));
+      }
       const sel = document.getElementById("bgbStrategy");
       const previewing = st && this.preview!==st.strategy_id;
       const candidate = sixCoin(this.preview);
@@ -981,27 +1006,34 @@
         button.textContent = review ? "Review Tab 4 & switch to "+strategyName(this.preview) : "Replace live with "+strategyName(this.preview);
         const unavailable = candidate && !st.hold_ready;
         const conflict = (this.draftConfig?.enabled_coins || []).filter(s=>s!==review?.symbol).map(s => st.market_conflicts?.[s]).find(Boolean);
-        button.disabled = unavailable || !st.account?.authenticated || st.account.stale || !!this.errors.status;
+        button.disabled = unavailable || !fresh;
         const save = document.getElementById("bgbBtnSaveCfg");
-        save.disabled = previewing;
+        save.disabled = previewing || !fresh;
         save.style.display = previewing ? "none" : "";
-        document.getElementById("bgbPreviewNote").textContent = (previewing ? "Paper only · "+strategyName(st.strategy_id)+" remains selected. Unlock and confirm to switch while flat." : "Replaying the configured strategy.") +
+        document.getElementById("bgbPreviewNote").textContent = (!known ? "Live status unknown. Last reported strategy was "+strategyName(st.strategy_id)+"." : previewing ? "Paper only · "+strategyName(st.strategy_id)+" remains selected. Unlock and confirm to switch while flat." : "Replaying the configured strategy.") +
+          (!fresh ? " Refresh the account for live changes." : "") +
           (unavailable ? " "+(st.hold_error || "Awaiting fresh Hold data.") : "") +
           (previewing && review ? " Tab 4 has a saved "+review.qty+" "+review.symbol+" entry. Archiving it requires verified fills and a separate confirmation." : "") +
           (previewing && conflict ? " "+conflict+"." : "");
+      } else {
+        document.getElementById("bgbReplace").style.display = "none";
+        document.getElementById("bgbBtnSaveCfg").disabled = true;
+        document.getElementById("bgbPreviewNote").textContent = this.errors.status ? "Live strategy unavailable. Refresh to retry." : "Loading live strategy…";
+        for (const id of ["bgbLegacy","bgbCvInfo"]) document.getElementById(id).style.display = "none";
       }
       if (badge) {
-        badge.textContent = enabled ? "LIVE · ARMED" : "OFF · PAUSED";
-        badge.className = badgeClass(enabled ? "LIVE" : "OFF");
+        badge.textContent = !known ? (this.errors.status ? "UNKNOWN" : "CHECKING") : enabled ? "LIVE · ARMED" : "OFF · PAUSED";
+        badge.className = badgeClass(!known ? "UNAVAILABLE" : enabled ? "LIVE" : "OFF");
       }
       if (toggleBtn) {
-        toggleBtn.textContent = (enabled ? "Pause " : "Arm ")+strategyName(st?.strategy_id);
+        toggleBtn.disabled = !enabled && (!known || !fresh);
+        toggleBtn.textContent = !known && !enabled ? "Check status" : (enabled ? "Pause " : "Arm ")+strategyName(st?.strategy_id);
         toggleBtn.classList.toggle("armed", enabled);
       }
       if (mbadge) {
         const selEv = previewing ? null : st?.scanner?.[this.selectedSymbol];
         const mset = selEv?.model_set || (st?.models?.live_cutoff_utc ? "live_2027" : "—");
-        mbadge.textContent = previewing ? "Live · "+strategyName(st.strategy_id) : `Model: ${mset}`;
+        mbadge.textContent = !known ? "Live status pending" : previewing ? "Live · "+strategyName(st.strategy_id) : `Model: ${mset}`;
         mbadge.className = "bgb-badge " + (mset === "live_2027" ? "bgb-pass" : "bgb-off");
       }
 
@@ -1025,7 +1057,7 @@
       if (!strip) return;
       const acc = st?.account;
       const cfg = st?.config || {};
-      if (!st) {
+      if (!st && !this.errors.status) {
         strip.innerHTML = `<div class="bgb-kpi"><div class="bgb-kpi-lbl">Binance Futures Account</div><div class="bgb-kpi-val">Loading…</div></div>`;
         return;
       }
@@ -1033,12 +1065,12 @@
         strip.innerHTML = `
           <div class="bgb-kpi" style="grid-column:1/-1;border-color:#fecaca;background:#fef2f2;">
             <div class="bgb-kpi-lbl" style="color:#991b1b;">Binance Futures Account Unavailable (Not Zero)</div>
-            <div class="bgb-kpi-sub" style="color:#991b1b;font-size:12px;">${esc(acc?.error || "Account telemetry failed or API keys are not configured. Live execution is blocked.")}</div>
+            <div class="bgb-kpi-sub" style="color:#991b1b;font-size:12px;">${esc(this.errors.status || "Could not verify balances and positions.")} Refresh to retry.</div>
           </div>
         `;
         return;
       }
-      const staleNote = acc.stale ? `<span class="bgb-badge bgb-wait">STALE ${fmtAge(acc.cache_age_seconds)}</span>` : `<span class="bgb-badge bgb-pass">FRESH</span>`;
+      const staleNote = fresh ? '<span class="bgb-badge bgb-pass">FRESH</span>' : '<span class="bgb-badge bgb-wait">STALE · Refresh</span>';
       const upnl = Number(acc.unrealized_pnl_usd || 0);
       const trackedCnt = Object.keys(st.positions || {}).length;
       const allPosCnt = (acc.positions || []).length;
@@ -1090,7 +1122,7 @@
         const kel = ev.kelly_mult != null ? `${ev.kelly_mult.toFixed(2)}×` : "—";
         const tw = ev.target_weight == null ? "—" : ev.target_weight ? `${ev.target_weight > 0 ? "+" : ""}${ev.target_weight.toFixed(2)}×` : "0.00×";
         const tp = ev.tracked_position;
-        const posTxt = previewing ? "Paper" : tp
+        const posTxt = previewing ? "Paper" : !this._freshAccount() ? "Unavailable" : tp
           ? `<span class="${badgeClass(tp.side)}">${esc(tp.side)} ${Number(tp.qty).toPrecision(4)}</span>`
           : (ev.reconcile_warning ? `<span class="bgb-badge bgb-wait" title="${esc(ev.reconcile_warning)}">WARN</span>` : `<span style="color:#94a3b8;">Flat</span>`);
         const dim = ev.coin_enabled === false ? ` style="opacity:0.5;"` : "";
@@ -1339,7 +1371,11 @@
         return;
       }
       const rep = this.replayPayload;
-      if (!rep) return;
+      if (!rep) {
+        if (cntEl) cntEl.textContent = "Awaiting replay";
+        if (statusEl) statusEl.textContent = "";
+        return;
+      }
 
       const s = rep.summary || {};
       const bars = rep.chart_bars?.[this.selectedSymbol] || [];
@@ -1802,7 +1838,7 @@
       const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
       setTxt("bgbCntSig", sigs.length);
       setTxt("bgbCntTrd", trades.length);
-      setTxt("bgbCntPos", exPos.length);
+      setTxt("bgbCntPos", this._freshAccount() ? exPos.length : "—");
       setTxt("bgbCntLog", logs.length);
       if (!body) return;
 
@@ -1849,6 +1885,10 @@
         `).join("") + `</tbody></table>`;
       } else if (this.activeSubTab === "positions") {
         if (meta) meta.textContent = "Live open Binance Futures positions (all symbols on account).";
+        if (!this._freshAccount()) {
+          body.innerHTML = '<p style="padding:12px;color:#64748b;font-size:12px;">Refresh to verify current positions.</p>';
+          return;
+        }
         if (!exPos.length) {
           body.innerHTML = `<p style="padding:12px;color:#64748b;font-size:12px;">${st?.account?.authenticated ? "No open Binance Futures positions." : "Account telemetry unavailable."}</p>`;
           return;
