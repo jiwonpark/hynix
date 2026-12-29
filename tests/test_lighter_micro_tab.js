@@ -600,10 +600,12 @@ async function run() {
     recent_accuracy:.64, previous_accuracy:.60, brier:.4, accuracy:.55,
     class_stats:{down:{predicted:5,hits:3,misses:2},flat:{predicted:4,hits:2,misses:2},up:{predicted:6,hits:5,misses:1}},
     move_stats:{
-      "lte_-2":{samples:20,hits:12,misses:8}, "-2_to_-0.5":{samples:30,hits:18,misses:12},
-      "-0.5_to_-0.2":{samples:25,hits:16,misses:9}, "-0.2_to_0.2":{samples:40,hits:22,misses:18},
-      "0.2_to_0.5":{samples:30,hits:19,misses:11}, "0.5_to_2":{samples:35,hits:24,misses:11},
-      "gte_2":{samples:20,hits:17,misses:3},
+      "lte_-10":{samples:20,hits:12,misses:8}, "-10_to_-8":{samples:30,hits:18,misses:12},
+      "-8_to_-6":{samples:25,hits:16,misses:9}, "-6_to_-4":{samples:20,hits:11,misses:9},
+      "-4_to_-2":{samples:20,hits:13,misses:7}, "-2_to_0":{samples:40,hits:22,misses:18},
+      "0_to_2":{samples:30,hits:19,misses:11}, "2_to_4":{samples:10,hits:7,misses:3},
+      "4_to_6":{samples:5,hits:4,misses:1}, "6_to_8":{samples:0,hits:0,misses:0},
+      "8_to_10":{samples:0,hits:0,misses:0}, "gte_10":{samples:0,hits:0,misses:0},
     },
     direction_accuracy:1, direction_calls:2, available:10000.25};
   const comparison = {
@@ -635,7 +637,7 @@ async function run() {
   assert.match(tab.refs.classHistograms.innerHTML, /Adaptive · price move distribution/);
   assert.match(tab.refs.classHistograms.innerHTML, /Frozen at launch · price move distribution/);
   assert.match(tab.refs.classHistograms.innerHTML, /Uniform · price move distribution/);
-  assert.match(tab.refs.classHistograms.innerHTML, /≤ -0.02%/);
+  assert.match(tab.refs.classHistograms.innerHTML, /≤ -10%/);
   assert.match(tab.refs.classHistograms.innerHTML, /12 hits/);
   assert.match(tab.refs.classHistograms.innerHTML, /8 misses/);
   tab.refs.equityPlot.clientWidth = 320;

@@ -240,25 +240,35 @@
   }
 
   const MOVE_HISTOGRAMS = [
-    {key: "lte_-2", label: "≤ -0.02%"},
-    {key: "-2_to_-0.5", label: "-0.02% to -0.005%"},
-    {key: "-0.5_to_-0.2", label: "-0.005% to < -0.002%"},
-    {key: "-0.2_to_0.2", label: "-0.002% to +0.002%"},
-    {key: "0.2_to_0.5", label: "> +0.002% to +0.005%"},
-    {key: "0.5_to_2", label: "+0.005% to < +0.02%"},
-    {key: "gte_2", label: "≥ +0.02%"},
+    {key: "lte_-10", label: "≤ -10%"},
+    {key: "-10_to_-8", label: "-10% to -8%"},
+    {key: "-8_to_-6", label: "-8% to -6%"},
+    {key: "-6_to_-4", label: "-6% to -4%"},
+    {key: "-4_to_-2", label: "-4% to -2%"},
+    {key: "-2_to_0", label: "-2% to 0%"},
+    {key: "0_to_2", label: "0% to +2%"},
+    {key: "2_to_4", label: "+2% to +4%"},
+    {key: "4_to_6", label: "+4% to +6%"},
+    {key: "6_to_8", label: "+6% to +8%"},
+    {key: "8_to_10", label: "+8% to +10%"},
+    {key: "gte_10", label: "≥ +10%"},
   ];
 
   function moveBucketIndex(moveBps) {
     const value = finiteNumber(moveBps);
     if (value === null) return -1;
-    if (value <= -2) return 0;
-    if (value <= -.5) return 1;
-    if (value < -.2) return 2;
-    if (value <= .2) return 3;
-    if (value < .5) return 4;
-    if (value < 2) return 5;
-    return 6;
+    if (value <= -1000) return 0;
+    if (value <= -800) return 1;
+    if (value <= -600) return 2;
+    if (value <= -400) return 3;
+    if (value <= -200) return 4;
+    if (value <= 0) return 5;
+    if (value <= 200) return 6;
+    if (value <= 400) return 7;
+    if (value <= 600) return 8;
+    if (value <= 800) return 9;
+    if (value < 1000) return 10;
+    return 11;
   }
 
   function moveHitMissRows(data, selected, bucketInfo) {
@@ -299,9 +309,9 @@
         </section>`;
       }
       const maximum = Math.max(1, ...rows.flatMap(row => [row.hits, row.misses]));
-      const w = Math.max(360, Math.floor(width || 420)), left = 34, end = w - 8, top = 16, bottom = 139;
+      const w = Math.max(680, Math.floor(width || 760)), left = 42, end = w - 10, top = 18, bottom = 174;
       const chartHeight = bottom - top, group = (end - left) / rows.length;
-      const barWidth = Math.min(16, Math.max(7, group * .22));
+      const barWidth = Math.min(24, Math.max(12, group * .23));
       const y = value => bottom - chartHeight * value / maximum;
       const grid = [0, .5, 1].map(fraction => {
         const value = maximum * fraction, yy = y(value);
@@ -315,11 +325,11 @@
         const label = MOVE_HISTOGRAMS[index].label;
         return `${hitHeight ? `<rect x="${hitX}" y="${hitY}" width="${barWidth}" height="${hitHeight}" fill="#42d6ac"><title>${label}: ${row.hits} hits</title></rect>` : ""}
           ${missHeight ? `<rect x="${missX}" y="${missY}" width="${barWidth}" height="${missHeight}" fill="#ff4d5e"><title>${label}: ${row.misses} misses</title></rect>` : ""}
-          <text x="${center}" y="155" text-anchor="middle" fill="#b8c8da" font-size="8" transform="rotate(-18 ${center} 155)">${label}</text>`;
+          <text x="${center}" y="193" text-anchor="middle" fill="#b8c8da" font-size="10" transform="rotate(-18 ${center} 193)">${label}</text>`;
       }).join("");
       return `<section class="lm-class-histogram" aria-label="${model.label} price move hit and miss histogram">
         <h5 style="color:${model.color}">${model.label} · price move distribution</h5>
-        <svg viewBox="0 0 ${w} 174" role="img" aria-label="${model.label} price movement percentage hits and misses">
+        <svg viewBox="0 0 ${w} 214" role="img" aria-label="${model.label} price movement percentage hits and misses" style="min-width:${w}px">
           ${grid}${bars}<text x="${left}" y="10" fill="#42d6ac">Hits</text><text x="${left + 30}" y="10" fill="#ff4d5e">Misses</text>
         </svg>
       </section>`;
@@ -1164,7 +1174,7 @@
           .lm-inspector{margin-top:14px;min-width:0;--wire-plus:#56d9c1;--wire-minus:#ff9b7e}
           .lm-inspector h3,.lm-inspector h4{margin:0}.lm-inspector .lm-chart-head{gap:8px 16px}
           .lm-inspector .lm-btn{font-size:12px;padding:6px 10px;line-height:18px}
-          .lm-class-histograms{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.lm-class-histogram{min-width:0;border:1px solid #253242;border-radius:7px;padding:7px;background:#101e2c}.lm-class-histogram h5{font-size:11px;margin:0 0 3px}.lm-class-histogram svg{display:block;width:100%;height:auto}.lm-class-histogram .lm-empty-plot{padding:38px 4px;font-size:11px}
+          .lm-class-histograms{display:grid;grid-template-columns:1fr;gap:12px}.lm-class-histogram{min-width:0;border:1px solid #253242;border-radius:7px;padding:10px;background:#101e2c;overflow-x:auto}.lm-class-histogram h5{font-size:13px;margin:0 0 5px}.lm-class-histogram svg{display:block;width:100%;height:auto}.lm-class-histogram .lm-empty-plot{padding:38px 4px;font-size:11px}
           .lm-inspector-title{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
           .lm-inspector .lm-source{margin:0}.lm-inspector-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
           .lm-frame{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;margin:10px 0 0;padding:9px 0;border-top:1px solid #29394a;font-size:12px}
@@ -1204,7 +1214,7 @@
           .lm-history .lm-table small{color:#9aaec2;margin-left:5px;font-size:11px}
           .lm-comparison .lm-scoreboard{margin-top:12px}.lm-scoreboard summary{cursor:pointer;font-size:13px;color:#b8d9ff}
           .lm-scoreboard summary+.lm-replay{margin-top:12px}
-          @media(max-width:1000px){.lm-comparison .lm-columns{grid-template-columns:1fr}.lm-class-histograms{grid-template-columns:repeat(3,minmax(180px,1fr));overflow-x:auto}.lm-class-histogram{min-width:180px}}
+          @media(max-width:1000px){.lm-comparison .lm-columns{grid-template-columns:1fr}.lm-class-histogram{min-width:0}}
           @media(max-width:600px){
             .lm-comparison .lm-table,.lm-comparison .lm-table th{font-size:11px}.lm-comparison .lm-table td,.lm-comparison .lm-table th{padding:6px 4px}
             .lm-comparison .lm-table td:first-child,.lm-comparison .lm-table th:first-child{position:sticky;left:0;background:#111923}
@@ -1345,7 +1355,7 @@
                 <div class="lm-source">Scored forecasts only · pending and missed labels excluded</div>
                 <div class="lm-plot" data-micro-ref="hitMissPlot"></div>
                 <h4>Price-move hit / miss buckets</h4>
-                <div class="lm-source" data-micro-ref="classHistogramNote">Realized price movement by percentage · green = hit · red = miss</div>
+                <div class="lm-source" data-micro-ref="classHistogramNote">Realized price movement in 2% buckets from -10% to +10% · green = hit · red = miss</div>
                 <div class="lm-plot" data-micro-ref="classHistograms"></div>
                 <div class="scroll" data-micro-ref="progressTable"></div>
                 <div class="lm-source" data-micro-ref="progressNote"></div>

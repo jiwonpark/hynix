@@ -12,15 +12,21 @@ from typing import Any, Dict, Mapping, Optional
 MODELS = ("adaptive", "anchor", "frozen")
 CLASS_NAMES = ("down", "flat", "up")
 # Realized moves are stored in basis points; the dashboard renders these as
-# percentage ranges centered on the classifier's 0.20 bps flat threshold.
+# readable two-percentage-point ranges from -10% through +10%.
+MOVE_STATS_VERSION = 2
 MOVE_BUCKETS = (
-    ("lte_-2", "≤ -0.02%"),
-    ("-2_to_-0.5", "-0.02% to -0.005%"),
-    ("-0.5_to_-0.2", "-0.005% to < -0.002%"),
-    ("-0.2_to_0.2", "-0.002% to +0.002%"),
-    ("0.2_to_0.5", "> +0.002% to +0.005%"),
-    ("0.5_to_2", "+0.005% to < +0.02%"),
-    ("gte_2", "≥ +0.02%"),
+    ("lte_-10", "≤ -10%"),
+    ("-10_to_-8", "-10% to -8%"),
+    ("-8_to_-6", "-8% to -6%"),
+    ("-6_to_-4", "-6% to -4%"),
+    ("-4_to_-2", "-4% to -2%"),
+    ("-2_to_0", "-2% to 0%"),
+    ("0_to_2", "0% to +2%"),
+    ("2_to_4", "+2% to +4%"),
+    ("4_to_6", "+4% to +6%"),
+    ("6_to_8", "+6% to +8%"),
+    ("8_to_10", "+8% to +10%"),
+    ("gte_10", "≥ +10%"),
 )
 INITIAL_USD = 10_000.0
 STAKE_USD = 100.0
@@ -99,19 +105,30 @@ def _move_bucket(move_bps):
         return None
     if not math.isfinite(value):
         return None
-    if value <= -2.0:
-        return "lte_-2"
-    if value <= -0.5:
-        return "-2_to_-0.5"
-    if value < -0.2:
-        return "-0.5_to_-0.2"
-    if value <= 0.2:
-        return "-0.2_to_0.2"
-    if value < 0.5:
-        return "0.2_to_0.5"
-    if value < 2.0:
-        return "0.5_to_2"
-    return "gte_2"
+    # move_bps is basis points, so 2% is 200 bps.
+    if value <= -1000.0:
+        return "lte_-10"
+    if value <= -800.0:
+        return "-10_to_-8"
+    if value <= -600.0:
+        return "-8_to_-6"
+    if value <= -400.0:
+        return "-6_to_-4"
+    if value <= -200.0:
+        return "-4_to_-2"
+    if value <= 0.0:
+        return "-2_to_0"
+    if value <= 200.0:
+        return "0_to_2"
+    if value <= 400.0:
+        return "2_to_4"
+    if value <= 600.0:
+        return "4_to_6"
+    if value <= 800.0:
+        return "6_to_8"
+    if value < 1000.0:
+        return "8_to_10"
+    return "gte_10"
 
 
 def _record_move_result(wallet, move_bps, hit):
@@ -146,16 +163,23 @@ def migrate_class_stats(state):
 
 
 def migrate_move_stats(state):
-    """Add realized-move counters using only the bounded retained forecast tail."""
+    """Rebuild realized-move counters using the bounded retained forecast tail."""
     if not state or not isinstance(state.get("models"), dict):
         return False
+    version_changed = state.get("move_stats_version") != MOVE_STATS_VERSION
     missing = [
         name for name in MODELS
         if not isinstance(state["models"].get(name, {}).get("move_stats"), dict)
     ]
-    for wallet in state["models"].values():
-        _move_stats_for(wallet)
-    if not missing:
+    if version_changed:
+        for wallet in state["models"].values():
+            wallet["move_stats"] = _empty_move_stats()
+        missing = list(MODELS)
+        state["move_stats_version"] = MOVE_STATS_VERSION
+    else:
+        for wallet in state["models"].values():
+            _move_stats_for(wallet)
+    if not missing and not version_changed:
         return False
     for row in state.get("predictions", []):
         move_bps = row.get("move_bps")
@@ -174,6 +198,7 @@ def migrate_move_stats(state):
 def start(timestamp_ms, weights):
     return {
         "started_ms": timestamp_ms, "anchor_weights": weights,
+        "move_stats_version": MOVE_STATS_VERSION,
         "scored": 0, "missed": 0, "predictions": [], "curve": [],
         "models": {name: {
             "correct": 0, "brier_sum": 0.0, "recent": [],
