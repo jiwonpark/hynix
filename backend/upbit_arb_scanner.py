@@ -21,6 +21,7 @@ This module is strictly read-only and contains no order-execution path.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
 import math
@@ -30,6 +31,7 @@ import ssl
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -45,11 +47,11 @@ OFF = "OFF"
 BLOCKED = "BLOCKED"
 UNAVAILABLE = "UNAVAILABLE"
 
-POLL_INTERVAL_SECONDS = 15.0
+POLL_INTERVAL_SECONDS = 20.0
 UPBIT_META_TTL_SECONDS = 60.0
-BINANCE_NETWORK_TTL_SECONDS = 120.0
-BINANCE_EXCHANGE_INFO_TTL_SECONDS = 600.0
-LIGHTER_META_TTL_SECONDS = 120.0
+BINANCE_NETWORK_TTL_SECONDS = 300.0
+BINANCE_EXCHANGE_INFO_TTL_SECONDS = 900.0
+LIGHTER_META_TTL_SECONDS = 300.0
 TOP_BOOK_CANDIDATES = 28
 MAX_LOGGED_SPIKES = 500
 MAX_JSONL_LINES = 2000
@@ -864,7 +866,7 @@ class UpbitArbScanner:
         rows = _http_get_json("https://ccx.upbit.com/api/v1/status/wallet")
         return (rows if isinstance(rows, list) else []), "ccx.upbit.com/api/v1/status/wallet (public, no-BSC heuristic)"
 
-    def _refresh_slow_metadata(self, now_mono: float) -> None:
+    def _refresh_upbit_metadata(self, now_mono: float) -> None:
         if now_mono - self._upbit_meta_at >= UPBIT_META_TTL_SECONDS or not self._upbit_markets:
             mkts = _http_get_json("https://api.upbit.com/v1/market/all?is_details=true")
             parsed_mkts: Dict[str, Dict[str, Any]] = {}
@@ -879,33 +881,43 @@ class UpbitArbScanner:
             parsed_wallets: Dict[str, List[Dict[str, Any]]] = {}
             for row in wallets or []:
                 cur = str(row.get("currency") or "").upper()
-                if cur:
+                if cur and cur in self._upbit_markets:
                     parsed_wallets.setdefault(cur, []).append(row)
             if parsed_wallets:
                 self._upbit_wallets = parsed_wallets
                 self._wallet_source = wallet_src
             self._upbit_meta_at = now_mono
 
-        if now_mono - self._binance_exinfo_at >= BINANCE_EXCHANGE_INFO_TTL_SECONDS or not self._binance_trading_syms:
-            info = _http_get_json("https://api.binance.com/api/v3/exchangeInfo?permissions=SPOT", timeout=20.0)
-            trading = {
-                str(s["symbol"])[:-4]
-                for s in (info.get("symbols") or [])
-                if str(s.get("status") or "") == "TRADING" and str(s.get("symbol") or "").endswith("USDT")
-            }
+    def _refresh_external_metadata(self, now_mono: float, overlap_syms: Sequence[str]) -> None:
+        refreshed_big = False
+        if (
+            overlap_syms
+            and (now_mono - self._binance_exinfo_at >= BINANCE_EXCHANGE_INFO_TTL_SECONDS or not self._binance_trading_syms)
+        ):
+            trading: set[str] = set()
+            pair_list = [f"{s}USDT" for s in overlap_syms]
+            for idx in range(0, len(pair_list), 100):
+                chunk = pair_list[idx : idx + 100]
+                qs = urllib.parse.quote(json.dumps(chunk, separators=(",", ":")))
+                info = _http_get_json(f"https://api.binance.com/api/v3/exchangeInfo?symbols={qs}", timeout=15.0)
+                for s in (info.get("symbols") or []):
+                    if str(s.get("status") or "") == "TRADING" and str(s.get("symbol") or "").endswith("USDT"):
+                        trading.add(str(s["symbol"])[:-4])
             if trading:
                 self._binance_trading_syms = trading
             self._binance_exinfo_at = now_mono
+            refreshed_big = True
 
         if now_mono - self._binance_net_at >= BINANCE_NETWORK_TTL_SECONDS or not self._binance_coins:
             bapi = _http_get_json(
                 "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll",
                 timeout=15.0,
             )
+            wanted = set(self._upbit_markets.keys())
             coins: Dict[str, Dict[str, Any]] = {}
             for row in (bapi.get("data") or []):
                 coin = str(row.get("coin") or "").upper()
-                if coin:
+                if coin and (not wanted or coin in wanted):
                     coins[coin] = {
                         "name": row.get("name") or "",
                         "networkList": [
@@ -920,9 +932,11 @@ class UpbitArbScanner:
                             for n in (row.get("networkList") or [])
                         ],
                     }
+            del bapi
             if coins:
                 self._binance_coins = coins
             self._binance_net_at = now_mono
+            refreshed_big = True
 
         if now_mono - self._lighter_meta_at >= LIGHTER_META_TTL_SECONDS or not self._lighter_active_syms:
             try:
@@ -932,47 +946,55 @@ class UpbitArbScanner:
                     for d in (obd.get("order_book_details") or [])
                     if str(d.get("status") or "") == "active"
                 }
+                del obd
                 if active_lt:
                     self._lighter_active_syms = active_lt
                 self._lighter_meta_at = now_mono
+                refreshed_big = True
             except Exception as exc:
                 logger.warning("UpbitArbScanner Lighter metadata refresh skipped: %s", exc)
+
+        if refreshed_big:
+            gc.collect()
 
     def poll_once(self) -> Dict[str, Any]:
         """Run one full two-stage poll synchronously (safe for thread or CLI smoke test)."""
         t0 = time.monotonic()
-        self._refresh_slow_metadata(t0)
+        self._refresh_upbit_metadata(t0)
 
         # Stage 1: Fast global quotes across all overlapping Upbit KRW x Binance Spot markets
         bn_spot_rows = _http_get_json("https://api.binance.com/api/v3/ticker/bookTicker")
+        upbit_syms = self._upbit_markets
         bn_spot = {
-            str(r["symbol"])[:-4]: r
+            str(r["symbol"])[:-4]: {"bidPrice": r.get("bidPrice"), "askPrice": r.get("askPrice")}
             for r in (bn_spot_rows or [])
-            if str(r.get("symbol") or "").endswith("USDT")
+            if str(r.get("symbol") or "").endswith("USDT") and str(r["symbol"])[:-4] in upbit_syms
         }
+        del bn_spot_rows
+
+        overlap_syms = sorted(sym for sym in upbit_syms if sym != "USDT" and sym in bn_spot)
+        overlap_set = set(overlap_syms)
+        self._refresh_external_metadata(t0, overlap_syms)
 
         try:
             bn_fut_rows = _http_get_json("https://fapi.binance.com/fapi/v1/ticker/bookTicker")
             bn_fut = {
-                str(r["symbol"])[:-4]: r
+                str(r["symbol"])[:-4]: {"bidPrice": r.get("bidPrice"), "askPrice": r.get("askPrice")}
                 for r in (bn_fut_rows or [])
-                if str(r.get("symbol") or "").endswith("USDT")
+                if str(r.get("symbol") or "").endswith("USDT") and str(r["symbol"])[:-4] in overlap_set
             }
+            del bn_fut_rows
             bn_prem_rows = _http_get_json("https://fapi.binance.com/fapi/v1/premiumIndex")
             bn_prem = {
-                str(r["symbol"])[:-4]: r
+                str(r["symbol"])[:-4]: {"lastFundingRate": r.get("lastFundingRate")}
                 for r in (bn_prem_rows or [])
-                if str(r.get("symbol") or "").endswith("USDT")
+                if str(r.get("symbol") or "").endswith("USDT") and str(r["symbol"])[:-4] in overlap_set
             }
+            del bn_prem_rows
         except Exception as exc:
             logger.warning("UpbitArbScanner Binance futures enrichment failed: %s", exc)
             bn_fut, bn_prem = {}, {}
 
-        overlap_syms = sorted(
-            sym
-            for sym in self._upbit_markets
-            if sym != "USDT" and sym in bn_spot
-        )
         up_markets_query = ["KRW-USDT"] + [f"KRW-{sym}" for sym in overlap_syms]
         up_tickers: Dict[str, Dict[str, Any]] = {}
         for idx in range(0, len(up_markets_query), 80):
