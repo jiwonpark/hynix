@@ -17,6 +17,7 @@
   const INTERVAL_SECONDS = Object.freeze({"1m": 60, "5m": 300, "15m": 900});
   const SNAPSHOT_DEPTH_LIMIT = 20;
   const INTERVAL_STORAGE_KEY = "skhynix_lighter_micro_interval";
+  const EQUITY_PERIOD_KEY = "skhynix_lighter_micro_equity_period";
   const DEFAULT_POLL_INTERVAL_MS = 10000;
   const DEFAULT_MARKET_POLL_INTERVAL_MS = 400;
   const FRESHNESS_RENDER_INTERVAL_MS = 250;
@@ -116,8 +117,14 @@
   };
   const MODEL_IDS = Object.keys(PAPER_MODELS);
   const pctScore = value => finiteNumber(value) === null ? "—" : `${(100 * value).toFixed(1)}%`;
-  const usd = (value, digits = 4) => finiteNumber(value) === null ? "—"
-    : `${value < 0 ? "−" : ""}$${Math.abs(value).toLocaleString("en-US", {minimumFractionDigits: digits, maximumFractionDigits: digits})}`;
+  const dollarFormats = new Map();
+  function usd(value, digits = 4) {
+    if (finiteNumber(value) === null) return "—";
+    if (!dollarFormats.has(digits)) {
+      dollarFormats.set(digits, new Intl.NumberFormat("en-US", {minimumFractionDigits:digits, maximumFractionDigits:digits}));
+    }
+    return `${value < 0 ? "−" : ""}$${dollarFormats.get(digits).format(Math.abs(value))}`;
+  }
   const pnlText = value => `<b class="${value > 0 ? "lm-positive" : value < 0 ? "lm-negative" : ""}">${value > 0 ? "+" : ""}${usd(value)}</b>`;
   const sideText = side => side > 0 ? '<span class="lm-positive">Long</span>' : '<span class="lm-negative">Short</span>';
   const nameTag = key => `<b style="color:${PAPER_MODELS[key].color}">${PAPER_MODELS[key].label}</b>`;
@@ -130,9 +137,10 @@
     return new Date(ms + 9 * 3600000).toISOString().slice(11, milliseconds ? 23 : 19);
   }
 
-  function paperTable(headers, rows, empty) {
-    const body = rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`).join("");
-    return `<table class="lm-table"><thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead>
+  function paperTable(headers, rows, empty, plotted = -1) {
+    const column = i => i === plotted ? ' class="lm-plotted"' : "";
+    const body = rows.map(row => `<tr>${row.map((cell, i) => `<td${column(i)}>${cell}</td>`).join("")}</tr>`).join("");
+    return `<table class="lm-table"><thead><tr>${headers.map((h, i) => `<th${column(i)}>${h}</th>`).join("")}</tr></thead>
       <tbody>${body || `<tr><td class="lm-unavailable" colspan="${headers.length}">${empty}</td></tr>`}</tbody></table>`;
   }
 
@@ -157,25 +165,73 @@
     }).join("");
   }
 
-  // The horizontal coordinate is elapsed book time. Missing marks and feed
-  // gaps break paths, so a disconnected interval never looks like a flat run.
-  function paperPlot(data, metric, selected, width) {
+  // Build the chart and ledger from one snapshot and one set of baselines.
+  // The latest mark is the same value in the table, line and tooltip.
+  function equityView(data, selected, period) {
+    const matched = period === "matched" && Boolean(data.matched);
+    const reference = matched ? 0 : data.initial_usd;
+    const rows = selected.map(key => {
+      const wallet = data.models[key], score = data.matched?.models?.[key];
+      const since = matched ? data.matched.started_ms : wallet.started_ms ?? data.started_ms;
+      const base = finiteNumber(matched ? score?.start_equity : data.initial_usd);
+      const marked = wallet.marked_ms === data.as_of_ms && (!matched || score?.equity_change !== null);
+      const end = marked ? finiteNumber(wallet.equity) : null;
+      const pnl = end === null || base === null ? null : end - base;
+      return {key, since, base, end, pnl, available:wallet.available};
+    });
+    const since = Math.min(...rows.map(r => r.since));
+    const history = [...(data.equity_archive || []), ...(data.curve || [])];
+    const points = history.filter(p => p.time_ms >= since && p.time_ms < data.as_of_ms).map(p => {
+      const equity = {};
+      for (const r of rows) {
+        const v = finiteNumber(p.equity?.[r.key]);
+        equity[r.key] = v === null || p.time_ms < r.since || r.base === null
+          ? null : matched ? v - r.base : v;
+      }
+      return {time_ms:p.time_ms, equity, gap:p.gap};
+    });
+    points.push({time_ms:data.as_of_ms,
+      equity:Object.fromEntries(rows.map(r => [r.key, matched ? r.pnl : r.end]))});
+    // The initial balance is known even if older intermediate marks expired.
+    // An isolated starting dot must never imply an unrecorded equity path.
+    if (points[0].time_ms > since) {
+      points[0].gap = true;
+      points.unshift({time_ms:since, equity:Object.fromEntries(
+        rows.filter(r => r.since === since && r.base !== null).map(r => [r.key, reference]))});
+    }
+    let compressed = 0, longestGap = 0;
+    for (let i=0; i<points.length; i++) {
+      const point = points[i], elapsed = i ? point.time_ms - points[i-1].time_ms : 0;
+      // An explicit false denotes continuous but downsampled archive data.
+      point.gap = point.gap ?? elapsed > 20000;
+      if (point.gap) {
+        longestGap = Math.max(longestGap, elapsed);
+        compressed += Math.max(0, elapsed - 300000);
+      }
+      point.plotTime = point.time_ms - compressed;
+    }
+    return {matched, reference, rows, points, since, longestGap};
+  }
+
+  function paperPlot(data, metric, selected, width, view) {
     const equity = metric === "equity";
-    const points = data.matched ? data.curve.filter(p => p.time_ms >= data.matched.started_ms) : data.curve;
+    const lifetime = equity && !view.matched;
+    const points = equity ? view.points : data.matched ? data.curve.filter(p => p.time_ms >= data.matched.started_ms) : data.curve;
     const value = (p, key) => {
       const v = finiteNumber(p[metric]?.[key]);
-      return v === null ? null : equity ? v - (data.matched?.models[key]?.start_equity ?? data.initial_usd) : v * 100;
+      return v === null ? null : equity ? v : v * 100;
     };
     const series = points.flatMap(p => selected.map(k => value(p, k))).filter(v => v !== null);
     if (!series.length || points.length < 2) return '<div class="lm-empty-plot">Waiting for more observations</div>';
-    const low = equity ? Math.min(-.0005, ...series) : Math.min(99, ...series);
-    const high = Math.max(equity ? .0005 : low + 1, ...series);
+    const low = equity ? Math.min(view.reference - .0005, ...series) : Math.min(99, ...series);
+    const high = Math.max(equity ? view.reference + .0005 : low + 1, ...series);
     const pad = (high - low) * .1;
     const min = equity ? low - pad : Math.max(0, low - pad);
     const max = equity ? high + pad : Math.min(100, high + pad);
-    const w = Math.max(280, width || 560), left = equity ? 73 : 48, end = w - 10;
+    const w = Math.max(280, width || 560), left = lifetime ? 95 : equity ? 73 : 48, end = w - 10;
     const start = points[0].time_ms, last = points.at(-1).time_ms;
-    const x = t => left + (end - left) * (t - start) / Math.max(1, last - start);
+    const span = Math.max(1, (points.at(-1).plotTime ?? last) - start);
+    const x = p => left + (end - left) * ((p.plotTime ?? p.time_ms) - start) / span;
     const y = v => 12 + 130 * (max - v) / Math.max(.000001, max - min);
     const label = v => equity ? usd(v) : `${v.toFixed(1)}%`;
     const grid = [0, .25, .5, .75, 1].map(f => {
@@ -188,25 +244,36 @@
       for (const point of points) {
         const v = value(point, key);
         if (v === null) { prev = null; continue; }
-        const t = point.time_ms, xx = x(t).toFixed(1), yy = y(v).toFixed(1);
-        path += `${prev !== null && t - prev <= 20000 ? "L" : "M"}${xx},${yy}`;
-        if (prev === null || t - prev > 20000 || t === last) dots += `<circle cx="${xx}" cy="${yy}" r="2.5" fill="${color}"/>`;
+        const t = point.time_ms, xx = x(point).toFixed(1), yy = y(v).toFixed(1);
+        const split = prev === null || (point.gap ?? t - prev > 20000);
+        path += `${split ? "M" : "L"}${xx},${yy}`;
+        if (split || t === last) dots += `<circle cx="${xx}" cy="${yy}" r="2.5" fill="${color}"/>`;
         prev = t;
       }
       const dash = key === "adaptive" ? "" : key === "anchor" ? "7 4" : key === "sequence_mlp" ? "12 3" : key === "hybrid" ? "8 3 2 3" : "2 5";
       return `<path d="${path}" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="${dash}"/>${dots}`;
     }).join("");
+    const dateLabel = t => new Date(t+9*3600000).toISOString().slice(5,10);
+    const multiDay = dateLabel(start) !== dateLabel(last);
     const hover = points.map((p, i) => {
-      const x1 = i ? (x(p.time_ms) + x(points[i-1].time_ms)) / 2 : left;
-      const x2 = i + 1 < points.length ? (x(p.time_ms) + x(points[i+1].time_ms)) / 2 : end;
+      const x1 = i ? (x(p) + x(points[i-1])) / 2 : left;
+      const x2 = i + 1 < points.length ? (x(p) + x(points[i+1])) / 2 : end;
       const text = selected.map(k => `${PAPER_MODELS[k].label} ${value(p, k) === null ? "—" : label(value(p, k))}`);
-      return `<rect x="${x1}" width="${x2-x1}" y="6" height="143" fill="transparent"><title>${kstClock(p.time_ms)} KST · ${text.join(" · ")}</title></rect>`;
+      const date = multiDay ? dateLabel(p.time_ms) + " " : "";
+      return `<rect x="${x1}" width="${x2-x1}" y="6" height="143" fill="transparent"><title>${date}${kstClock(p.time_ms)} KST · ${text.join(" · ")}</title></rect>`;
     }).join("");
-    return `<svg viewBox="0 0 ${w} 170" role="img" aria-label="${equity ? "Equity change in USD" : "Rolling accuracy"} over time in KST">
-      ${grid}${equity ? `<path d="M${left},${y(0)}H${end}" stroke="#546981"/>` : ""}${lines}${hover}
-      <text x="${left}" y="164">${kstClock(start, false)}</text>
+    const gaps = equity ? points.map((p,i) => {
+      if (!i || !p.gap || p.time_ms - points[i-1].time_ms <= 300000) return "";
+      const x1 = x(points[i-1]), x2 = x(p);
+      return `<rect x="${x1}" width="${x2-x1}" y="10" height="134" fill="#ffbd61" opacity=".12"/>
+        <text x="${(x1+x2)/2}" y="80" text-anchor="middle">//</text>`;
+    }).join("") : "";
+    const axis = t => multiDay ? dateLabel(t)+" "+kstClock(t,false).slice(0,5) : kstClock(t,false);
+    return `<svg viewBox="0 0 ${w} 170" role="img" aria-label="${lifetime ? "Lifetime equity in USD" : equity ? "Matched period P&L in USD" : "Rolling accuracy"} over time in KST">
+      ${grid}${equity ? `<path d="M${left},${y(view.reference)}H${end}" stroke="#546981"/>` : ""}${gaps}${lines}${hover}
+      <text x="${left}" y="164">${axis(start)}</text>
       <text x="${(left+end)/2}" y="164" text-anchor="middle">KST</text>
-      <text x="${end}" y="164" text-anchor="end">${kstClock(last, false)}</text></svg>`;
+      <text x="${end}" y="164" text-anchor="end">${axis(last)}</text></svg>`;
   }
 
   function paperHitMissPlot(data, selected, width) {
@@ -1139,6 +1206,7 @@
       this.confirmImpl = options.confirmImpl || root.confirm?.bind(root) || (() => false);
       this.tokenProvider = options.tokenProvider || (() => root.terminalLockManager?.token || null);
       this.storage = options.storage || root.localStorage || null;
+      this.equityPeriod = storageGet(this.storage, EQUITY_PERIOD_KEY) === "lifetime" ? "lifetime" : "matched";
       this.chartLibrary = options.chartLibrary || root.LightweightCharts || null;
       this.elapsedNow = options.elapsedNowProvider || (() => root.performance?.now?.() ?? Date.now());
       this.wallNow = options.wallNowProvider || (() => Date.now());
@@ -1282,6 +1350,14 @@
           @media(max-width:850px){.lm-diagrams{grid-template-columns:minmax(0,1fr)}.lm-frame .lm-source{margin:0}.lm-diagram{padding:10px}}
           @media(max-width:480px){.lm-inspector .lm-btn{font-size:11px;padding:6px 7px}.lm-inspector-tools{gap:5px}.lm-frame{font-size:11px}}
           .lm-compare-heading{margin:16px 0 8px}.lm-compare-heading h3,.lm-comparison h3{margin:0;font-size:15px}
+          .lm-equity-period{display:flex;gap:3px;flex-wrap:wrap;background:#0b141e;padding:3px;border-radius:8px}
+          .lm-equity-period .lm-btn{padding:7px 10px;font-size:12px;color:#afc2d7;background:transparent;border-color:transparent}
+          .lm-equity-period .lm-btn[aria-pressed=true]{background:#233e58;border-color:#5484ae;color:#f0f7ff}
+          .lm-equity-period .lm-btn:focus-visible{outline:2px solid #86c6ff;outline-offset:2px}
+          .lm-equity-ledger .lm-table :is(td,th).lm-plotted{background:#17293b;font-weight:700}
+          .lm-equity-ledger .lm-table th.lm-plotted{color:#99d2ff}
+          .lm-equity-note{color:#ffbd61;font-size:11px;line-height:1.5}
+          .lm-equity-ledger .lm-table{font-variant-numeric:tabular-nums}
           .lm-compare-heading select,.lm-history select{background:#162332;border:1px solid #31445c;color:#e4edf6;border-radius:6px;padding:6px 8px;width:auto;font-size:12px}
           .lm-comparison .lm-columns{margin:8px 0 14px;grid-template-columns:repeat(2,minmax(0,1fr))}
           .lm-comparison .lm-table{font-size:12px;color:#e4edf6}.lm-comparison .lm-table th{color:#a3b9cd}
@@ -1300,6 +1376,10 @@
             .lm-comparison .lm-table th:first-child{background:#172534;z-index:2}
             .lm-comparison .lm-table td:first-child{white-space:normal;min-width:65px}
             .lm-wallet-values{grid-template-columns:1fr 1fr}.lm-wallet-head small{display:block}.lm-history .lm-btn{font-size:11px;padding:7px}.lm-wallet-head>div+div{font-size:11px}}
+          @media(max-width:460px){
+            .lm-equity-ledger .lm-table th{white-space:normal}
+            .lm-equity-ledger .lm-table td{font-size:10.5px;padding:6px 3px}
+            .lm-equity-ledger .lm-table td:first-child{min-width:50px}}
           .lm-scoreboard .lm-card{padding:10px}.lm-chart-legend b{color:#e4edf6;margin-left:4px}
           .lm-scoreboard .lm-safeguard{align-items:center;font-size:12px}
           .lm-replay .lm-card,.lm-account-grid .lm-card{min-width:0;overflow-wrap:anywhere}
@@ -1439,9 +1519,18 @@
             </section>
             <div class="lm-columns">
               <section class="lm-panel">
-                <h3>Equity curves</h3><div class="lm-source" data-micro-ref="equitySummary"></div>
+                <div class="lm-chart-head">
+                  <h3>Equity curves</h3>
+                  <div class="lm-equity-period" role="group" aria-label="Equity period">
+                    <button class="lm-btn" type="button" data-micro-ref="equityLifetime" aria-pressed="false">Lifetime</button>
+                    <button class="lm-btn" type="button" data-micro-ref="equityMatched" aria-pressed="false">Matched period</button>
+                  </div>
+                </div>
+                <div class="lm-source" data-micro-ref="equitySummary"></div>
+                <div class="lm-equity-note" data-micro-ref="equityWarning"></div>
                 <div class="lm-plot" data-micro-ref="equityPlot"></div>
-                <div class="scroll" data-micro-ref="equityTable"></div>
+                <div class="scroll lm-equity-ledger" data-micro-ref="equityTable"></div>
+                <div class="lm-source" data-micro-ref="equityAsOf"></div>
               </section>
               <section class="lm-panel">
                 <div class="lm-chart-head"><h3>Learning progress</h3><strong class="lm-badge waiting" data-micro-ref="onlineLearningState">WAITING</strong></div><div class="lm-source" data-micro-ref="progressSummary"></div>
@@ -1624,6 +1713,14 @@
       this.historyView = "predictions";
       this.heldHistory = null;
       this.refs.modelFilter.addEventListener("change", () => this.renderComparison());
+      for (const [period, button] of [["matched", this.refs.equityMatched], ["lifetime", this.refs.equityLifetime]]) {
+        button.addEventListener("click", () => {
+          this.equityPeriod = period;
+          storageSet(this.storage, EQUITY_PERIOD_KEY, period);
+          this.renderEquity();
+        });
+      }
+      this.renderEquity();
       this.refs.outcomeFilter.addEventListener("change", () => {
         this.refs.historyRows.scrollTop = 0;
         this.renderHistory();
@@ -2828,20 +2925,61 @@
       return MODEL_IDS.includes(selected) ? [selected] : MODEL_IDS;
     }
 
+    renderEquity() {
+      const d = this.status?.online_model?.comparison;
+      const refs = this.refs;
+      const matched = Boolean(d?.matched?.models && this.equityPeriod === "matched");
+      refs.equityMatched.disabled = !d?.matched?.models;
+      refs.equityLifetime.disabled = !d?.models;
+      refs.equityMatched.setAttribute("aria-pressed", String(matched));
+      refs.equityLifetime.setAttribute("aria-pressed", String(!matched && !!d?.models));
+      const ids = this.selectedModels().filter(k => d?.models?.[k]);
+      const target = refs.equityPlot;
+      if (!ids.length || !["adaptive","anchor","frozen"].every(k => d.models[k])) {
+        target.innerHTML = refs.equityTable.innerHTML = "";
+        this.setText("equitySummary", d ? "Waiting for the selected wallet" : "Waiting for wallet history");
+        this.setText("equityWarning", "");
+        this.setText("equityAsOf", "");
+        return;
+      }
+      this.setText("equityAsOf", `${this.comparisonStale ? "STALE · last known " : ""}Lighter BTC · ${formatKstDateTime(d.as_of_ms)} · includes open P&L`);
+      const width = target.clientWidth;
+      const key = [matched, width, ...ids].join();
+      if (target.firstChild && target.data === d && target.plotKey === key) return;
+      const view = equityView(d, ids, matched ? "matched" : "lifetime");
+      const headers = matched ? ["Model", "Start equity", "Equity now", "Period P&L"]
+        : ["Model", "Available", "Equity", "Net P&L"];
+      const rows = view.rows.map(r => [nameTag(r.key), usd(matched ? r.base : r.available),
+        r.end === null ? "Delayed" : usd(r.end), r.pnl === null ? "—" : pnlText(r.pnl)]);
+      this.setText("equitySummary", matched
+        ? `Period P&L in USD · all models start at $0 on ${formatKstDateTime(view.since)}`
+        : `Equity in USD · each wallet starts at ${usd(d.initial_usd,0)} on its own launch date`);
+      const warnings = [];
+      if (view.longestGap > 300000) {
+        const minutes = Math.round(view.longestGap / 60000);
+        const duration = minutes >= 60 ? Math.floor(minutes / 60)+"h "+minutes%60+"m" : minutes+"m";
+        warnings.push(`// Missing history · gaps over 5m compressed · longest ${duration}`);
+      }
+      if (view.rows.some(r => r.end === null)) warnings.push("Delayed · waiting for an executable book");
+      if (view.rows.some(r => r.base === null)) warnings.push("Missing starting equity");
+      this.setText("equityWarning", warnings.join(" · "));
+      target.innerHTML = paperPlot(d, "equity", ids, width, view);
+      refs.equityTable.innerHTML = paperTable(headers, rows, "", matched ? 3 : 2);
+      target.data = d;
+      target.plotKey = key;
+    }
+
     renderPaperPlots() {
       const d = this.status?.online_model?.comparison;
       if (!d) return;
       const ids = this.selectedModels().filter(k => d.models?.[k]);
       const scores = d.matched || d;
-      for (const key of ["equity", "accuracy"]) {
-        const target = this.refs[`${key}Plot`];
-        const width = target.clientWidth;
-        if (!d.curve?.length) {
-          target.innerHTML = '<div class="lm-empty-plot">Waiting for more observations</div>';
-          continue;
-        }
-        if (target.firstChild && target.curve === d.curve && target.width === width && target.models === ids.join()) continue;
-        target.innerHTML = paperPlot(d, key, ids, width);
+      this.renderEquity();
+      const target = this.refs.accuracyPlot;
+      const width = target.clientWidth;
+      if (!target.firstChild || target.curve !== d.curve || target.width !== width || target.models !== ids.join()) {
+        target.innerHTML = d.curve?.length ? paperPlot(d, "accuracy", ids, width)
+          : '<div class="lm-empty-plot">Waiting for more observations</div>';
         target.curve = d.curve;
         target.width = width;
         target.models = ids.join();
@@ -2877,10 +3015,11 @@
       const refs = this.refs;
       this.renderHistory();
       if (!d || !["adaptive", "anchor", "frozen"].every(k => d.models?.[k])) {
-        for (const ref of ["wallets", "matchedResults", "hybridProgress", "equityPlot", "accuracyPlot", "hitMissPlot", "classHistograms", "equityTable", "progressTable"]) {
+        this.renderEquity();
+        for (const ref of ["wallets", "matchedResults", "hybridProgress", "accuracyPlot", "hitMissPlot", "classHistograms", "progressTable"]) {
           refs[ref].innerHTML = "";
         }
-        for (const ref of ["matchedNote", "progressNote", "progressSummary", "equitySummary", "walletTerms", "classHistogramNote"]) this.setText(ref, "");
+        for (const ref of ["matchedNote", "progressNote", "progressSummary", "walletTerms", "classHistogramNote"]) this.setText(ref, "");
         this.setText("walletSource", "Paper wallets unavailable · waiting for a fresh validated book");
         this.setText("comparisonSummary", "Waiting for matched predictions");
         return;
@@ -2917,13 +3056,8 @@
       this.setText("walletSource", `Lighter BTC · book ${formatKstDateTime(d.as_of_ms)} · ${usd(d.initial_usd, 0)} each at launch · lifetime totals`);
       this.setText("walletTerms", `Each wallet tracks the model’s directional signals with one position up to ${usd(d.stake_usd, 0)}. Entries cross the spread at the touch. Exits use the first fresh book with enough depth after ${model.horizon_ms / 1000}s. Fees ${model.exchange_fee_bps} bps. Delayed fills can outlive a missed label. Uniform assigns equal probabilities, breaks ties down for accuracy and never signals. Strategy replay and real balances are separate.`);
       this.setText("comparisonSummary", `${d.matched ? "Matched since " + launch + " launch" : "Since"} ${formatKstDateTime(scores.started_ms)} · ${scores.scored} scored · ${scores.pending} pending · ${scores.missed} missed`);
-      this.setText("equitySummary", `${d.matched ? "Change since " + launch + " launch" : "Change from " + usd(d.initial_usd, 0)} · realized + open P&L in USD · balances below are lifetime`);
       this.setText("progressSummary", `Rolling accuracy · last ${Math.min(scores.scored, d.window)} labels · Adaptive vs Frozen ${pctDelta(adaptive.recent_accuracy, anchor.recent_accuracy)}${d.matched ? " · MLP vs Adaptive " + pctDelta(scores.models.sequence_mlp.recent_accuracy, adaptive.recent_accuracy) : ""}`);
       this.renderPaperPlots();
-      refs.equityTable.innerHTML = paperTable(["Model", "Available", "Equity", "Net P&L"], ids.map(k => {
-        const w = d.models[k];
-        return [nameTag(k), usd(w.available), usd(w.equity), pnlText(w.equity - d.initial_usd)];
-      }));
       refs.progressTable.innerHTML = paperTable(["Model", "Recent", "Previous", "All", "Directional", "Brier ↓"], ids.map(k => {
         const w = scores.models[k];
         return [nameTag(k), pctScore(w.recent_accuracy), pctScore(w.previous_accuracy), pctScore(w.accuracy),
@@ -3033,7 +3167,10 @@
       const state = !model ? "WAITING" : stale ? "STALE" : !scoring ? "WAITING" : model.warmup ? "WARMING" : "LEARNING";
       this.setText("modelHeadline", forecastStale ? state : "CONNECTED");
       this.setText("onlineLearningState", state);
-      this.comparisonStale = Boolean(stale);
+      if (this.comparisonStale !== Boolean(stale)) {
+        this.comparisonStale = Boolean(stale);
+        this.renderEquity();
+      }
       this.inspector.clock();
       this.renderHistoryHealth();
       const comparison = model?.comparison;

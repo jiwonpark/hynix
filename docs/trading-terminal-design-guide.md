@@ -74,6 +74,21 @@ since enrollment, including activity while another model is warming up.
 Display lifetime balances and per-model start times separately. Balanced
 direction accuracy averages up and down recall once both have occurred.
 
+The Lighter equity chart and its table use one period selector, one model
+filter and the same book timestamp. Highlight the table column plotted.
+Matched period is the default once there is a shared start. Plot each
+wallet's change from its own equity at that instant, with a zero reference.
+Lifetime plots actual USD equity from each launch with a $10,000 reference
+and reports net P&L from that balance. Remember the choice locally. The
+separate wallet cards always show lifetime totals. Both views include open
+P&L. Break the line and show Delayed when the current mark is unavailable.
+
+Keep the latest 180 recorded points and up to 360 older equity samples in the
+checkpoint. Preserve enrollment points and break lines across missing history.
+Label compressed gaps over five minutes. On migration, an optional
+`lighter_paper_equity_history.json` can supply older marks for the same
+session only. It cannot change forecasts, fills, wallets or weights.
+
 The hybrid CNN consumes adjacent levels from ten bids and asks. The GRU
 reads the latest eight individual prints available per snapshot, oldest first.
 Its state starts at zero for each trailing tape. The causal TCN combines

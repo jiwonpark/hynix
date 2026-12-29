@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import math
 import os
 import shutil
@@ -398,6 +399,16 @@ class LighterOnlineQuoteModel:
         self._hybrid = None
         self._hybrid_error = None
         self._load()
+        # Optional migration data is display-only. A damaged archive must not
+        # enter the checkpoint reset path or affect any learner or portfolio.
+        comparison = self._state.get("comparison")
+        archive = self.state_path.with_name("lighter_paper_equity_history.json")
+        if comparison and not comparison.get("equity_archive") and archive.is_file():
+            try:
+                if paper.restore_equity_history(comparison, json.loads(archive.read_text(encoding="utf-8"))):
+                    self._dirty = True
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                logging.getLogger(__name__).warning("Skipping unreadable Lighter equity history")
         # Load separately from legacy checkpoint migration. A damaged seed must
         # never reset the other learners, outstanding labels or portfolios.
         source = self.state_path.with_name("lighter_hybrid_seed.json")

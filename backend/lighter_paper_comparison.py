@@ -29,6 +29,7 @@ HISTORY = 60
 TRADE_HISTORY = 30
 CHART_INTERVAL_MS = 10_000
 CHART_POINTS = 180
+EQUITY_ARCHIVE_POINTS = 360
 
 
 def _empty_class_stats():
@@ -345,6 +346,60 @@ def _point(state):
     }
 
 
+def _archive_equity(state, point):
+    """Keep real marks beyond the rolling score chart, with bounded storage."""
+    history = state.setdefault("equity_archive", [])
+    now = point["time_ms"]
+    if history and now <= history[-1]["time_ms"]:
+        return
+    values = point["equity"]
+    gap = bool(history and now - history[-1]["time_ms"] > 2 * CHART_INTERVAL_MS)
+    history.append({"time_ms": now, "equity": dict(values), "gap": gap})
+    if len(history) <= EQUITY_ARCHIVE_POINTS:
+        return
+
+    # Thin the most densely sampled spans first. Preserve the endpoints,
+    # enrollment points and both sides of outages wherever possible.
+    launches = {w.get("started_ms") for w in state["models"].values()}
+
+    def priority(i):
+        left, current, right = history[i-1], history[i], history[i+1]
+        boundary = (current["gap"] or right["gap"]
+                    or None in current["equity"].values())
+        return (current["time_ms"] in launches, boundary, right["time_ms"] - left["time_ms"])
+
+    removed = min(range(1, len(history)-1), key=priority)
+    old = history.pop(removed)
+    if old["gap"] or None in old["equity"].values():
+        history[removed]["gap"] = True
+
+
+def restore_equity_history(state, saved):
+    """Backfill only older observations from the same paper session, once."""
+    if (not state or state.get("equity_archive") or not state.get("curve")
+            or not isinstance(saved, dict) or saved.get("started_ms") != state["started_ms"]):
+        return False
+    cutoff = state["curve"][0]["time_ms"]
+    rows = {}
+    for row in saved.get("curve", []):
+        t = row["time_ms"]
+        if not isinstance(t, int) or not state["started_ms"] <= t < cutoff:
+            continue
+        values = {}
+        for name, wallet in state["models"].items():
+            if t < wallet.get("started_ms", state["started_ms"]):
+                continue
+            v = row["equity"].get(name)
+            if type(v) in (float, int) and math.isfinite(v):
+                values[name] = v
+            else:
+                values[name] = None
+        rows[t] = values
+    for t in sorted(rows):
+        _archive_equity(state, {"time_ms": t, "equity": rows[t]})
+    return bool(rows)
+
+
 def record(state, quote, forecasts, executable, horizon, lag):
     now = quote["timestamp_ms"]
     if "sequence_mlp" in forecasts:
@@ -371,7 +426,8 @@ def record(state, quote, forecasts, executable, horizon, lag):
     curve = state["curve"]
     if not curve or now == state.get("hybrid_matched", state.get("matched", {})).get("started_ms") or now - curve[-1]["time_ms"] >= CHART_INTERVAL_MS:
         curve.append(_point(state))
-        del curve[:-CHART_POINTS]
+        while len(curve) > CHART_POINTS:
+            _archive_equity(state, curve.pop(0))
     return row
 
 
@@ -468,6 +524,7 @@ def report(state, pending):
         "move_stats_seeded": bool(state.get("move_stats_seeded")),
         "pending": sum("comparison" in p for p in pending),
         "predictions": predictions, "models": models, "curve": curve,
+        "equity_archive": state.get("equity_archive", []),
         "entry_signals": [
             {"time_ms": p["time_ms"], "model": name, "side": p[name]["action"]}
             for p in predictions for name in state["models"] if name in p and p[name]["action"]

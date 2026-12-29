@@ -373,7 +373,68 @@ function testForecastInspector() {
   assert.equal(feeds[1].closed,true);
 }
 
+function testEquityPeriod() {
+  const memory = new Map();
+  const prefs = {getItem:key => memory.get(key), setItem:(key, value) => memory.set(key, value)};
+  const makeTab = () => {
+    const tab = new LighterMicroTab(new FakeHost(), {autoPoll:false, chartLibrary, storage:prefs});
+    tab.mount();
+    return tab;
+  };
+  const tab = makeTab(), r = tab.refs;
+  const launch = wallNow - 86400000, start = wallNow - 30000;
+  const wallet = {started_ms:launch, equity:9984.3078, available:9884.3078, marked_ms:wallNow};
+  const point = (time_ms, adaptive) => ({time_ms, equity:{adaptive, hybrid:10000}});
+  const d = {
+    initial_usd:10000, started_ms:launch, as_of_ms:wallNow,
+    models:{adaptive:wallet, anchor:wallet, frozen:wallet, hybrid:{...wallet,started_ms:start,equity:10000}},
+    matched:{started_ms:start, models:{adaptive:{start_equity:9984.197, equity_change:.1108}, hybrid:{start_equity:10000, equity_change:0}}},
+    equity_archive:[point(launch,10000), point(launch+10000,9997), {...point(start,9984.197),gap:true}],
+    curve:[point(wallNow-10000,9984.21),point(wallNow,9984.3078)],
+  };
+  tab.status = {online_model:{comparison:d}};
+  r.modelFilter.value = "adaptive";
+  tab.renderEquity();
+  assert.equal(r.equityMatched.getAttribute("aria-pressed"), "true");
+  assert.match(r.equityTable.innerHTML, /Start equity.*Period P&L.*9,984.1970.*9,984.3078.*\+\$0.1108/s);
+  assert.doesNotMatch(r.equityTable.innerHTML, /Available|15.6922/);
+  assert.match(r.equityPlot.innerHTML, /Matched period P&L.*Adaptive \$0.1108/s);
+  assert.doesNotMatch(r.equityPlot.innerHTML, /9,997|NaN|undefined/);
+  assert.equal(r.equityWarning.textContent,"");
+  r.equityLifetime.listeners.get("click")();
+  assert.equal(r.equityLifetime.getAttribute("aria-pressed"), "true");
+  assert.equal(r.equityMatched.getAttribute("aria-pressed"), "false");
+  assert.match(r.equityTable.innerHTML, /Available.*9,884.3078.*9,984.3078.*−\$15.6922/s);
+  assert.match(r.equityPlot.innerHTML, /Lifetime equity.*Adaptive \$9,997.0000.*Adaptive \$9,984.3078/s);
+  assert.match(r.equityWarning.textContent,/Missing history/);
+  assert.doesNotMatch(r.equityPlot.innerHTML, /NaN|undefined/);
+  const restored = makeTab();
+  assert.equal(restored.equityPeriod, "lifetime");
+  restored.destroy();
+  r.modelFilter.value = "hybrid";
+  tab.renderEquity();
+  assert.doesNotMatch(r.equityPlot.innerHTML, /Adaptive|9,997/);
+  assert.equal(r.equityWarning.textContent, "");
+  assert.match(r.equityTable.innerHTML,/10,000.0000/);
+  r.modelFilter.value = "adaptive";
+  tab.status.online_model.comparison = {...d, models:{...d.models,adaptive:{...wallet,marked_ms:wallNow-1000}}};
+  r.equityMatched.listeners.get("click")();
+  assert.match(r.equityTable.innerHTML,/Delayed/);
+  assert.doesNotMatch(r.equityPlot.innerHTML,/Adaptive \$0.1108/);
+  assert.match(r.equityWarning.textContent,/Delayed/);
+  tab.status.online_model.comparison = {...d,matched:null};
+  tab.renderEquity();
+  assert.equal(r.equityMatched.disabled,true);
+  assert.match(r.equityTable.innerHTML,/Available/);
+  tab.status.online_model.comparison = d;
+  tab.renderEquity();
+  assert.equal(r.equityMatched.disabled,false);
+  assert.match(r.equityTable.innerHTML,/Period P&L/);
+  tab.destroy();
+}
+
 async function run() {
+  testEquityPeriod();
   testForecastInspector();
   const host = new FakeHost();
   let elapsed = 0;

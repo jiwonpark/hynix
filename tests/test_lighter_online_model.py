@@ -526,3 +526,62 @@ def test_histogram_upgrade_preserves_scores_and_rebins_only_retained_results(tmp
     updated = _comparison(resumed)["matched"]
     assert updated["move_stats_coverage"] == 56
     assert updated["models"]["sequence_mlp"]["move_stats"]["bps_-0.2_to_0.2"]["samples"] == 1
+
+
+def test_equity_archive_remains_bounded_and_preserves_discontinuities(tmp_path, monkeypatch):
+    from backend import lighter_paper_comparison as paper
+
+    monkeypatch.setattr(paper, "CHART_POINTS", 3)
+    monkeypatch.setattr(paper, "EQUITY_ARCHIVE_POINTS", 12)
+    paths = (tmp_path / "model.json", tmp_path / "tape.jsonl")
+    model = LighterOnlineQuoteModel(*paths)
+    marks = {}
+    for i in range(60):
+        now = 1000 + i * 10000 + (3600000 if i >= 24 else 0)
+        model.observe(snapshot(now, 100+i*.01), executable=i != 42)
+        marks[now] = _comparison(model)["curve"][-1]["equity"]
+    report = _comparison(model)
+    history = report["equity_archive"]
+    assert len(history) == 12
+    assert len(report["curve"]) == 3
+    assert history[0]["time_ms"] == report["started_ms"]
+    assert history[-1]["time_ms"] < report["curve"][0]["time_ms"]
+    assert any(p["gap"] for p in history)
+    assert any(p["equity"]["adaptive"] is None for p in history)
+    assert all(p["equity"] == marks[p["time_ms"]] for p in history)
+    assert all(a["time_ms"] < b["time_ms"] for a, b in zip(history, history[1:]))
+    assert all("accuracy" not in p for p in history)
+    model.flush()
+    assert _comparison(LighterOnlineQuoteModel(*paths)) == report
+
+
+def test_archived_marks_can_only_fill_older_history_of_same_session(tmp_path, monkeypatch):
+    from backend import lighter_paper_comparison as paper
+
+    monkeypatch.setattr(paper, "CHART_POINTS", 3)
+    paths = (tmp_path / "model.json", tmp_path / "tape.jsonl")
+    model = LighterOnlineQuoteModel(*paths)
+    for i in range(6):
+        model.observe(snapshot(1000+i*10000, 100+i*.01))
+    state = model._state["comparison"]
+    original = state.pop("equity_archive")
+    state["models"]["sequence_mlp"]["started_ms"] = 21000
+    before = _comparison(model)
+    model.flush()
+    source = tmp_path / "lighter_paper_equity_history.json"
+    source.write_text('{"curve": [')
+    assert _comparison(LighterOnlineQuoteModel(*paths)) == before
+    source.write_text(json.dumps(dict(started_ms=123, curve=original)))
+    assert _comparison(LighterOnlineQuoteModel(*paths)) == before
+    source.write_text(json.dumps(dict(started_ms=1000, curve=[
+        *reversed(original), original[1], {"time_ms":31000, "equity":{"adaptive":0}},
+        {"time_ms":0, "equity":{"adaptive":0}}])))
+    restored = LighterOnlineQuoteModel(*paths)
+    report = _comparison(restored)
+    history = report["equity_archive"]
+    assert [p["time_ms"] for p in history] == [1000, 11000, 21000]
+    assert "sequence_mlp" not in history[0]["equity"]
+    assert history[-1]["equity"] == original[-1]["equity"]
+    assert dict(report, equity_archive=[]) == before
+    restored.flush()
+    assert _comparison(LighterOnlineQuoteModel(*paths)) == report
