@@ -84,6 +84,7 @@ from .strategy_lab import run_ma_stack_backtest, strategy_execution_engine
 from .upbit_scanner import forecast_coin, rank_universe, walk_forward_trades
 from .upbit_book_monitor import UpbitBookMonitor, accepted_market
 from .upbit_arb_scanner import ArbStrategyConfig, UpbitArbScanner
+from .polymarket_arb_scanner import PolyStrategyConfig, PolymarketArbScanner
 from .forecast_validation import update_forward_validation
 
 STATE_FILE = Path(__file__).parent / "auto_tranche_state.json"
@@ -217,6 +218,7 @@ crypto_bot = CryptoBot(binance_client)
 upbit_client = UpbitClient()
 upbit_book_monitor = UpbitBookMonitor()
 upbit_arb_scanner = UpbitArbScanner()
+polymarket_arb_scanner = PolymarketArbScanner()
 lighter_client = LighterClient()
 lighter_pair_bot = LighterPairBot(lighter_client)
 lighter_crypto_bot = LighterCryptoBot(lighter_client)
@@ -953,6 +955,7 @@ async def lifespan(app: FastAPI):
             asyncio.create_task(lighter_micro_worker()),
             asyncio.create_task(upbit_book_monitor.run()),
             asyncio.create_task(upbit_arb_scanner.run()),
+            asyncio.create_task(polymarket_arb_scanner.run()),
             asyncio.create_task(realized_history_worker(_refresh_crypto_history_snapshot)),
             asyncio.create_task(realized_history_worker(_refresh_lighter_crypto_history_snapshot)),
         ]
@@ -5490,6 +5493,35 @@ async def get_upbit_open_wallet_arb(
         require_hedge_venue=require_hedge_venue,
     )
     return upbit_arb_scanner.snapshot(cfg, show_blocked=show_blocked, limit=limit)
+
+
+@app.get("/api/polymarket/mispricing")
+async def get_polymarket_mispricing(
+    trade_size_usd: float = Query(1000.0, ge=25.0, le=50000.0),
+    min_dutch_net_pct: float = Query(0.50, ge=0.0, le=50.0),
+    min_ladder_net_pct: float = Query(0.50, ge=0.0, le=50.0),
+    min_maker_spread_cents: float = Query(3.0, ge=0.5, le=50.0),
+    use_min_vol_usd: bool = Query(True),
+    min_vol_usd: float = Query(5000.0, ge=0.0, le=10000000.0),
+    use_min_liq_usd: bool = Query(True),
+    min_liq_usd: float = Query(2000.0, ge=0.0, le=10000000.0),
+    maker_zero_fee_only: bool = Query(True),
+    show_blocked: bool = Query(True),
+    limit: int = Query(30, ge=1, le=80),
+) -> Dict[str, Any]:
+    """Live Polymarket structural mispricing & maker-rebate scanner. Read only: never places orders."""
+    cfg = PolyStrategyConfig(
+        trade_size_usd=trade_size_usd,
+        min_dutch_net_pct=min_dutch_net_pct,
+        min_ladder_net_pct=min_ladder_net_pct,
+        min_maker_spread_cents=min_maker_spread_cents,
+        use_min_vol_usd=use_min_vol_usd,
+        min_vol_usd=min_vol_usd,
+        use_min_liq_usd=use_min_liq_usd,
+        min_liq_usd=min_liq_usd,
+        maker_zero_fee_only=maker_zero_fee_only,
+    )
+    return polymarket_arb_scanner.snapshot(cfg, show_blocked=show_blocked, limit=limit)
 
 
 @app.get("/api/upbit/coin-rankings")
