@@ -240,6 +240,19 @@ def test_missed_labels_and_delayed_wallet_exit_are_separate(tmp_path):
     assert trade["late"] and trade["closed_ms"] == 13000 and trade["pnl"] < 0
 
 
+def test_expected_edge_gate_blocks_directional_action_after_spread(tmp_path):
+    model = LighterOnlineQuoteModel(tmp_path / "model.json", tmp_path / "tape.jsonl")
+    model.configure_edge_filter(enabled=True, min_expected_edge_bps=0.50)
+    model._weights()[2][2] = 3
+    model.observe(snapshot(1000, 100))
+    call = _comparison(model)["predictions"][0]["adaptive"]
+    assert call["raw_action"] == 1
+    assert call["action"] == 0
+    assert call["execution"] == "edge"
+    assert call["edge_filter_passed"] is False
+    assert model.status()["edge_filter"]["enabled"] is True
+
+
 def test_legacy_model_migrates_without_retroactive_wallet_or_lost_updates(tmp_path):
     paths = (tmp_path / "model.json", tmp_path / "tape.jsonl")
     model = LighterOnlineQuoteModel(*paths)

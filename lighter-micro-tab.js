@@ -2855,7 +2855,7 @@
       } else {
         description = "Latest 60 forecasts · class probability and signal outcome · ✓ correct · × incorrect";
         const labels = ["Down", "Flat", "Up"];
-        const reason = {filled: "filled", occupied: "busy", depth: "thin book", stale: "stale", capacity: "capacity"};
+        const reason = {filled: "filled", occupied: "busy", depth: "thin book", stale: "stale", capacity: "capacity", edge: "edge below threshold"};
         const visible = (d?.predictions || []).filter(p => {
           if (outcome === "scored") return Number.isInteger(p.actual);
           if (outcome === "pending") return !p.resolved_ms;
@@ -3009,7 +3009,8 @@
           <td>${escapeHtml(name === "Class base rate" ? "—" : pct(metrics.win_rate))}</td>
         </tr>`).join("");
       }
-      this.setText("onlineFeatureSource", `MODEL FEATURES · ${(model.features || []).join(" · ") || "unavailable"} · fee ${displayValue(model.exchange_fee_bps)} bps · spread included`);
+      const edge = model.edge_filter || {};
+      this.setText("onlineFeatureSource", `MODEL FEATURES · ${(model.features || []).join(" · ") || "unavailable"} · fee ${displayValue(model.exchange_fee_bps)} bps · spread included · expected-edge gate ${edge.enabled ? `ON ≥ ${displayValue(edge.min_expected_edge_bps)} bps` : "OFF"}`);
     }
 
     paperConditionPayload() {

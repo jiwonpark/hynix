@@ -328,8 +328,17 @@ def record(state, quote, forecasts, executable, horizon, lag):
     state["as_of_ms"] = now
     row = {"time_ms": now, "mid": quote["mid"], **forecasts}
     for name, call in forecasts.items():
-        call["execution"] = _mark(state["models"][name], quote, call["action"],
-                                  executable, horizon, lag)
+        edge_blocked = bool(
+            call.get("raw_action")
+            and not call.get("action")
+            and call.get("edge_filter_enabled")
+            and call.get("edge_filter_passed") is False
+        )
+        call["execution"] = (
+            "edge"
+            if edge_blocked
+            else _mark(state["models"][name], quote, call["action"], executable, horizon, lag)
+        )
     curve = state["curve"]
     if not curve or now - curve[-1]["time_ms"] >= CHART_INTERVAL_MS:
         curve.append(_point(state))

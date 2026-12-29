@@ -45,6 +45,7 @@ MAX_LABEL_LAG_MS = 5_000
 MODEL_OBSERVE_MAX_AGE_MS = HORIZON_MS
 MIN_MOVE_BPS = 0.20
 CONFIDENCE_THRESHOLD = 0.45
+DEFAULT_MIN_EXPECTED_EDGE_BPS = 0.50
 LEARNING_RATE = 0.05
 L2 = 0.0005
 MAX_TAPE_ROWS = 100_000
@@ -221,14 +222,15 @@ def _net_bps(sample: Mapping[str, Any], future: Mapping[str, Any], action: int) 
 
 
 def _score(metrics: Dict[str, float], probabilities: Sequence[float], label: int,
-           sample: Mapping[str, Any], future: Mapping[str, Any]) -> None:
+           sample: Mapping[str, Any], future: Mapping[str, Any],
+           action: Optional[int] = None) -> None:
     metrics["samples"] += 1
     metrics["correct"] += int(max(range(3), key=probabilities.__getitem__) == label)
     metrics["brier_sum"] += sum(
         (float(probability) - (1.0 if index == label else 0.0)) ** 2
         for index, probability in enumerate(probabilities)
     )
-    action = _action(probabilities)
+    action = _action(probabilities) if action is None else int(action)
     if action:
         net = _net_bps(sample, future, action)
         metrics["trades"] += 1
@@ -260,6 +262,10 @@ class LighterOnlineQuoteModel:
         self._last_persist_monotonic = time.monotonic()
         self._previous_mid: Optional[float] = None
         self._pending: Deque[Dict[str, Any]] = deque()
+        # Standalone model instances keep the research comparison unchanged;
+        # the runtime wires this gate to the authenticated evaluator condition.
+        self._edge_filter_enabled = False
+        self._min_expected_edge_bps = DEFAULT_MIN_EXPECTED_EDGE_BPS
         self._state = self._default_state()
         self._recent: Deque[Tuple[int, int, int]] = deque()
         self._load()
@@ -275,6 +281,8 @@ class LighterOnlineQuoteModel:
             "dropped_events": 0,
             "late_labels": 0,
             "label_counts": [0, 0, 0],
+            "move_bps_sums": [0.0, 0.0, 0.0],
+            "move_bps_counts": [0, 0, 0],
             "adaptive_weights": [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES],
             "frozen_metrics": _empty_metrics(),
             "adaptive_metrics": _empty_metrics(),
@@ -340,6 +348,59 @@ class LighterOnlineQuoteModel:
                     error * float(feature) - L2 * float(row[index])
                 )
 
+    def configure_edge_filter(self, *, enabled: bool, min_expected_edge_bps: float) -> None:
+        """Wire the shared evaluator's expected-edge condition into model actions."""
+
+        threshold = float(min_expected_edge_bps)
+        if not math.isfinite(threshold) or threshold < 0:
+            raise ValueError("min_expected_edge_bps must be finite and non-negative")
+        with self._lock:
+            self._edge_filter_enabled = bool(enabled)
+            self._min_expected_edge_bps = threshold
+
+    @staticmethod
+    def _expected_edge(
+        probabilities: Sequence[float], quote: Mapping[str, Any],
+        move_bps_sums: Sequence[float], move_bps_counts: Sequence[int],
+    ) -> Tuple[float, float]:
+        """Estimate gross directional move and net edge after the observed spread."""
+
+        means = []
+        for index in range(len(CLASS_NAMES)):
+            count = int(move_bps_counts[index]) if index < len(move_bps_counts) else 0
+            total = float(move_bps_sums[index]) if index < len(move_bps_sums) else 0.0
+            means.append(
+                total / count if count else (MIN_MOVE_BPS if index != 1 else 0.0)
+            )
+        expected_move = (
+            float(probabilities[2]) * means[2]
+            + float(probabilities[0]) * means[0]
+        )
+        spread = _finite(quote.get("spread_bps"))
+        if spread <= 0:
+            bid = _finite(quote.get("best_bid"))
+            ask = _finite(quote.get("best_ask"))
+            mid = (bid + ask) / 2.0
+            spread = (ask - bid) / mid * 10_000.0 if bid > 0 and ask > bid else 0.0
+        return expected_move, abs(expected_move) - max(0.0, spread)
+
+    def _action_with_edge(
+        self, probabilities: Sequence[float], quote: Mapping[str, Any],
+    ) -> Tuple[int, float, float, bool]:
+        raw_action = _action(probabilities)
+        expected_move, expected_edge = self._expected_edge(
+            probabilities,
+            quote,
+            self._state.get("move_bps_sums", [0.0, 0.0, 0.0]),
+            self._state.get("move_bps_counts", [0, 0, 0]),
+        )
+        passed = (
+            not self._edge_filter_enabled
+            or not raw_action
+            or expected_edge >= self._min_expected_edge_bps
+        )
+        return raw_action if passed else 0, expected_move, expected_edge, passed
+
     def _mature(self, future: Mapping[str, Any]) -> None:
         now = int(future["timestamp_ms"])
         comparison = self._state.get("comparison")
@@ -356,13 +417,23 @@ class LighterOnlineQuoteModel:
         if not ready:
             return
         counts = _label_counts(self._state)
+        move_sums = self._state.setdefault("move_bps_sums", [0.0, 0.0, 0.0])
+        move_counts = self._state.setdefault("move_bps_counts", [0, 0, 0])
         for sample in ready:
             label, move_bps = _label(_finite(sample["mid"]), _finite(future["mid"]))
-            _score(self._state["frozen_metrics"], sample["frozen_probabilities"], label, sample, future)
-            _score(self._state["adaptive_metrics"], sample["adaptive_probabilities"], label, sample, future)
+            _score(
+                self._state["frozen_metrics"], sample["frozen_probabilities"],
+                label, sample, future, sample.get("frozen_action"),
+            )
+            _score(
+                self._state["adaptive_metrics"], sample["adaptive_probabilities"],
+                label, sample, future, sample.get("adaptive_action"),
+            )
             paper.resolve(comparison, sample, now, label, move_bps)
             self._update(sample["features"], label)
             counts[label] = int(counts[label]) + 1
+            move_sums[label] = float(move_sums[label]) + move_bps
+            move_counts[label] = int(move_counts[label]) + 1
             sample["label"] = CLASS_NAMES[label]
             sample["move_bps"] = move_bps
         self._state["last_update_timestamp_ms"] = int(future["timestamp_ms"])
@@ -406,6 +477,12 @@ class LighterOnlineQuoteModel:
                 [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES], features
             )
             adaptive_probabilities = self._predict(self._weights(), features)
+            frozen_action, frozen_expected_move, frozen_expected_edge, frozen_edge_passed = (
+                self._action_with_edge(frozen_probabilities, quote)
+            )
+            adaptive_action, adaptive_expected_move, adaptive_expected_edge, adaptive_edge_passed = (
+                self._action_with_edge(adaptive_probabilities, quote)
+            )
             best_class = max(range(3), key=adaptive_probabilities.__getitem__)
             comparison = self._state.get("comparison")
             if comparison is None and executable:
@@ -419,6 +496,8 @@ class LighterOnlineQuoteModel:
                 "features": features,
                 "frozen_probabilities": frozen_probabilities,
                 "adaptive_probabilities": adaptive_probabilities,
+                "frozen_action": frozen_action,
+                "adaptive_action": adaptive_action,
             }
             if comparison:
                 probabilities = {
@@ -426,11 +505,26 @@ class LighterOnlineQuoteModel:
                     "anchor": self._predict(comparison["anchor_weights"], features),
                     "frozen": frozen_probabilities,
                 }
-                forecasts = {
-                    key: {"class": max(range(3), key=values.__getitem__),
-                          "action": _action(values), "probabilities": values}
-                    for key, values in probabilities.items()
-                }
+                forecasts = {}
+                for key, values in probabilities.items():
+                    action, expected_move, expected_edge, edge_passed = self._action_with_edge(
+                        values, quote
+                    )
+                    forecasts[key] = {
+                        "class": max(range(3), key=values.__getitem__),
+                        "action": action,
+                        "raw_action": _action(values),
+                        "probabilities": values,
+                        "expected_move_bps": expected_move,
+                        "expected_edge_bps": expected_edge,
+                        "edge_filter_enabled": self._edge_filter_enabled,
+                        "edge_filter_threshold_bps": self._min_expected_edge_bps,
+                        "edge_filter_passed": edge_passed,
+                    }
+                    if key == "adaptive":
+                        sample["adaptive_action"] = action
+                    elif key == "frozen":
+                        sample["frozen_action"] = action
                 sample["comparison"] = paper.record(
                     comparison, quote, forecasts, executable, HORIZON_MS, MAX_LABEL_LAG_MS,
                 )
@@ -448,7 +542,13 @@ class LighterOnlineQuoteModel:
             self._state["last_prediction"] = {
                 "timestamp_ms": quote["timestamp_ms"],
                 "class": CLASS_NAMES[best_class],
-                "action": _action(adaptive_probabilities),
+                "action": adaptive_action,
+                "raw_action": _action(adaptive_probabilities),
+                "expected_move_bps": adaptive_expected_move,
+                "expected_edge_bps": adaptive_expected_edge,
+                "edge_filter_enabled": self._edge_filter_enabled,
+                "edge_filter_threshold_bps": self._min_expected_edge_bps,
+                "edge_filter_passed": adaptive_edge_passed,
                 "probabilities": {
                     name: float(probability)
                     for name, probability in zip(CLASS_NAMES, adaptive_probabilities)
@@ -510,6 +610,11 @@ class LighterOnlineQuoteModel:
                 "observe_max_age_ms": MODEL_OBSERVE_MAX_AGE_MS,
                 "min_move_bps": MIN_MOVE_BPS,
                 "confidence_threshold": CONFIDENCE_THRESHOLD,
+                "edge_filter": {
+                    "enabled": self._edge_filter_enabled,
+                    "min_expected_edge_bps": self._min_expected_edge_bps,
+                    "cost": "observed spread; Lighter exchange fee 0 bps",
+                },
                 "exchange_fee_bps": 0.0,
                 "spread_included": True,
                 "recorded_events": int(self._state.get("recorded_events", 0)),
@@ -572,14 +677,14 @@ class LighterOnlineQuoteModel:
                     if (isinstance(row, dict) and row.get("features")
                             and all(key in row for key in ("timestamp_ms", "mid", "best_bid", "best_ask"))):
                         rows.append({key: row[key] for key in
-                                     ("timestamp_ms", "mid", "best_bid", "best_ask", "features")})
+                                     ("timestamp_ms", "mid", "best_bid", "best_ask",
+                                      "spread_bps", "features") if key in row})
                         if len(rows) == count:
                             break
         rows.reverse()
         return rows
 
-    @staticmethod
-    def _backtest_rows(rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    def _backtest_rows(self, rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
         frozen_weights = [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES]
         adaptive_weights = [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES]
         frozen_metrics = _empty_metrics()
@@ -587,6 +692,8 @@ class LighterOnlineQuoteModel:
         pending: Deque[Dict[str, Any]] = deque()
         late_labels = 0
         label_counts = [0, 0, 0]
+        move_bps_sums = [0.0, 0.0, 0.0]
+        move_bps_counts = [0, 0, 0]
 
         def update(features: Sequence[float], label: int) -> None:
             probabilities = _softmax(adaptive_weights, features)
@@ -600,20 +707,56 @@ class LighterOnlineQuoteModel:
             ready, late = _pop_mature(pending, timestamp)
             late_labels += late
             for sample in ready:
-                label, _ = _label(_finite(sample["mid"]), _finite(row["mid"]))
-                _score(frozen_metrics, sample["frozen_probabilities"], label, sample, row)
-                _score(adaptive_metrics, sample["adaptive_probabilities"], label, sample, row)
+                label, move_bps = _label(_finite(sample["mid"]), _finite(row["mid"]))
+                _score(
+                    frozen_metrics, sample["frozen_probabilities"], label,
+                    sample, row, sample.get("frozen_action"),
+                )
+                _score(
+                    adaptive_metrics, sample["adaptive_probabilities"], label,
+                    sample, row, sample.get("adaptive_action"),
+                )
                 update(sample["features"], label)
                 label_counts[label] += 1
+                move_bps_sums[label] += move_bps
+                move_bps_counts[label] += 1
             features = [float(value) for value in row["features"]]
+            frozen_probabilities = _softmax(frozen_weights, features)
+            adaptive_probabilities = _softmax(adaptive_weights, features)
+            frozen_expected_move, frozen_expected_edge = self._expected_edge(
+                frozen_probabilities, row, move_bps_sums, move_bps_counts
+            )
+            adaptive_expected_move, adaptive_expected_edge = self._expected_edge(
+                adaptive_probabilities, row, move_bps_sums, move_bps_counts
+            )
+            frozen_raw_action = _action(frozen_probabilities)
+            adaptive_raw_action = _action(adaptive_probabilities)
+            frozen_action = (
+                frozen_raw_action
+                if (
+                    not self._edge_filter_enabled
+                    or not frozen_raw_action
+                    or frozen_expected_edge >= self._min_expected_edge_bps
+                ) else 0
+            )
+            adaptive_action = (
+                adaptive_raw_action
+                if (
+                    not self._edge_filter_enabled
+                    or not adaptive_raw_action
+                    or adaptive_expected_edge >= self._min_expected_edge_bps
+                ) else 0
+            )
             pending.append({
                 "timestamp_ms": timestamp,
                 "mid": _finite(row["mid"]),
                 "best_bid": _finite(row.get("best_bid")),
                 "best_ask": _finite(row.get("best_ask")),
                 "features": features,
-                "frozen_probabilities": _softmax(frozen_weights, features),
-                "adaptive_probabilities": _softmax(adaptive_weights, features),
+                "frozen_probabilities": frozen_probabilities,
+                "adaptive_probabilities": adaptive_probabilities,
+                "frozen_action": frozen_action,
+                "adaptive_action": adaptive_action,
             })
         majority_class, majority_accuracy = _majority(label_counts)
         return {

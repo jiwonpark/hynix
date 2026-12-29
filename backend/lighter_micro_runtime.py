@@ -278,6 +278,10 @@ class LighterMicroRuntime:
         self._last_persist_monotonic = time.monotonic()
         self._state = self._default_state()
         self._load()
+        self.online_model.configure_edge_filter(
+            enabled=self.entry_config.use_min_expected_edge,
+            min_expected_edge_bps=self.entry_config.min_expected_edge_bps,
+        )
 
     def _default_state(self) -> Dict[str, Any]:
         return {
@@ -493,6 +497,10 @@ class LighterMicroRuntime:
         self.entry_config = entry
         self.exit_config = exit_config
         self.runtime_config = runtime
+        self.online_model.configure_edge_filter(
+            enabled=self.entry_config.use_min_expected_edge,
+            min_expected_edge_bps=self.entry_config.min_expected_edge_bps,
+        )
         self._snapshots = deque(
             old_snapshots[-runtime.raw_snapshot_history_limit :],
             maxlen=runtime.raw_snapshot_history_limit,
