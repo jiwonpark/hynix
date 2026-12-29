@@ -239,46 +239,69 @@
     </svg>`;
   }
 
-  const CLASS_HISTOGRAMS = [
-    {key: "down", label: "Down", index: 0, color: "#ff8188"},
-    {key: "up", label: "Up", index: 2, color: "#42d6ac"},
-    {key: "flat", label: "Flat", index: 1, color: "#ffd79f"},
+  const MOVE_HISTOGRAMS = [
+    {key: "lte_-2", label: "≤ -0.02%"},
+    {key: "-2_to_-0.5", label: "-0.02% to -0.005%"},
+    {key: "-0.5_to_-0.2", label: "-0.005% to < -0.002%"},
+    {key: "-0.2_to_0.2", label: "-0.002% to +0.002%"},
+    {key: "0.2_to_0.5", label: "> +0.002% to +0.005%"},
+    {key: "0.5_to_2", label: "+0.005% to < +0.02%"},
+    {key: "gte_2", label: "≥ +0.02%"},
   ];
 
-  function classHitMissRows(data, selected, classInfo) {
-    const hasPersistedStats = finiteNumber(data.class_stats_coverage) > 0;
-    return selected.map(key => {
-      const stats = data.models?.[key]?.class_stats?.[classInfo.key];
-      if (hasPersistedStats && stats) {
-        const hits = finiteNumber(stats.hits);
-        const misses = finiteNumber(stats.misses);
-        return {key, hits, misses, predicted: finiteNumber(stats.predicted)};
-      }
-      let predicted = 0, hits = 0;
-      for (const prediction of data.predictions || []) {
-        const actual = finiteNumber(prediction.actual);
-        const call = prediction[key];
-        if (actual === null || !call || finiteNumber(call.class) !== classInfo.index) continue;
-        predicted += 1;
-        hits += Number(actual === classInfo.index);
-      }
-      return {key, hits, misses: predicted - hits, predicted};
-    }).filter(row => row.predicted !== null && row.predicted > 0);
+  function moveBucketIndex(moveBps) {
+    const value = finiteNumber(moveBps);
+    if (value === null) return -1;
+    if (value <= -2) return 0;
+    if (value <= -.5) return 1;
+    if (value < -.2) return 2;
+    if (value <= .2) return 3;
+    if (value < .5) return 4;
+    if (value < 2) return 5;
+    return 6;
   }
 
-  function paperClassHitMissPlots(data, selected, width) {
-    const plots = CLASS_HISTOGRAMS.map(classInfo => {
-      const rows = classHitMissRows(data, selected, classInfo);
-      if (!rows.length) {
-        return `<section class="lm-class-histogram" aria-label="${classInfo.label} prediction hit and miss histogram">
-          <h5 style="color:${classInfo.color}">${classInfo.label} predictions</h5>
-          <div class="lm-empty-plot">No scored ${classInfo.label.toLowerCase()} predictions yet</div>
+  function moveHitMissRows(data, selected, bucketInfo) {
+    const hasPersistedStats = finiteNumber(data.move_stats_coverage) > 0;
+    const bucketIndex = MOVE_HISTOGRAMS.indexOf(bucketInfo);
+    return selected.map(key => {
+      const stats = data.models?.[key]?.move_stats?.[bucketInfo.key];
+      if (hasPersistedStats && stats) {
+        return {
+          key,
+          hits: finiteNumber(stats.hits) ?? 0,
+          misses: finiteNumber(stats.misses) ?? 0,
+          samples: finiteNumber(stats.samples) ?? 0,
+        };
+      }
+      let samples = 0, hits = 0;
+      for (const prediction of data.predictions || []) {
+        if (moveBucketIndex(prediction.move_bps) !== bucketIndex) continue;
+        const actual = finiteNumber(prediction.actual);
+        const call = prediction[key];
+        if (actual === null || !call) continue;
+        samples += 1;
+        hits += Number(actual === finiteNumber(call.class));
+      }
+      return {key, hits, misses: samples - hits, samples};
+    });
+  }
+
+  function paperMoveHitMissPlots(data, selected, width) {
+    const plots = selected.map(modelKey => {
+      const model = PAPER_MODELS[modelKey];
+      const rows = MOVE_HISTOGRAMS.map(bucket => moveHitMissRows(data, [modelKey], bucket)[0]);
+      const samples = rows.reduce((sum, row) => sum + row.samples, 0);
+      if (!samples) {
+        return `<section class="lm-class-histogram" aria-label="${model.label} price move hit and miss histogram">
+          <h5 style="color:${model.color}">${model.label} · price move distribution</h5>
+          <div class="lm-empty-plot">No scored price moves yet</div>
         </section>`;
       }
       const maximum = Math.max(1, ...rows.flatMap(row => [row.hits, row.misses]));
-      const w = Math.max(250, Math.floor(width || 320)), left = 34, end = w - 8, top = 16, bottom = 133;
+      const w = Math.max(360, Math.floor(width || 420)), left = 34, end = w - 8, top = 16, bottom = 139;
       const chartHeight = bottom - top, group = (end - left) / rows.length;
-      const barWidth = Math.min(24, Math.max(10, group * .2));
+      const barWidth = Math.min(16, Math.max(7, group * .22));
       const y = value => bottom - chartHeight * value / maximum;
       const grid = [0, .5, 1].map(fraction => {
         const value = maximum * fraction, yy = y(value);
@@ -289,15 +312,15 @@
         const hitX = center - barWidth - 1, missX = center + 1;
         const hitY = y(row.hits), missY = y(row.misses);
         const hitHeight = Math.max(0, bottom - hitY), missHeight = Math.max(0, bottom - missY);
-        const shortLabel = row.key === "anchor" ? "Frozen" : PAPER_MODELS[row.key].label;
-        return `${hitHeight ? `<rect x="${hitX}" y="${hitY}" width="${barWidth}" height="${hitHeight}" fill="#42d6ac"><title>${PAPER_MODELS[row.key].label}: ${row.hits} ${classInfo.label.toLowerCase()} hits</title></rect>` : ""}
-          ${missHeight ? `<rect x="${missX}" y="${missY}" width="${barWidth}" height="${missHeight}" fill="#ff8188"><title>${PAPER_MODELS[row.key].label}: ${row.misses} ${classInfo.label.toLowerCase()} misses</title></rect>` : ""}
-          <text x="${center}" y="149" text-anchor="middle" fill="${PAPER_MODELS[row.key].color}">${shortLabel}</text>`;
+        const label = MOVE_HISTOGRAMS[index].label;
+        return `${hitHeight ? `<rect x="${hitX}" y="${hitY}" width="${barWidth}" height="${hitHeight}" fill="#42d6ac"><title>${label}: ${row.hits} hits</title></rect>` : ""}
+          ${missHeight ? `<rect x="${missX}" y="${missY}" width="${barWidth}" height="${missHeight}" fill="#ff4d5e"><title>${label}: ${row.misses} misses</title></rect>` : ""}
+          <text x="${center}" y="155" text-anchor="middle" fill="#b8c8da" font-size="8" transform="rotate(-18 ${center} 155)">${label}</text>`;
       }).join("");
-      return `<section class="lm-class-histogram" aria-label="${classInfo.label} prediction hit and miss histogram">
-        <h5 style="color:${classInfo.color}">${classInfo.label} predictions</h5>
-        <svg viewBox="0 0 ${w} 164" role="img" aria-label="${classInfo.label} prediction hits and misses">
-          ${grid}${bars}<text x="${left}" y="10" fill="#42d6ac">Hits</text><text x="${left + 30}" y="10" fill="#ff8188">Misses</text>
+      return `<section class="lm-class-histogram" aria-label="${model.label} price move hit and miss histogram">
+        <h5 style="color:${model.color}">${model.label} · price move distribution</h5>
+        <svg viewBox="0 0 ${w} 174" role="img" aria-label="${model.label} price movement percentage hits and misses">
+          ${grid}${bars}<text x="${left}" y="10" fill="#42d6ac">Hits</text><text x="${left + 30}" y="10" fill="#ff4d5e">Misses</text>
         </svg>
       </section>`;
     }).join("");
@@ -1321,8 +1344,8 @@
                 <h4>Hit / miss histogram</h4>
                 <div class="lm-source">Scored forecasts only · pending and missed labels excluded</div>
                 <div class="lm-plot" data-micro-ref="hitMissPlot"></div>
-                <h4>Prediction-class breakdown</h4>
-                <div class="lm-source" data-micro-ref="classHistogramNote">Down, up, and flat predictions · hit means the predicted class matched the resolved label</div>
+                <h4>Price-move hit / miss buckets</h4>
+                <div class="lm-source" data-micro-ref="classHistogramNote">Realized price movement by percentage · green = hit · red = miss</div>
                 <div class="lm-plot" data-micro-ref="classHistograms"></div>
                 <div class="scroll" data-micro-ref="progressTable"></div>
                 <div class="lm-source" data-micro-ref="progressNote"></div>
@@ -2727,16 +2750,16 @@
       const classTarget = this.refs.classHistograms;
       const classWidth = classTarget.clientWidth;
       if (!classTarget.firstChild || classTarget.data !== d || classTarget.width !== classWidth || classTarget.models !== ids.join()) {
-        classTarget.innerHTML = paperClassHitMissPlots(d, ids, classWidth);
+        classTarget.innerHTML = paperMoveHitMissPlots(d, ids, classWidth);
         classTarget.data = d;
         classTarget.width = classWidth;
         classTarget.models = ids.join();
       }
-      const classCoverage = finiteNumber(d.class_stats_coverage) ?? 0;
-      const classScope = classCoverage < d.scored
-        ? `Class breakdown · ${classCoverage.toLocaleString("en-US")} of ${d.scored.toLocaleString("en-US")} scored forecasts counted · older labels were not backfilled`
-        : `Class breakdown · ${classCoverage.toLocaleString("en-US")} scored forecasts counted`;
-      this.setText("classHistogramNote", `${classScope} · hit = predicted class matched the resolved label`);
+      const moveCoverage = finiteNumber(d.move_stats_coverage) ?? 0;
+      const moveScope = moveCoverage < d.scored
+        ? `Price-move buckets · ${moveCoverage.toLocaleString("en-US")} of ${d.scored.toLocaleString("en-US")} scored forecasts counted · older labels were not backfilled`
+        : `Price-move buckets · ${moveCoverage.toLocaleString("en-US")} scored forecasts counted`;
+      this.setText("classHistogramNote", `${moveScope} · green = hit · red = miss · realized move over the label horizon`);
     }
 
     renderComparison() {

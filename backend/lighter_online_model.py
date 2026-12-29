@@ -296,6 +296,8 @@ class LighterOnlineQuoteModel:
                 _label_counts(self._state)
                 if paper.migrate_class_stats(self._state.get("comparison")):
                     self._dirty = True
+                if paper.migrate_move_stats(self._state.get("comparison")):
+                    self._dirty = True
             except Exception:
                 # Version 1 learned on whatever quote arrived after 5 seconds,
                 # including gaps of minutes. Those weights are not a 5 second model.

@@ -599,11 +599,17 @@ async function run() {
     max_drawdown:0, signals:2, entries:1, closed:1, wins:1, marked_ms:wallNow,
     recent_accuracy:.64, previous_accuracy:.60, brier:.4, accuracy:.55,
     class_stats:{down:{predicted:5,hits:3,misses:2},flat:{predicted:4,hits:2,misses:2},up:{predicted:6,hits:5,misses:1}},
+    move_stats:{
+      "lte_-2":{samples:20,hits:12,misses:8}, "-2_to_-0.5":{samples:30,hits:18,misses:12},
+      "-0.5_to_-0.2":{samples:25,hits:16,misses:9}, "-0.2_to_0.2":{samples:40,hits:22,misses:18},
+      "0.2_to_0.5":{samples:30,hits:19,misses:11}, "0.5_to_2":{samples:35,hits:24,misses:11},
+      "gte_2":{samples:20,hits:17,misses:3},
+    },
     direction_accuracy:1, direction_calls:2, available:10000.25};
   const comparison = {
     models: modelFields(wallet), started_ms:wallNow-30000, as_of_ms:wallNow,
     initial_usd:10000, stake_usd:100, window:100, scored:200, pending:1, missed:1,
-    class_stats_coverage:200,
+    class_stats_coverage:200, move_stats_coverage:200,
     curve:[{time_ms:wallNow-10000, equity:modelFields(10000), accuracy:modelFields(.6)},
            {time_ms:wallNow, equity:modelFields(10000.25), accuracy:modelFields(.64)}],
     predictions:[{time_ms:wallNow, mid:12345.00,
@@ -626,10 +632,12 @@ async function run() {
   assert.match(tab.refs.equityPlot.innerHTML, /<svg/);
   assert.match(tab.refs.accuracyPlot.innerHTML, /64.0%/);
   assert.match(tab.refs.hitMissPlot.innerHTML, /128 hits/);
-  assert.match(tab.refs.classHistograms.innerHTML, /Down predictions/);
-  assert.match(tab.refs.classHistograms.innerHTML, /Up predictions/);
-  assert.match(tab.refs.classHistograms.innerHTML, /Flat predictions/);
-  assert.match(tab.refs.classHistograms.innerHTML, /3 down hits/);
+  assert.match(tab.refs.classHistograms.innerHTML, /Adaptive · price move distribution/);
+  assert.match(tab.refs.classHistograms.innerHTML, /Frozen at launch · price move distribution/);
+  assert.match(tab.refs.classHistograms.innerHTML, /Uniform · price move distribution/);
+  assert.match(tab.refs.classHistograms.innerHTML, /≤ -0.02%/);
+  assert.match(tab.refs.classHistograms.innerHTML, /12 hits/);
+  assert.match(tab.refs.classHistograms.innerHTML, /8 misses/);
   tab.refs.equityPlot.clientWidth = 320;
   tab.renderPaperPlots();
   assert.match(tab.refs.equityPlot.innerHTML, /viewBox="0 0 320 170"/);

@@ -6,10 +6,22 @@ All three forecasts are made before any portfolio sees the current book.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, Mapping, Optional
 
 MODELS = ("adaptive", "anchor", "frozen")
 CLASS_NAMES = ("down", "flat", "up")
+# Realized moves are stored in basis points; the dashboard renders these as
+# percentage ranges centered on the classifier's 0.20 bps flat threshold.
+MOVE_BUCKETS = (
+    ("lte_-2", "≤ -0.02%"),
+    ("-2_to_-0.5", "-0.02% to -0.005%"),
+    ("-0.5_to_-0.2", "-0.005% to < -0.002%"),
+    ("-0.2_to_0.2", "-0.002% to +0.002%"),
+    ("0.2_to_0.5", "> +0.002% to +0.005%"),
+    ("0.5_to_2", "+0.005% to < +0.02%"),
+    ("gte_2", "≥ +0.02%"),
+)
 INITIAL_USD = 10_000.0
 STAKE_USD = 100.0
 WINDOW = 100
@@ -56,6 +68,62 @@ def _record_class_result(wallet, call, hit):
     row["misses"] += int(not hit)
 
 
+def _empty_move_stats():
+    return {
+        key: {"samples": 0, "hits": 0, "misses": 0}
+        for key, _label in MOVE_BUCKETS
+    }
+
+
+def _move_stats_for(wallet):
+    """Return realized-price-move counters, repairing old state in place."""
+    stats = wallet.get("move_stats")
+    if not isinstance(stats, dict):
+        stats = _empty_move_stats()
+        wallet["move_stats"] = stats
+    for key, _label in MOVE_BUCKETS:
+        row = stats.get(key)
+        if not isinstance(row, dict):
+            row = {}
+            stats[key] = row
+        row["samples"] = int(row.get("samples") or 0)
+        row["hits"] = int(row.get("hits") or 0)
+        row["misses"] = int(row.get("misses") or 0)
+    return stats
+
+
+def _move_bucket(move_bps):
+    try:
+        value = float(move_bps)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    if value <= -2.0:
+        return "lte_-2"
+    if value <= -0.5:
+        return "-2_to_-0.5"
+    if value < -0.2:
+        return "-0.5_to_-0.2"
+    if value <= 0.2:
+        return "-0.2_to_0.2"
+    if value < 0.5:
+        return "0.2_to_0.5"
+    if value < 2.0:
+        return "0.5_to_2"
+    return "gte_2"
+
+
+def _record_move_result(wallet, move_bps, hit):
+    key = _move_bucket(move_bps)
+    if key is None:
+        return
+    row = _move_stats_for(wallet)[key]
+    row["samples"] += 1
+    row["hits"] += int(hit)
+    row["misses"] += int(not hit)
+
+
 def migrate_class_stats(state):
     """Add class counters to a legacy comparison without inventing old history."""
     if not state or not isinstance(state.get("models"), dict):
@@ -77,6 +145,32 @@ def migrate_class_stats(state):
     return True
 
 
+def migrate_move_stats(state):
+    """Add realized-move counters using only the bounded retained forecast tail."""
+    if not state or not isinstance(state.get("models"), dict):
+        return False
+    missing = [
+        name for name in MODELS
+        if not isinstance(state["models"].get(name, {}).get("move_stats"), dict)
+    ]
+    for wallet in state["models"].values():
+        _move_stats_for(wallet)
+    if not missing:
+        return False
+    for row in state.get("predictions", []):
+        move_bps = row.get("move_bps")
+        actual = row.get("actual")
+        if move_bps is None or not isinstance(actual, int):
+            continue
+        for name in missing:
+            call = row.get(name)
+            if isinstance(call, dict):
+                _record_move_result(state["models"][name], move_bps,
+                                    int(call.get("class") == actual))
+    state["move_stats_seeded"] = True
+    return True
+
+
 def start(timestamp_ms, weights):
     return {
         "started_ms": timestamp_ms, "anchor_weights": weights,
@@ -84,6 +178,7 @@ def start(timestamp_ms, weights):
         "models": {name: {
             "correct": 0, "brier_sum": 0.0, "recent": [],
             "class_stats": _empty_class_stats(),
+            "move_stats": _empty_move_stats(),
             "direction_calls": 0, "direction_hits": 0,
             "signals": 0, "entries": 0, "closed": 0, "wins": 0,
             "position": None, "trades": [], "realized": 0.0, "unrealized": 0.0,
@@ -110,6 +205,7 @@ def resolve(state, sample, now, label=None, move_bps=None):
         hit = int(call["class"] == label)
         wallet["correct"] += hit
         _record_class_result(wallet, call, hit)
+        _record_move_result(wallet, move_bps, hit)
         wallet["brier_sum"] += sum((p - int(i == label)) ** 2
                                     for i, p in enumerate(call["probabilities"]))
         wallet["recent"].append(hit)
@@ -230,6 +326,9 @@ def report(state, pending):
     # dashboard tail once so the new panels are useful immediately, while the
     # coverage field keeps the UI honest about history that cannot be rebuilt.
     migrate_class_stats(state)
+    # Realized move buckets are similarly bounded for legacy checkpoints; new
+    # observations are recorded continuously after this migration.
+    migrate_move_stats(state)
     # The fast status poll carries one complete fallback frame. Historical
     # matrices go over the stream once, not in every dashboard response.
     predictions = forecast_rows(state, pending)
@@ -240,6 +339,10 @@ def report(state, pending):
         class_stats = {
             class_name: dict(values)
             for class_name, values in _class_stats_for(wallet).items()
+        }
+        move_stats = {
+            bucket: dict(values)
+            for bucket, values in _move_stats_for(wallet).items()
         }
         recent = wallet["recent"]
         previous = recent[:-WINDOW]
@@ -255,12 +358,18 @@ def report(state, pending):
             "recent_accuracy": _mean(recent[-WINDOW:]),
             "previous_accuracy": _mean(previous) if len(previous) == WINDOW else None,
             "class_stats": class_stats,
+            "move_stats": move_stats,
         }
     curve = state["curve"][:]
     if not curve or curve[-1]["time_ms"] != state["as_of_ms"]:
         curve.append(_point(state))
     class_stats_coverage = min(
         (sum(row["predicted"] for row in _class_stats_for(wallet).values())
+         for wallet in state["models"].values()),
+        default=0,
+    )
+    move_stats_coverage = min(
+        (sum(row["samples"] for row in _move_stats_for(wallet).values())
          for wallet in state["models"].values()),
         default=0,
     )
@@ -271,6 +380,8 @@ def report(state, pending):
         "scored": scored, "missed": state["missed"],
         "class_stats_coverage": class_stats_coverage,
         "class_stats_seeded": bool(state.get("class_stats_seeded")),
+        "move_stats_coverage": move_stats_coverage,
+        "move_stats_seeded": bool(state.get("move_stats_seeded")),
         "pending": sum("comparison" in p for p in pending),
         "predictions": predictions, "models": models, "curve": curve,
         "entry_signals": [
