@@ -192,19 +192,28 @@ class HoldExecution:
                         raise
             raise
 
-    async def hold_status(self, overview):
+    async def hold_status(self):
         c = self.state["config"]
-        acc = self._account_summary(overview)
-        now = time.time()
         error = self._last_scan_error
         scanner = {}
         stamp = None
         try:
             p, d = await self.hold_decisions(c)
             stamp = int(p["close_s"][-1])
-            scanner = hold.scanner(p, d, c, self.state["positions"], "LIVE")
         except (ValueError, OSError, RuntimeError, ArithmeticError, KeyError) as exc:
             error = str(exc)
+        # Collect balances after a cold hourly fit so model work cannot age
+        # a fresh account snapshot past the execution deadline.
+        overview = await self._status_overview()
+        acc = self._account_summary(overview)
+        now = time.time()
+        if stamp and stamp == int(now // 3600) * 3600:
+            try:
+                scanner = hold.scanner(p, d, c, self.state["positions"], "LIVE")
+            except (ValueError, OSError, RuntimeError, ArithmeticError, KeyError) as exc:
+                error = str(exc)
+        elif stamp:
+            error = "Awaiting the latest completed hour"
         pending = self.state.get("pending_order")
         if pending:
             error = f"{pending['symbol']} order outcome unresolved. Use Reconcile before trading."

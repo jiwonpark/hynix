@@ -236,6 +236,53 @@ def test_shared_turns_and_independent_conditions():
         h.decide(dict(p, turnover_1h=None), c)
 
 
+def test_turn_preview_never_blocks_or_evicts_live_scan(tmp_path, monkeypatch):
+    import threading
+
+    async def run():
+        p, preview = turns_fixture()
+        monkeypatch.setattr(h, "current", lambda: p)
+        client = AsyncMock()
+        bot = BurstGbBot(client, state_path=tmp_path / "bot.json")
+        cfg = h.config({"use_learned": False})
+        bot.state.update(strategy_id=h.ID, config=cfg)
+        fit = h.decide
+        calls = []
+        calculating, release = threading.Event(), threading.Event()
+
+        def decide(panel, config, days):
+            calls.append(config["strategy_id"])
+            if config["strategy_id"] == h.turns.ID:
+                calculating.set()
+                assert release.wait(5)
+            return fit(panel, config, days)
+
+        def account():
+            assert calls[0] == h.ID  # A cold scan must precede the live balance read.
+            result = live()
+            result["summary"].update(total_wallet_balance_usd=1000, total_unrealized_pnl_usd=0)
+            return result
+
+        monkeypatch.setattr(h, "decide", decide)
+        client.get_detailed_account_telemetry.side_effect = account
+        status = await bot.get_status()
+        assert status["account"]["authenticated"] and status["server_elapsed_ms"] >= 0
+        assert len(status["scanner"]) == 6
+        paper = asyncio.create_task(bot.run_replay(days=7, config_override=preview))
+        try:
+            assert await asyncio.to_thread(calculating.wait, 3)
+            current = await asyncio.wait_for(bot.get_status(), 1)
+            assert current["strategy_id"] == h.ID and not current["account"]["stale"]
+        finally:
+            release.set()
+        assert (await paper)["strategy_id"] == h.turns.ID
+        await bot.get_status()
+        assert calls == [h.ID, h.turns.ID]
+        client.create_order.assert_not_awaited()
+
+    run_in_loop(run())
+
+
 @pytest.mark.parametrize("price,reduce", [(100.4, True), (96.5, True), (99.8, False)])
 def test_turn_live_exit_uses_completed_close_only(tmp_path, monkeypatch, price, reduce):
     p, c = turns_fixture()

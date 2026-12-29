@@ -16,6 +16,7 @@ from .lighter_strategy import (
 )
 
 from .lighter_client import LighterClient
+from .snapshot_json import encode
 
 logger = logging.getLogger("skhynix-daemon")
 
@@ -215,7 +216,7 @@ class LighterPairBot:
 
     def save(self) -> None:
         temporary = self.state_file.with_suffix(".tmp")
-        temporary.write_text(json.dumps(self.state, indent=2), encoding="utf-8")
+        temporary.write_bytes(encode(self.state, allow_nan=True))
         temporary.replace(self.state_file)
 
     def public_state(self) -> Dict[str, Any]:

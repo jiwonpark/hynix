@@ -8,7 +8,7 @@ import threading
 import time
 from collections import deque
 from decimal import Decimal, ROUND_DOWN
-from functools import wraps
+from functools import lru_cache, wraps
 from itertools import islice
 from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, List, Optional
@@ -16,6 +16,13 @@ from typing import Any, Deque, Dict, Iterable, List, Optional
 import aiohttp
 
 logger = logging.getLogger("skhynix-daemon")
+
+
+@lru_cache(maxsize=4096)
+def _book_number(text: str):
+    """Immutable values recur across book deltas and their validation pass."""
+    number = Decimal(text)
+    return number, float(number)
 
 
 def _atomic_micro_read_or_update(method):
@@ -356,13 +363,16 @@ class LighterClient:
     @staticmethod
     def _micro_decimal(value: Any, label: str, *, allow_zero: bool) -> Decimal:
         try:
-            parsed = Decimal(str(value))
-        except Exception as error:
-            raise ValueError(f"{label} is not numeric") from error
-        try:
-            float_value = float(parsed)
+            text = str(value)
+            if len(text) <= 64:
+                parsed, float_value = _book_number(text)
+            else:
+                parsed = Decimal(text)
+                float_value = float(parsed)
         except (OverflowError, ValueError) as error:
             raise ValueError(f"{label} is outside the supported numeric range") from error
+        except Exception as error:
+            raise ValueError(f"{label} is not numeric") from error
         if (
             not parsed.is_finite()
             or not math.isfinite(float_value)

@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from pydantic import BaseModel, Field
 from collections import OrderedDict
 from .chart_cache import ChartResponseCache
+from .snapshot_json import public_copy
 from .realized_history import read_history_snapshot, apply_history_snapshot
 from .dynamic_backtest import replay, replay_markers
 from .pair_sizing import exchange_rules, live_sizing_inputs, size_policy
@@ -6202,10 +6203,10 @@ async def _refresh_verified_exits_cache() -> Dict[str, Any]:
         }
         _verified_exits_cache = result
         _verified_exits_cache_time = time.monotonic()
-        return copy.deepcopy(result)
+        return public_copy(result)
     except Exception as exc:
         if _verified_exits_cache is not None:
-            stale = copy.deepcopy(_verified_exits_cache)
+            stale = public_copy(_verified_exits_cache)
             stale.update(stale=True, error=str(exc) or type(exc).__name__)
             return stale
         return {"success": False, "status": "unavailable",
@@ -6219,7 +6220,7 @@ async def get_verified_exits_endpoint() -> Dict[str, Any]:
     now = time.monotonic()
     cache_age = now - _verified_exits_cache_time
     if _verified_exits_cache is not None:
-        cached = copy.deepcopy(_verified_exits_cache)
+        cached = public_copy(_verified_exits_cache)
         if cache_age < VERIFIED_EXITS_CACHE_TTL:
             return cached
         if _verified_exits_task is None or _verified_exits_task.done():
@@ -6240,7 +6241,7 @@ async def get_hedged_status_endpoint() -> Dict[str, Any]:
     now = time.monotonic()
     if (_hedged_status_cache is not None
             and now - _hedged_status_cache_time < HEDGED_STATUS_CACHE_TTL):
-        return copy.deepcopy(_hedged_status_cache)
+        return public_copy(_hedged_status_cache)
 
     if _hedged_status_cache is not None and _hedged_status_cache.get("authenticated"):
         task = _hedged_status_task
@@ -6248,7 +6249,7 @@ async def get_hedged_status_endpoint() -> Dict[str, Any]:
             task = asyncio.create_task(get_hedged_status())
             _hedged_status_task = task
             _hedged_status_task_revision = _hedged_status_config_revision
-        cached = copy.deepcopy(_hedged_status_cache)
+        cached = public_copy(_hedged_status_cache)
         cached.update(
             stale=True,
             status="refreshing",
@@ -6267,7 +6268,7 @@ async def get_hedged_status_endpoint() -> Dict[str, Any]:
         if task_revision == _hedged_status_config_revision:
             _hedged_status_cache = result
             _hedged_status_cache_time = time.monotonic()
-        return copy.deepcopy(result)
+        return public_copy(result)
     finally:
         if task.done() and _hedged_status_task is task:
             _hedged_status_task = None
@@ -6279,7 +6280,7 @@ async def get_hedged_status() -> Dict[str, Any]:
     try:
         result = await asyncio.wait_for(_compute_hedged_status(), HEDGED_STATUS_TIMEOUT)
         if result.get("authenticated"):
-            _hedged_status_cache = copy.deepcopy(result)
+            _hedged_status_cache = public_copy(result)
             _hedged_status_cache_time = time.monotonic()
         return result
     except asyncio.TimeoutError:

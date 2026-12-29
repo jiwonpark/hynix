@@ -938,6 +938,7 @@ class BurstGbBot(HoldExecution):
     # ---- Public API endpoints ----
 
     async def get_status(self, *, refresh: bool = False) -> Dict[str, Any]:
+        started = time.monotonic()
         before = self.state["strategy_id"]
         status = await self._status(refresh)
         if self.state["strategy_id"] != before:
@@ -958,11 +959,19 @@ class BurstGbBot(HoldExecution):
             status["hold_bar_s"] = int(panel["close_s"][-1])
         except Exception as exc:
             status["hold_error"] = str(exc)
+        # Report the server-side duration so a browser can distinguish time
+        # spent waiting for a new snapshot from time the snapshot has aged.
+        status["server_elapsed_ms"] = int(1000 * (time.monotonic() - started))
+        status["server_time_ms"] = _now_ms()
+        status["server_time_kst"] = fmt_kst(status["server_time_ms"] / 1000)
+        account = status["account"]
+        if account.get("authenticated"):
+            age = status["server_time_ms"] - account["timestamp_ms"]
+            if not -2000 <= age < 15000:
+                account.update(stale=True, cache_age_seconds=age / 1000)
         return status
 
-    async def _status(self, refresh):
-        cfg = self.state["config"]
-        # Refresh telemetry & live scan if requested or not yet populated
+    async def _status_overview(self):
         try:
             overview = await self.binance_client.get_detailed_account_telemetry()
             if overview.get("stale"):
@@ -980,9 +989,14 @@ class BurstGbBot(HoldExecution):
             self._last_account = overview
         except Exception as exc:
             overview = {"authenticated": False, "error": str(exc), "positions": []}
-        if self.state["strategy_id"] in hold.IDS:
-            return await self.hold_status(overview)
+        return overview
 
+    async def _status(self, refresh):
+        cfg = self.state["config"]
+        if self.state["strategy_id"] in hold.IDS:
+            return await self.hold_status()
+
+        overview = await self._status_overview()
         ex_pos = overview.get("positions") or [] if overview.get("authenticated") else []
         # Never mutate/clear tracked positions from read-only cached telemetry in get_status!
 
@@ -1155,8 +1169,12 @@ class BurstGbBot(HoldExecution):
                 key = (int(panel["close_s"][-1]), cfg, days_c, fee)
                 if self._hold_replay_cache and self._hold_replay_cache[0]==key:
                     return self._hold_replay_cache[1]
-                p,d = await self.hold_decisions(cfg,days_c)
-                result = await asyncio.to_thread(hold.replay,p,d,cfg,days_c,fee)
+                # A paper calculation must neither lock live decisions nor
+                # evict their one-hour cache. Drop its arrays after replay.
+                def simulate():
+                    decisions = hold.decide(panel, cfg, days_c)
+                    return hold.replay(panel, decisions, cfg, days_c, fee)
+                result = await asyncio.to_thread(simulate)
                 self._hold_replay_cache = (key,result)
                 return result
         if isinstance(config_override, dict):

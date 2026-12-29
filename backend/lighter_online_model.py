@@ -25,6 +25,7 @@ from typing import Any, Deque, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from . import lighter_paper_comparison as paper
 from . import lighter_hybrid as hybrid
+from .snapshot_json import encode, public_copy
 
 
 MODEL_VERSION = 2
@@ -813,7 +814,7 @@ class LighterOnlineQuoteModel:
             cutoff = int(time.time() * 1000) - RECENT_WINDOW_MS
             recent = [row for row in self._recent if row[0] > cutoff]
             return {
-                **({"comparison": copy.deepcopy(paper.report(
+                **({"comparison": public_copy(paper.report(
                     self._state.get("comparison"), self._pending,
                 ))} if dashboard else {}),
                 "recent": {
@@ -1103,7 +1104,7 @@ class LighterOnlineQuoteModel:
         if self._hybrid:
             document["hybrid"] = self._hybrid.checkpoint()
         temporary = self.state_path.with_name(self.state_path.name + ".tmp")
-        temporary.write_text(json.dumps(document, separators=(",", ":"), allow_nan=False), encoding="utf-8")
+        temporary.write_bytes(encode(document))
         with temporary.open("rb") as stream:
             os.fsync(stream.fileno())
         temporary.replace(self.state_path)

@@ -689,7 +689,7 @@
         if (!data || data.success !== true) throw new Error(data?.error || "Status request failed");
         this.errors.status = null;
         this.statusPayload = data;
-        this._statusClock = startedAt;
+        this._setResponseClock(startedAt);
         if (!this.draftConfig?.strategy_id && data.config) {
           this.draftConfig = {...data.config, strategy_id:data.strategy_id};
         }
@@ -831,10 +831,16 @@
       this._statusClock = Date.now();
     }
 
+    _setResponseClock(startedAt) {
+      // Server work is already covered by server_time_ms - timestamp_ms.
+      // Charge all additional time in transit against the same 15s deadline.
+      const elapsed = this.statusPayload?.server_elapsed_ms;
+      const work = Number.isFinite(elapsed) ? Math.max(0, elapsed) : 0;
+      this._statusClock = Math.min(this._statusClock, startedAt + work);
+    }
+
     _accountDeadline() {
       const st = this.statusPayload;
-      // Both timestamps come from the server. A slow GET consumes the local
-      // freshness window too, without requiring a synchronized browser clock.
       const age = (st?.server_time_ms ?? this._statusClock) - st?.account?.timestamp_ms;
       if (!Number.isFinite(age) || age < -2000) return 0;
       return this._statusClock + ACCOUNT_TTL_MS - Math.max(0, age);

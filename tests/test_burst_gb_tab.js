@@ -67,6 +67,11 @@ function verifyMissingStatus() {
       assert.ok(instance._freshAccount(), "A browser clock offset must not change account age");
       instance._statusClock -= 15000;
       assert.ok(!instance._freshAccount(), "Delayed data expires before enabling live changes");
+      instance.statusPayload = {server_time_ms:server,server_elapsed_ms:20000,account:{authenticated:true,timestamp_ms:server-100}};
+      instance._setResponseClock(Date.now()-20500);
+      assert.ok(instance._freshAccount(), "Waiting for a new snapshot does not make it old");
+      instance._setResponseClock(Date.now()-36000);
+      assert.ok(!instance._freshAccount(), "A delayed delivery does consume the deadline");
     }
   } finally { delete global.document; }
 }

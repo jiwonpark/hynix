@@ -1,5 +1,6 @@
 """Hold · All idle hours (release_hold_pool). Signals and targets never read an account."""
 
+import threading
 import time
 from functools import lru_cache
 
@@ -69,12 +70,18 @@ def read_panel(path, stamp):
     return panel
 
 
+_panel_lock = threading.Lock()
+
+
 def current(at=None):
-    stamp = int(time.time() if at is None else at) // 3600 * 3600
     path = CACHE / "panel.npz"
-    if not path.is_file():
-        raise ValueError("Hold public market history has not loaded")
-    panel = read_panel(path, path.stat().st_mtime_ns)
+    # Concurrent cold reads of the same file otherwise both miss lru_cache
+    # and each decompress the full 230-day panel.
+    with _panel_lock:
+        if not path.is_file():
+            raise ValueError("Hold public market history has not loaded")
+        panel = read_panel(path, path.stat().st_mtime_ns)
+    stamp = int(time.time() if at is None else at) // 3600 * 3600
     if panel["close_s"][-1] != stamp:
         raise ValueError(
             "Hold data out of date, last completed hour " + gb.fmt_kst(int(panel["close_s"][-1]))

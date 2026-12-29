@@ -27,6 +27,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, Mapping, Optional, Sequence, Tuple, Type, TypeVar
 
+from .snapshot_json import encode
 from .lighter_microstructure import (
     BookLevel,
     ExecutionSafeguardConfig,
@@ -418,10 +419,8 @@ class LighterMicroRuntime:
     def _save(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.state_path.with_name(f"{self.state_path.name}.tmp")
-        with open(temporary, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps(
-                self._persistent_document(), separators=(",", ":"), allow_nan=False,
-            ))
+        with open(temporary, "wb") as stream:
+            stream.write(encode(self._persistent_document()))
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(self.state_path)
