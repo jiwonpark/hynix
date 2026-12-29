@@ -18,11 +18,17 @@ import aiohttp
 logger = logging.getLogger("skhynix-daemon")
 
 
-@lru_cache(maxsize=4096)
-def _book_number(text: str):
-    """Immutable values recur across book deltas and their validation pass."""
+def _parse_book_number(text: str, allow_zero: bool) -> Decimal:
     number = Decimal(text)
-    return number, float(number)
+    value = float(number)
+    if (not number.is_finite() or not math.isfinite(value)
+            or (number and value == 0) or number < 0 or (not allow_zero and not number)):
+        raise ValueError("invalid book number")
+    return number
+
+
+# Cache only fully validated short decimals, keyed by the zero-size policy.
+_book_number = lru_cache(maxsize=4096)(_parse_book_number)
 
 
 def _atomic_micro_read_or_update(method):
@@ -365,49 +371,39 @@ class LighterClient:
         try:
             text = str(value)
             if len(text) <= 64:
-                parsed, float_value = _book_number(text)
-            else:
-                parsed = Decimal(text)
-                float_value = float(parsed)
+                return _book_number(text, allow_zero)
+            return _parse_book_number(text, allow_zero)
         except (OverflowError, ValueError) as error:
-            raise ValueError(f"{label} is outside the supported numeric range") from error
+            qualifier = "non-negative" if allow_zero else "positive"
+            raise ValueError(f"{label} must be finite and {qualifier}") from error
         except Exception as error:
             raise ValueError(f"{label} is not numeric") from error
-        if (
-            not parsed.is_finite()
-            or not math.isfinite(float_value)
-            or (parsed != 0 and float_value == 0)
-            or parsed < 0
-            or (not allow_zero and parsed == 0)
-        ):
-            qualifier = "non-negative" if allow_zero else "positive"
-            raise ValueError(f"{label} must be finite and {qualifier}")
-        return parsed
 
     @classmethod
     def _validated_micro_ladders(
         cls, update: Dict[str, Any], *, allow_zero_size: bool
-    ) -> Dict[str, Dict[Decimal, Dict[str, Any]]]:
-        result: Dict[str, Dict[Decimal, Dict[str, Any]]] = {}
+    ) -> Dict[str, Dict[Decimal, Optional[Dict[str, Any]]]]:
+        """Return owned rows. Only deltas can contain a deletion (None)."""
+        result = {}
         for side in ("bids", "asks"):
             raw = update.get(side)
             if not isinstance(raw, list):
                 raise ValueError(f"order book {side} must be a list")
-            levels: Dict[Decimal, Dict[str, Any]] = {}
+            levels = {}
             for index, row in enumerate(raw):
                 if not isinstance(row, dict):
                     raise ValueError(f"order book {side}[{index}] must be an object")
                 price = cls._micro_decimal(
                     row.get("price"), f"order book {side}[{index}].price", allow_zero=False
                 )
-                cls._micro_decimal(
+                size = cls._micro_decimal(
                     row.get("size"),
                     f"order book {side}[{index}].size",
                     allow_zero=allow_zero_size,
                 )
                 if price in levels:
                     raise ValueError(f"order book {side} contains duplicate price {price}")
-                levels[price] = dict(row)
+                levels[price] = row.copy() if size else None
             result[side] = levels
         return result
 
@@ -460,7 +456,7 @@ class LighterClient:
         self,
         levels: Dict[str, Dict[Decimal, Dict[str, Any]]],
         prices: Dict[str, List[Decimal]],
-        incoming: Dict[str, Dict[Decimal, Dict[str, Any]]],
+        incoming: Dict[str, Dict[Decimal, Optional[Dict[str, Any]]]],
     ) -> None:
         """Apply one validated delta and roll it back if shape checks fail.
 
@@ -476,22 +472,19 @@ class LighterClient:
                 side_levels = levels[side]
                 side_prices = prices[side]
                 for price, row in incoming[side].items():
-                    existed = price in side_levels
                     previous = side_levels.get(price)
+                    existed = previous is not None
+                    if row is None and not existed:
+                        continue
                     undo.append((side, price, existed, previous))
-                    size = self._micro_decimal(
-                        row.get("size"), "order book delta size", allow_zero=True
-                    )
-                    if size == 0:
-                        if not existed:
-                            continue
+                    if row is None:
                         side_levels.pop(price)
                         index = bisect_left(side_prices, price)
                         if index >= len(side_prices) or side_prices[index] != price:
                             raise ValueError("order book price index is inconsistent")
                         side_prices.pop(index)
                     else:
-                        side_levels[price] = dict(row)
+                        side_levels[price] = row
                         if not existed:
                             insort(side_prices, price)
             self._validate_indexed_micro_book_shape(levels, prices)

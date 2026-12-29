@@ -83,6 +83,20 @@ class LighterMicroClientTests(unittest.TestCase):
             self.client.micro_market_snapshot(1, depth=depth, trade_lookback_ms=lookback_ms)
         )
 
+    def test_delta_deletions_and_prices_have_distinct_numeric_policies(self):
+        parse = self.client._micro_decimal
+        for zero in ("0", "-0.00", "0e-20"):
+            self.assertEqual(parse(zero, "delta", allow_zero=True), 0)
+            with self.assertRaises(ValueError):
+                parse(zero, "price", allow_zero=False)
+        for value in ("-1", "NaN", "Infinity", "1e-500", "1e500", "X"):
+            with self.assertRaises(ValueError):
+                parse(value, "delta", allow_zero=True)
+        book = self._book()
+        self._ready(book=book)
+        book["order_book"]["bids"][0]["size"] = "77"
+        self.assertEqual(self._snapshot()["bids"][0]["size"], "2")
+
     def test_full_snapshot_delta_trade_and_connection_provenance(self):
         self._ready()
         self.client._handle_micro_stream_message({

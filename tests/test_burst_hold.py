@@ -141,7 +141,7 @@ def test_replacement_gate_and_restart(tmp_path, monkeypatch, old, target):
         with pytest.raises(ValueError):
             await bot.replace_strategy(body)
         bot.state.pop("pending_order")
-        client.request.side_effect = [[], [{"symbol": "XRPUSDT"}]]
+        client.request.side_effect = [[], [{"symbol": "XRPUSDT"}], {"dualSidePosition": False}]
         with pytest.raises(ValueError):
             await bot.replace_strategy(body)
         assert bot.state["strategy_id"] == old and bot.state["enabled"]
@@ -234,6 +234,49 @@ def test_shared_turns_and_independent_conditions():
     assert not h.decide(p, dict(peer, pullback_peers=3))["extra"].any()
     with pytest.raises(ValueError, match="turnover"):
         h.decide(dict(p, turnover_1h=None), c)
+
+
+def test_switch_reads_run_together_and_reject_timeout_and_hedge_mode(tmp_path):
+    async def run():
+        client = AsyncMock()
+        bot = BurstGbBot(client, state_path=tmp_path / "bot.json")
+        started, ready = set(), asyncio.Event()
+
+        async def read(method, path, signed):
+            assert method == "GET" and signed
+            started.add(path)
+            if len(started) == 3:
+                ready.set()
+            await asyncio.wait_for(ready.wait(), 1)
+            return {"dualSidePosition": True} if path.endswith("/dual") else []
+
+        client.request.side_effect = read
+        with pytest.raises(ValueError, match="one-way"):
+            await bot.verify_flat(live())
+        client.request.side_effect = [[], TimeoutError(), {"dualSidePosition": False}]
+        with pytest.raises(TimeoutError):
+            await bot.verify_flat(live())
+        client.create_order.assert_not_awaited()
+    run_in_loop(run())
+
+
+def test_status_retries_only_timed_out_account_reads_once(tmp_path, monkeypatch):
+    async def run():
+        client = AsyncMock()
+        bot = BurstGbBot(client, state_path=tmp_path / "bot.json")
+        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+        failure = {"authenticated": False, "error": "Binance GET /fapi/v2/account timed out"}
+        client.get_detailed_account_telemetry.return_value = failure
+        result = live()
+        result["summary"].update(total_wallet_balance_usd=1000, total_unrealized_pnl_usd=0)
+        client.get_detailed_account_overview.side_effect = [result, failure]
+        assert (await bot._status_overview())["authenticated"]
+        assert not (await bot._status_overview())["authenticated"]
+        client.get_detailed_account_telemetry.return_value = dict(failure, error="Access denied")
+        assert not (await bot._status_overview())["authenticated"]
+        assert client.get_detailed_account_overview.await_count == 2
+        client.create_order.assert_not_awaited()
+    run_in_loop(run())
 
 
 def test_turn_preview_never_blocks_or_evicts_live_scan(tmp_path, monkeypatch):
@@ -419,8 +462,8 @@ def test_handover_requires_exchange_proof_and_explicit_consent(tmp_path, monkeyp
         for replies in (
             [[]],
             [[dict(flat[0], positionAmt="0.001")]],
-            [flat, [{"symbol": symbol}]],
-            [flat, [], [{"symbol": symbol}]],
+            [flat, [{"symbol": symbol}], [], {"dualSidePosition": False}],
+            [flat, [], [{"symbol": symbol}], {"dualSidePosition": False}],
         ):
             client.request.side_effect = replies
             with pytest.raises(ValueError):

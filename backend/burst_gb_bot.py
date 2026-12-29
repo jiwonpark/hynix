@@ -954,9 +954,14 @@ class BurstGbBot(HoldExecution):
         status["tab4_review"] = candidate(self.tab4_bot) if before == STRATEGY_ID else None
         status["hold_ready"] = False
         try:
-            panel = await asyncio.to_thread(hold.current)
+            # hold_status already obtained and validated this panel. Avoid
+            # queueing another disk worker after taking the account snapshot.
+            stamp = status.get("last_completed_bar_s") if before in hold.IDS else None
+            if not stamp or stamp != int(time.time() // 3600) * 3600:
+                panel = await asyncio.to_thread(hold.current)
+                stamp = int(panel["close_s"][-1])
             status["hold_ready"] = True
-            status["hold_bar_s"] = int(panel["close_s"][-1])
+            status["hold_bar_s"] = stamp
         except Exception as exc:
             status["hold_error"] = str(exc)
         # Report the server-side duration so a browser can distinguish time
@@ -975,6 +980,11 @@ class BurstGbBot(HoldExecution):
         try:
             overview = await self.binance_client.get_detailed_account_telemetry()
             if overview.get("stale"):
+                overview = await self.binance_client.get_detailed_account_overview()
+            if not overview.get("authenticated") and str(overview.get("error", "")).endswith("timed out"):
+                # One read-only retry after the client's one-second failure
+                # cache. Concurrent polls share the same in-flight refresh.
+                await asyncio.sleep(1.05)
                 overview = await self.binance_client.get_detailed_account_overview()
             if overview.get("authenticated"):
                 summary = overview.get("summary") or {}

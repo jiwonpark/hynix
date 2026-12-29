@@ -70,13 +70,17 @@ class HoldExecution:
             or float(account["summary"]["available_margin_usd"]) < 10
         ):
             raise ValueError("Insufficient account equity or available margin")
-        for route in ("openOrders", "openAlgoOrders"):
-            orders = await self.binance_client.request("GET", "/fapi/v1/" + route, signed=True)
+        # All three reads are independent. Run them within the same account
+        # freshness window and reject the switch on any missing or failed read.
+        regular, conditional, mode = await asyncio.gather(*(
+            self.binance_client.request("GET", "/fapi/v1/" + route, signed=True)
+            for route in ("openOrders", "openAlgoOrders", "positionSide/dual")
+        ))
+        for orders in (regular, conditional):
             if not isinstance(orders, list) or any(
                 not isinstance(o, dict) or not o.get("symbol") or o["symbol"] in hold.SYMBOLS for o in orders
             ):
                 raise ValueError("Resolve working orders in Burst markets before switching")
-        mode = await self.binance_client.request("GET", "/fapi/v1/positionSide/dual", signed=True)
         if not isinstance(mode, dict) or mode.get("dualSidePosition") is not False:
             raise ValueError("Hold requires verified one-way position mode")
         verify_account(account)
