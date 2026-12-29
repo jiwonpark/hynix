@@ -62,28 +62,39 @@ are distinct from the simulated account in the strategy replay. The dashboard
 requests a compact replay with every signal, fill and trade and just the latest
 condition evaluation. The default API retains all evaluations.
 
-The opt-in Order-Flow Lab dashboard compares the adaptive classifier, a copy of
-its weights frozen at the first eligible book, and the original uniform control.
-All three start simultaneously with $10,000 of paper equity. The lifetime model
-metrics can include earlier predictions. Use original pre-update probabilities
-to score each matched forecast, including forecasts made while a wallet is
-occupied. Show the rolling 100-label accuracy and wait for two complete windows
-before reporting a change. The uniform model uses the existing down tie-break
-for class scoring and emits no directional signal.
+The Order-Flow Lab compares Adaptive, Frozen at launch (the original starting
+weights), Sequence MLP and the Uniform control. Each starts with $10,000 in
+an independent paper wallet. The MLP joins an existing session on the first
+executable book. Preserve earlier balances, trades, learned weights, original
+frozen weights and pending calls. No shadow signals become retroactive fills.
+The comparison window starts at MLP enrollment and uses the same forecasts
+for all models. Equity change uses each wallet's balance immediately before
+that book. Display lifetime balances and per-model start times separately.
+
+Score the original forecast on every resolved book, even while occupied.
+Up vs down compares the two probabilities on actual non-flat moves, including
+skipped entries. An exact tie earns half credit. The three-class score breaks
+ties down. Show rolling 100-label accuracy and wait for two complete windows
+before reporting a change. The uniform control never signals.
 
 The wallets account for the classifier's existing action stream. Each wallet
 reserves up to $100 for one position, enters at displayed top size, marks to
 opposite-side depth, and closes at the first executable book at or after the
 forecast horizon. Crossing the spread is included, exchange fees are zero and
 there is no latency or queue simulation. Delayed exits use observed depth even
-after a forecast expires. A book accepted solely for learning cannot fill or
-mark a wallet. The learner checkpoint includes unresolved forecasts, wallet
+after a forecast expires. An entry rejected by the edge filter still permits
+marks and due exits. A book accepted solely for learning cannot fill or mark
+a wallet. The learner checkpoint includes unresolved forecasts, wallet
 balances, positions, counters, 60 recent results, 30 closed trades per model and
 180 sampled curve points. Public market prints come from the current validated
 connection. Pausing the displayed history leaves collection and learning active.
 
-Inside the models compares adaptive and launch-frozen forecasts on a shared
-book timestamp. Both diagrams show the original six scaled features and
+Inside the models uses a shared book timestamp. The MLP panel shows the
+original 16 × 6 scaled inputs, the activations of 24 ReLU units and the
+signed output weights or contributions, scaled to the strongest displayed
+connection in that layer. Only the strongest of 96 inputs per hidden unit
+is drawn, selected by absolute weight or absolute contribution. Pausing pins
+the recorded network view and wallet decision. The linear diagrams show the original six scaled features and
 the same three output classes. Line width represents the absolute weight or
 its absolute contribution to the class score on a shared scale. Positive
 links are solid and negative links are dashed. The read-only model-stream

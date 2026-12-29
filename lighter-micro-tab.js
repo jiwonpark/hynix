@@ -110,7 +110,8 @@
   const PAPER_MODELS = {
     adaptive: {label: "Adaptive", color: "#70c3ff", note: "Updates on each label"},
     anchor: {label: "Frozen at launch", color: "#ffbd61", note: "Same starting weights"},
-    frozen: {label: "Uniform", color: "#bbabef", note: "Equal probabilities"},
+    sequence_mlp: {label: "Sequence MLP", color: "#dc99ff", note: "16 snapshots · online learning"},
+    frozen: {label: "Uniform", color: "#a4b6cc", note: "Equal probabilities"},
   };
   const MODEL_IDS = Object.keys(PAPER_MODELS);
   const pctScore = value => finiteNumber(value) === null ? "—" : `${(100 * value).toFixed(1)}%`;
@@ -135,12 +136,12 @@
   }
 
   function paperWallets(data) {
-    return MODEL_IDS.map(key => {
+    return MODEL_IDS.filter(key => data.models[key]).map(key => {
       const w = data.models[key];
       const pos = w.position;
       const marked = w.marked_ms === data.as_of_ms;
       const name = PAPER_MODELS[key];
-      return `<article class="lm-wallet" style="--model-color:${name.color}">
+      return `<article class="lm-wallet" data-wallet="${key}" style="--model-color:${name.color}">
         <div class="lm-wallet-head"><div>${nameTag(key)} <small>${name.note}</small></div>
         <div>${pos ? `${sideText(pos.side)} ${pos.qty.toFixed(6)} BTC` : "Flat"}</div></div>
         <div class="lm-wallet-values">
@@ -149,7 +150,7 @@
           <div><small>Signals / entries</small>${w.signals} / ${w.entries}</div>
           <div><small>Closed · won</small>${w.closed} · ${w.closed ? pctScore(w.wins / w.closed) : "—"}</div>
         </div>
-        <small>Realized ${usd(w.realized)} · Open ${usd(w.unrealized)} · Max drawdown ${usd(w.max_drawdown)}</small>
+        <small>Since ${formatKstDateTime(w.started_ms || data.started_ms)} · Realized ${usd(w.realized)} · Open ${usd(w.unrealized)} · Max drawdown ${usd(w.max_drawdown)}</small>
         ${marked ? "" : `<small class="lm-delayed">Last mark ${kstClock(w.marked_ms)} KST · waiting for executable depth</small>`}
       </article>`;
     }).join("");
@@ -159,10 +160,10 @@
   // gaps break paths, so a disconnected interval never looks like a flat run.
   function paperPlot(data, metric, selected, width) {
     const equity = metric === "equity";
-    const points = data.curve;
+    const points = data.matched ? data.curve.filter(p => p.time_ms >= data.matched.started_ms) : data.curve;
     const value = (p, key) => {
       const v = finiteNumber(p[metric]?.[key]);
-      return v === null ? null : equity ? v - data.initial_usd : v * 100;
+      return v === null ? null : equity ? v - (data.matched?.models[key]?.start_equity ?? data.initial_usd) : v * 100;
     };
     const series = points.flatMap(p => selected.map(k => value(p, k))).filter(v => v !== null);
     if (!series.length || points.length < 2) return '<div class="lm-empty-plot">Waiting for more observations</div>';
@@ -191,7 +192,7 @@
         if (prev === null || t - prev > 20000 || t === last) dots += `<circle cx="${xx}" cy="${yy}" r="2.5" fill="${color}"/>`;
         prev = t;
       }
-      const dash = key === "adaptive" ? "" : key === "anchor" ? "7 4" : "2 5";
+      const dash = key === "adaptive" ? "" : key === "anchor" ? "7 4" : key === "sequence_mlp" ? "12 3" : "2 5";
       return `<path d="${path}" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="${dash}"/>${dots}`;
     }).join("");
     const hover = points.map((p, i) => {
@@ -232,7 +233,7 @@
       const hitHeight = Math.max(0, bottom - hitY), missHeight = Math.max(0, bottom - missY);
       return `${hitHeight ? `<rect x="${hitX}" y="${hitY}" width="${barWidth}" height="${hitHeight}" fill="#42d6ac"><title>${PAPER_MODELS[row.key].label}: ${row.hits} hits</title></rect>` : ""}
         ${missHeight ? `<rect x="${missX}" y="${missY}" width="${barWidth}" height="${missHeight}" fill="#ff8188"><title>${PAPER_MODELS[row.key].label}: ${row.misses} misses</title></rect>` : ""}
-        <text x="${center}" y="153" text-anchor="middle" fill="${PAPER_MODELS[row.key].color}">${PAPER_MODELS[row.key].label}</text>`;
+        <text x="${center}" y="153" text-anchor="middle" fill="${PAPER_MODELS[row.key].color}">${group < 112 ? ({anchor:"Frozen", sequence_mlp:"MLP"})[row.key] || PAPER_MODELS[row.key].label : PAPER_MODELS[row.key].label}</text>`;
     }).join("");
     return `<svg viewBox="0 0 ${w} 170" role="img" aria-label="Hits and misses among ${scored} scored forecasts">
       ${grid}${bars}<text x="${left}" y="10" fill="#42d6ac">Hits</text><text x="${left + 38}" y="10" fill="#ff8188">Misses</text>
@@ -393,72 +394,68 @@
       ${links}${inputs}${outputs}</svg><div class="lm-source">${largest}</div>`;
   }
 
-  function sequenceMlpDiagram(width, sequenceLength, hiddenUnits, prediction) {
-    const w = Math.max(520, Math.floor(width || 760));
-    const height = 330;
-    const inputX = 112;
-    const hiddenLeft = Math.round(w * 0.46);
-    const hiddenRight = Math.round(w * 0.66);
-    const outputX = w - 112;
-    const top = 42;
-    const bottom = height - 42;
-    const inputY = index => top + index * (bottom - top) / Math.max(1, sequenceLength - 1);
-    const hiddenColumns = Math.min(6, Math.max(1, Math.ceil(Math.sqrt(hiddenUnits))));
-    const hiddenRows = Math.ceil(hiddenUnits / hiddenColumns);
-    const hiddenX = index => hiddenLeft + (hiddenRight - hiddenLeft) * (index % hiddenColumns) / Math.max(1, hiddenColumns - 1);
-    const hiddenY = index => top + (bottom - top) * Math.floor(index / hiddenColumns) / Math.max(1, hiddenRows - 1);
-    const outputY = index => 96 + index * 62;
+  function sequenceMlpDiagram(width, prediction, trace, raw) {
+    const w = Math.max(296, Math.floor(width || 720)), compact = w < 520;
+    const height = 350, unitX = Math.round(w * .49), outX = w - (compact ? 53 : 108);
+    const cell = compact ? 10 : Math.min(25, Math.floor(w * .037));
+    const start = compact ? 32 : Math.round(w * .09);
+    const unitY = i => 43 + i * 12.3, outY = j => 78 + 104 * j;
     const text = (x, y, value, align = "start", style = "") =>
       `<text x="${x}" y="${y}" text-anchor="${align}" class="${style}">${escapeHtml(value)}</text>`;
-    const probabilities = MOVE_CLASSES.map((name, index) => {
-      const raw = prediction?.probabilities;
-      if (Array.isArray(raw)) return finiteNumber(raw[index]);
-      return finiteNumber(raw?.[name.toLowerCase()]);
-    });
-    const predictedClass = prediction?.class;
-    const predictedIndex = typeof predictedClass === "string"
-      ? MOVE_CLASSES.findIndex(name => name.toLowerCase() === predictedClass.toLowerCase())
-      : Number.isInteger(predictedClass) ? predictedClass : -1;
-    const inputLines = Array.from({length: sequenceLength}, (_, index) => {
-      const y = inputY(index);
-      return Array.from({length: hiddenColumns}, (_, column) => {
-        const x = hiddenLeft + (hiddenRight - hiddenLeft) * column / Math.max(1, hiddenColumns - 1);
-        return `<path d="M${inputX},${y} C${inputX + 70},${y} ${x - 70},${hiddenY(column)} ${x},${hiddenY(column)}" fill="none" stroke="#57728c" stroke-opacity=".24" stroke-width=".8"/>`;
-      }).join("");
+    const {inputs, hidden, weights, bias} = trace;
+    const heat = inputs.map((v,i) => {
+      const r = Math.floor(i/6), c = i%6, y = 39+r*18.7;
+      const label = r === 15 ? "t" : `t−${15-r}`;
+      const title = `${label} · ${MODEL_INPUTS[c][1]} ${signed(v,4)}`;
+      return (c ? "" : text(start-5,y+11,label,"end","axis")) +
+        `<rect x="${start+c*cell}" y="${y}" width="${cell-1}" height="16" rx="2" fill="${v===0 ? '#536778' : v>0 ? 'var(--wire-plus)' : 'var(--wire-minus)'}" fill-opacity="${.12+.88*Math.min(1,Math.abs(v))}"><title>${title}</title></rect>`;
     }).join("");
-    const outputLines = Array.from({length: hiddenUnits}, (_, index) =>
-      MOVE_CLASSES.map((_, output) => `<path d="M${hiddenX(index)},${hiddenY(index)} C${outputX - 70},${hiddenY(index)} ${outputX - 45},${outputY(output)} ${outputX},${outputY(output)}" fill="none" stroke="#8a6ca2" stroke-opacity=".22" stroke-width=".8"/>`).join("")
-    ).join("");
-    const inputs = Array.from({length: sequenceLength}, (_, index) => {
-      const y = inputY(index);
-      const offset = sequenceLength - 1 - index;
-      const label = offset === 0 ? "t" : `t−${offset}`;
-      return `<rect x="${inputX - 37}" y="${y - 12}" width="74" height="24" rx="5" fill="#132435" stroke="#6f9abb" stroke-width="1"/>
-        ${text(inputX - 5, y + 4, label, "end", "top")}${text(inputX + 28, y + 4, "6f", "middle", "axis")}`;
+    const leads = (trace.incoming || []).map((edge,i) => {
+      const index = edge[raw ? 0 : 2];
+      return {i, index, value:edge[raw ? 1 : 3]};
+    }).filter(e => Number.isInteger(e.index) && e.index >= 0 && e.index < 96 && Number.isFinite(e.value) && e.value);
+    const leadScale = Math.max(.000001,...leads.map(e => Math.abs(e.value)));
+    const incoming = leads.map(({i,index,value}) => {
+      const offset = 15 - Math.floor(index/6), x = start+6*cell, bend = (unitX-x)*.46;
+      const y = 47+(15-offset)*18.7, strength = Math.sqrt(Math.abs(value)/leadScale);
+      const title = `${offset ? "t−"+offset : "t"} · ${MODEL_INPUTS[index%6][1]} → ReLU ${i+1} · ${signed(value,4)}`;
+      return `<path d="M${x},${y} C${x+bend},${y} ${unitX-bend},${unitY(i)} ${unitX-5},${unitY(i)}" fill="none"
+        stroke="var(--wire-${value>0?'plus':'minus'})" stroke-opacity="${.14+.62*strength}" stroke-width="${.4+2.8*strength}"
+        ${value<0 ? 'stroke-dasharray="5 3"' : ""}><title>${title}</title></path>`;
     }).join("");
-    const hidden = Array.from({length: hiddenUnits}, (_, index) => {
-      const x = hiddenX(index), y = hiddenY(index);
-      return `<circle cx="${x}" cy="${y}" r="5" fill="#251f35" stroke="#d98cff" stroke-width="1.1"><title>ReLU hidden unit ${index + 1}</title></circle>`;
+    const maxUnit = Math.max(.001,...hidden);
+    const units = hidden.map((v,i) => {
+      const y = unitY(i);
+      return `<circle cx="${unitX}" cy="${y}" r="${v ? 4.9 : 3.2}" stroke="#dc99ff" fill="#dc99ff" fill-opacity="${v/maxUnit}" stroke-opacity="${v ? 1 : .44}"><title>ReLU ${i+1} · ${v.toFixed(5)}</title></circle>`;
     }).join("");
-    const outputs = MOVE_CLASSES.map((name, index) => {
-      const y = outputY(index), probability = probabilities[index];
-      const active = index === predictedIndex;
-      const value = probability === null ? "—" : pctScore(probability);
-      return `<circle cx="${outputX}" cy="${y}" r="8" fill="${active ? "#e4edf6" : "#0c1520"}" stroke="#d98cff" stroke-width="1.5"/>
-        ${text(outputX + 16, y - 2, name, "start", active ? "top" : "")}${text(outputX + 16, y + 14, value, "start", "axis")}`;
+    const links = weights.flatMap((row,j) => row.map((weight,i) =>
+      ({i,j,weight,value:raw ? weight : weight * hidden[i]})
+    )).sort((a,b) => Math.abs(a.value) - Math.abs(b.value));
+    const peak = links.at(-1), scale = Math.max(.000001, Math.abs(peak.value));
+    const wires = links.map(({i,j,weight,value}) => {
+      if (!value) return "";
+      const y = unitY(i), dest = outY(j), bend = (outX-unitX)*.42;
+      const strength = Math.sqrt(Math.abs(value)/scale);
+      return `<path d="M${unitX+5},${y} C${unitX+bend},${y} ${outX-bend},${dest} ${outX},${dest}" fill="none"
+        stroke="var(--wire-${value>0?'plus':'minus'})" stroke-opacity="${.14+.76*strength}" stroke-width="${.4+3.6*strength}"
+        ${value<0 ? 'stroke-dasharray="5 3"' : ""}><title>ReLU ${i+1} → ${MOVE_CLASSES[j]} · weight ${signed(weight,4)} · contribution ${signed(hidden[i]*weight,4)}</title></path>`;
     }).join("");
-    const outputSummary = probabilities.every(value => value !== null)
-      ? `Latest shadow output · Down ${pctScore(probabilities[0])} · Flat ${pctScore(probabilities[1])} · Up ${pctScore(probabilities[2])}`
-      : "Latest shadow output unavailable";
-    return `<svg viewBox="0 0 ${w} ${height}" aria-label="Sequence MLP architecture: ${sequenceLength} snapshots with 6 features, ${hiddenUnits} ReLU hidden units, and Down Flat Up outputs" role="img">
-      ${text(inputX, 18, `${sequenceLength} snapshots`, "middle", "axis")}${text((hiddenLeft + hiddenRight) / 2, 18, `${hiddenUnits} ReLU units`, "middle", "axis")}${text(outputX, 18, "3 logits", "middle", "axis")}
-      ${inputLines}${outputLines}${inputs}${hidden}${outputs}
-      ${text(inputX, height - 12, "each snapshot carries six scaled features", "middle", "axis")}${text((hiddenLeft + hiddenRight) / 2, height - 12, "causal online SGD", "middle", "axis")}
-    </svg><div class="lm-source">${escapeHtml(outputSummary)} · topology schematic; connection widths are not weight magnitudes</div>`;
+    const outputs = MOVE_CLASSES.map((name,j) => {
+      const y = outY(j), active = prediction.class === j;
+      return `<circle cx="${outX}" cy="${y}" r="6" fill="${active ? '#dc99ff' : '#0c1520'}" stroke="#dc99ff"><title>Bias ${signed(bias[j],4)}</title></circle>`
+        + text(outX+10,y-3,name,"start",active?"top":"")
+        + text(outX+10,y+14,pctScore(prediction.probabilities[j]),"start",active?"":"axis")
+        + (compact ? "" : text(outX+10,y+30,`Bias ${signed(bias[j])}`,"start","axis"));
+    }).join("");
+    const descriptor = raw ? "weight" : "contribution";
+    const summary = peak.value ? `Largest output ${descriptor} · ReLU ${peak.i+1} → ${MOVE_CLASSES[peak.j]} ${signed(peak.value,4)}` : "Output biases only";
+    return `<svg viewBox="0 0 ${w} ${height}" aria-label="Sequence MLP architecture with 16 snapshots, 24 ReLU units and three probabilities" role="img">
+      ${text(start+cell*3,18,"16 snapshots","middle","axis")}${text(unitX,18,"24 ReLU units","middle","axis")}${text(outX+8,18,"Forecast","middle","axis")}
+      ${heat}${incoming}${wires}${units}${outputs}
+    </svg><div class="lm-source">${escapeHtml(summary)} · Widths scaled within each layer</div>`;
   }
 
-  // The two panes share one clock and one immutable forecast. Only its
-  // eventual outcome can change while the user is inspecting a past book.
+  // Every pane uses the same immutable forecast. Only the outcome can change.
   class ForecastInspector {
     constructor(tab) {
       this.tab = tab;
@@ -638,32 +635,24 @@
       this.drawMlpArchitecture();
     }
 
-    setShadowModel(model) {
-      this.shadowModel = model || null;
-      this.drawMlpArchitecture();
-    }
-
     drawMlpArchitecture() {
-      const target = this.r.traceMlp;
+      const target = this.r.traceMlp, row = this.selected, mlp = row?.trace?.mlp;
       if (!target) return;
-      const model = this.shadowModel;
-      if (!model) {
-        target.innerHTML = '<div class="lm-wait">Waiting for shadow model status</div>';
-        this.tab.setText("traceMlpSource", "Causal architecture schematic · waiting for model status");
-        this.tab.setText("traceMlpAction", "Shadow only");
+      const width = target.clientWidth;
+      if (target.frame === row && target.raw === this.raw && target.drawWidth === width) return;
+      target.frame = row;
+      target.raw = this.raw;
+      target.drawWidth = width;
+      if (!isVector(row?.sequence_mlp?.probabilities,3) || !isVector(mlp?.inputs,96)
+          || !isVector(mlp.hidden,24) || !isVector(mlp.bias,3)
+          || !Array.isArray(mlp.weights) || mlp.weights.length !== 3 || !mlp.weights.every(v => isVector(v,24))) {
+        target.innerHTML = '<div class="lm-wait">Waiting for a recorded Sequence MLP forecast</div>';
+        this.tab.setText("traceMlpSource", row ? "No network snapshot for this forecast" : "Waiting for model inputs");
+        this.r.traceMlpAction.innerHTML = "";
         return;
       }
-      const architecture = model.architecture || {};
-      const prediction = model.last_prediction?.sequence_mlp || null;
-      const width = target.clientWidth;
-      const sequenceLength = Math.max(1, Math.floor(finiteNumber(architecture.sequence_length) || 16));
-      const hiddenUnits = Math.max(1, Math.floor(finiteNumber(architecture.hidden_units) || 24));
-      target.innerHTML = sequenceMlpDiagram(width, sequenceLength, hiddenUnits, prediction);
-      const action = prediction?.action;
-      this.tab.setText("traceMlpAction", action > 0 ? "Long signal · shadow" : action < 0 ? "Short signal · shadow" : "No paper action · shadow");
-      this.tab.setText("traceMlpSource", `${architecture.update || "Causal online SGD"} · shadow comparison · not the paper wallet`);
-      target.frame = model.last_update_timestamp_ms || model.last_observation_timestamp_ms || null;
-      target.drawWidth = width;
+      target.innerHTML = sequenceMlpDiagram(width, row.sequence_mlp, mlp, this.raw);
+      this.tab.setText("traceMlpSource", `${kstClock(row.time_ms)} KST · ${displayValue(mlp.updates)} online updates · ${mlp.hidden.filter(v => v>0).length} of 24 units active`);
     }
 
     render() {
@@ -686,7 +675,7 @@
       r.traceResult.hidden = !scored || !!this.held;
       if (scored && !this.held) {
         const result = key => MOVE_CLASSES[scored[key].class] + (scored[key].class === scored.actual ? " ✓" : " ×");
-        this.tab.setText("traceResult", `Inspect last scored · ${kstClock(scored.time_ms)} KST · Actual ${MOVE_CLASSES[scored.actual]} · Adaptive ${result("adaptive")} · Frozen ${result("anchor")}`);
+        this.tab.setText("traceResult", `Inspect last scored · ${kstClock(scored.time_ms)} KST · Actual ${MOVE_CLASSES[scored.actual]} · Adaptive ${result("adaptive")} · Frozen ${result("anchor")}${scored.sequence_mlp ? " · MLP " + result("sequence_mlp") : ""}`);
       }
       this.tab.setText("traceExplanation", this.raw ? "Weight of each input in the class score" : "Contribution to class score · scaled input × weight");
       this.clock();
@@ -699,10 +688,12 @@
       this.tab.setText("traceUniform", `Uniform control · ${pctScore(row.frozen.probabilities[0])} per class · no signal`);
       const decision = call => {
         const reason = {filled:"filled",occupied:"wallet busy",depth:"thin book",capacity:"capacity",stale:"stale book"};
+        if (call.execution === "edge") return "Entry blocked · below expected edge";
         return call.action ? `${sideText(call.action)} signal · ${reason[call.execution] || "unfilled"}` : "No signal";
       };
       r.traceAdaptiveAction.innerHTML = decision(row.adaptive);
       r.traceFrozenAction.innerHTML = decision(row.anchor);
+      if (r.traceMlpAction) r.traceMlpAction.innerHTML = row.sequence_mlp ? decision(row.sequence_mlp) : "";
     }
   }
 
@@ -1427,11 +1418,11 @@
                 <div class="lm-source" data-micro-ref="traceLaunch">Fixed weights</div>
                 <div class="lm-wires" data-micro-ref="traceFrozen"></div>
               </section>
-              <section class="lm-diagram lm-mlp-diagram" aria-label="Sequence MLP shadow model">
-                <div class="lm-chart-head"><h4 style="color:#d98cff">Sequence MLP · shadow</h4><div class="lm-decision" data-micro-ref="traceMlpAction">Shadow only</div></div>
+              <section class="lm-diagram lm-mlp-diagram" aria-label="Sequence MLP paper model">
+                <div class="lm-chart-head"><h4 style="color:${PAPER_MODELS.sequence_mlp.color}">Sequence MLP · paper</h4><div class="lm-decision" data-micro-ref="traceMlpAction"></div></div>
                 <div class="lm-source" data-micro-ref="traceMlpSource">Causal architecture schematic · waiting for model status</div>
                 <div class="lm-wires" data-micro-ref="traceMlp"></div>
-                <div class="lm-mlp-legend"><span><b>Input:</b> 16 snapshots × 6 features</span><span><b>Hidden:</b> 24 ReLU units</span><span><b>Output:</b> Down / Flat / Up logits</span></div>
+                <div class="lm-mlp-legend"><span><b>Inputs from left</b> · depth, microprice, flow, spread, mid move, top size</span><span><b>Dots</b> · brighter means more activation</span><span><b>Lines</b> · strongest input per unit and all nonzero output links</span></div>
               </section>
             </div>
             <div class="lm-footer"><span data-micro-ref="traceExplanation"></span><span data-micro-ref="traceUniform"></span></div>
@@ -1445,6 +1436,10 @@
                 ${MODEL_IDS.map(id => `<option value="${id}">${PAPER_MODELS[id].label}</option>`).join("")}
               </select>
             </div>
+            <section class="lm-panel" aria-label="Matched model results">
+              <div class="scroll" data-micro-ref="matchedResults"></div>
+              <div class="lm-source" data-micro-ref="matchedNote"></div>
+            </section>
             <div class="lm-columns">
               <section class="lm-panel">
                 <h3>Equity curves</h3><div class="lm-source" data-micro-ref="equitySummary"></div>
@@ -1489,7 +1484,7 @@
               <summary>Lifetime prediction scores · includes forecasts before the wallets started</summary>
             <div class="lm-replay">
               <div class="lm-card"><span>Adaptive accuracy</span><strong data-micro-ref="onlineAdaptiveAccuracy">—</strong><small data-micro-ref="onlineAccuracyDelta"></small></div>
-              <div class="lm-card"><span>Sequence MLP · shadow</span><strong data-micro-ref="onlineMlpAccuracy">—</strong><small data-micro-ref="onlineMlpDelta"></small></div>
+              <div class="lm-card"><span>Sequence MLP · lifetime</span><strong data-micro-ref="onlineMlpAccuracy">—</strong><small data-micro-ref="onlineMlpDelta"></small></div>
               <div class="lm-card"><span>Majority baseline</span><strong data-micro-ref="onlineMajority">—</strong><small data-micro-ref="onlineMajorityHelp"></small></div>
               <div class="lm-card"><span>Scored</span><strong data-micro-ref="onlineLabels">—</strong><small data-micro-ref="onlineRecorded"></small></div>
               <div class="lm-card"><span>Missed</span><strong data-micro-ref="onlineLate">—</strong><small data-micro-ref="onlineLifetimeCoverage"></small></div>
@@ -1503,7 +1498,7 @@
                 <tbody data-micro-ref="onlineLearningRows"><tr><td colspan="7" class="lm-unavailable">Learning results unavailable</td></tr></tbody>
               </table>
             </div>
-            <div class="lm-live-note">The first valid book 5–10 seconds later determines the outcome. Pending forecasts are excluded from coverage. Scores sum overlapping paper actions after crossing the spread. The strategy replay has its own account.</div>
+            <div class="lm-live-note">The first valid book 5–10 seconds later determines the outcome. Pending forecasts are excluded from coverage. Scores sum overlapping actions after crossing the spread. These counts include pre-wallet signals and can exceed paper fills. The strategy replay has its own account.</div>
             <div class="lm-source" data-micro-ref="onlineSource">MODEL · source unavailable · time unavailable</div>
             <details><summary class="lm-source" style="cursor:pointer">Model inputs and costs</summary><div class="lm-source" data-micro-ref="onlineFeatureSource">MODEL FEATURES · unavailable</div></details>
             </details>
@@ -2839,7 +2834,8 @@
     renderPaperPlots() {
       const d = this.status?.online_model?.comparison;
       if (!d) return;
-      const ids = this.selectedModels();
+      const ids = this.selectedModels().filter(k => d.models?.[k]);
+      const scores = d.matched || d;
       for (const key of ["equity", "accuracy"]) {
         const target = this.refs[`${key}Plot`];
         const width = target.clientWidth;
@@ -2856,7 +2852,7 @@
       const hitMissTarget = this.refs.hitMissPlot;
       const hitMissWidth = hitMissTarget.clientWidth;
       if (!hitMissTarget.firstChild || hitMissTarget.data !== d || hitMissTarget.width !== hitMissWidth || hitMissTarget.models !== ids.join()) {
-        hitMissTarget.innerHTML = paperHitMissPlot(d, ids, hitMissWidth);
+        hitMissTarget.innerHTML = paperHitMissPlot(scores, ids, hitMissWidth);
         hitMissTarget.data = d;
         hitMissTarget.width = hitMissWidth;
         hitMissTarget.models = ids.join();
@@ -2864,14 +2860,14 @@
       const classTarget = this.refs.classHistograms;
       const classWidth = classTarget.clientWidth;
       if (!classTarget.firstChild || classTarget.data !== d || classTarget.width !== classWidth || classTarget.models !== ids.join()) {
-        classTarget.innerHTML = paperMoveHitMissPlots(d, ids, classWidth);
+        classTarget.innerHTML = paperMoveHitMissPlots(scores, ids, classWidth);
         classTarget.data = d;
         classTarget.width = classWidth;
         classTarget.models = ids.join();
       }
-      const moveCoverage = finiteNumber(d.move_stats_coverage) ?? 0;
-      const moveScope = moveCoverage < d.scored
-        ? `Price-move buckets · ${moveCoverage.toLocaleString("en-US")} of ${d.scored.toLocaleString("en-US")} scored forecasts counted · older labels were not backfilled`
+      const moveCoverage = finiteNumber(scores.move_stats_coverage) ?? 0;
+      const moveScope = moveCoverage < scores.scored
+        ? `Price-move buckets · ${moveCoverage.toLocaleString("en-US")} of ${scores.scored.toLocaleString("en-US")} scored forecasts counted · older labels were not backfilled`
         : `Price-move buckets · ${moveCoverage.toLocaleString("en-US")} scored forecasts counted`;
       this.setText("classHistogramNote", `${moveScope} · green = hit · red = miss · realized move over the label horizon`);
     }
@@ -2880,33 +2876,44 @@
       const model = this.status?.online_model, d = model?.comparison;
       const refs = this.refs;
       this.renderHistory();
-      if (!d || !MODEL_IDS.every(k => d.models?.[k])) {
-        for (const ref of ["wallets", "equityPlot", "accuracyPlot", "hitMissPlot", "classHistograms", "equityTable", "progressTable"]) {
+      if (!d || !["adaptive", "anchor", "frozen"].every(k => d.models?.[k])) {
+        for (const ref of ["wallets", "matchedResults", "equityPlot", "accuracyPlot", "hitMissPlot", "classHistograms", "equityTable", "progressTable"]) {
           refs[ref].innerHTML = "";
         }
-        for (const ref of ["progressNote", "progressSummary", "equitySummary", "walletTerms", "classHistogramNote"]) this.setText(ref, "");
+        for (const ref of ["matchedNote", "progressNote", "progressSummary", "equitySummary", "walletTerms", "classHistogramNote"]) this.setText(ref, "");
         this.setText("walletSource", "Paper wallets unavailable · waiting for a fresh validated book");
         this.setText("comparisonSummary", "Waiting for matched predictions");
         return;
       }
-      const ids = this.selectedModels(), {adaptive, anchor} = d.models;
+      const scores = d.matched || d;
+      const ids = this.selectedModels().filter(k => d.models[k]), {adaptive, anchor} = scores.models;
+      refs.matchedResults.innerHTML = d.matched ? paperTable(
+        ["Model", "Down / flat / up", "Up vs down", "Brier ↓", "Signals", "Entries", "Equity change"],
+        ids.map(key => {
+          const w = scores.models[key];
+          return [nameTag(key), pctScore(w.accuracy), key === "frozen" ? "Tie" : pctScore(w.up_down_accuracy),
+            w.brier?.toFixed(4) ?? "—", w.signals, w.entries, w.equity_change == null ? "Delayed" : pnlText(w.equity_change)];
+        })) : "";
+      this.setText("matchedNote", d.matched
+        ? `Up vs down compares probabilities on ${scores.moves} non-flat moves, including skipped trades. Ties count half. Equity change uses each wallet’s balance when the MLP joined.${this.comparisonStale ? " Last known results · feed stale." : ""}`
+        : "Waiting for the Sequence MLP wallet’s first eligible book");
       refs.wallets.innerHTML = paperWallets(d);
-      this.setText("walletSource", `Lighter BTC · book ${formatKstDateTime(d.as_of_ms)} · ${usd(d.initial_usd, 0)} each at launch`);
+      this.setText("walletSource", `Lighter BTC · book ${formatKstDateTime(d.as_of_ms)} · ${usd(d.initial_usd, 0)} each at launch · lifetime totals`);
       this.setText("walletTerms", `Each wallet tracks the model’s directional signals with one position up to ${usd(d.stake_usd, 0)}. Entries cross the spread at the touch. Exits use the first fresh book with enough depth after ${model.horizon_ms / 1000}s. Fees ${model.exchange_fee_bps} bps. Delayed fills can outlive a missed label. Uniform assigns equal probabilities, breaks ties down for accuracy and never signals. Strategy replay and real balances are separate.`);
-      this.setText("comparisonSummary", `Since ${formatKstDateTime(d.started_ms)} · ${d.scored} scored · ${d.pending} pending · ${d.missed} missed`);
-      this.setText("equitySummary", `Change from ${usd(d.initial_usd, 0)} · realized + open P&L in USD · ${d.curve.length} marks`);
-      this.setText("progressSummary", `Rolling accuracy · last ${Math.min(d.scored, d.window)} labels · adaptive vs launch ${pctDelta(adaptive.recent_accuracy, anchor.recent_accuracy)}`);
+      this.setText("comparisonSummary", `${d.matched ? "Matched since MLP launch" : "Since"} ${formatKstDateTime(scores.started_ms)} · ${scores.scored} scored · ${scores.pending} pending · ${scores.missed} missed`);
+      this.setText("equitySummary", `${d.matched ? "Change since MLP launch" : "Change from " + usd(d.initial_usd, 0)} · realized + open P&L in USD · balances below are lifetime`);
+      this.setText("progressSummary", `Rolling accuracy · last ${Math.min(scores.scored, d.window)} labels · Adaptive vs Frozen ${pctDelta(adaptive.recent_accuracy, anchor.recent_accuracy)}${d.matched ? " · MLP vs Adaptive " + pctDelta(scores.models.sequence_mlp.recent_accuracy, adaptive.recent_accuracy) : ""}`);
       this.renderPaperPlots();
       refs.equityTable.innerHTML = paperTable(["Model", "Available", "Equity", "Net P&L"], ids.map(k => {
         const w = d.models[k];
         return [nameTag(k), usd(w.available), usd(w.equity), pnlText(w.equity - d.initial_usd)];
       }));
       refs.progressTable.innerHTML = paperTable(["Model", "Recent", "Previous", "All", "Directional", "Brier ↓"], ids.map(k => {
-        const w = d.models[k];
+        const w = scores.models[k];
         return [nameTag(k), pctScore(w.recent_accuracy), pctScore(w.previous_accuracy), pctScore(w.accuracy),
           `${pctScore(w.direction_accuracy)} (${w.direction_calls})`, w.brier?.toFixed(4) ?? "—"];
       }));
-      this.setText("progressNote", `Directional shows accuracy on long/short calls (count). Uniform ties score as down. ${d.scored < 2*d.window ? `Previous window available after ${2*d.window} labels.` : `Adaptive change vs previous ${d.window} labels · ${pctDelta(adaptive.recent_accuracy, adaptive.previous_accuracy)}.`}`);
+      this.setText("progressNote", `Directional shows accuracy on long/short calls (count). Uniform ties score as down. ${scores.scored < 2*d.window ? `Previous window available after ${2*d.window} labels.` : `Adaptive change vs previous ${d.window} labels · ${pctDelta(adaptive.recent_accuracy, adaptive.previous_accuracy)}.`}`);
     }
 
     renderHistoryHealth() {
@@ -2964,7 +2971,7 @@
           if (outcome === "scored") return Number.isInteger(p.actual);
           if (outcome === "pending") return !p.resolved_ms;
           if (outcome === "missed") return p.resolved_ms && p.actual === null;
-          if (outcome === "signals") return ids.some(k => p[k].action);
+          if (outcome === "signals") return ids.some(k => p[k]?.action);
           return true;
         });
         table = paperTable(["Forecast · KST", "Actual", "Move · bps", ...ids.map(nameTag), "Mid", "Resolved · KST"],
@@ -2972,8 +2979,9 @@
             const scored = Number.isInteger(p.actual);
             const cells = ids.map(k => {
               const call = p[k];
+              if (!call) return "Before launch";
               const hit = !scored ? "" : call.class === p.actual ? '<b class="lm-positive">✓</b>' : '<b class="lm-negative">×</b>';
-              const action = call.action ? `${sideText(call.action)} · ${reason[call.execution] || "—"}` : "No signal";
+              const action = call.action ? `${sideText(call.action)} · ${reason[call.execution] || "—"}` : call.execution === "edge" ? "Below expected edge" : "No signal";
               return `${hit} ${labels[call.class]} ${pctScore(call.probabilities[call.class])}<small>${action}</small>`;
             });
             const clock = kstClock(p.time_ms);
@@ -3014,7 +3022,7 @@
       this.renderHistoryHealth();
       const comparison = model?.comparison;
       const walletState = !comparison ? "WAITING" : stale ? "STALE"
-        : MODEL_IDS.some(k => comparison.models?.[k]?.marked_ms !== comparison.as_of_ms) ? "MARK DELAYED" : "PAPER ONLY";
+        : Object.values(comparison.models || {}).some(w => w.marked_ms !== comparison.as_of_ms) ? "MARK DELAYED" : "PAPER ONLY";
       this.setText("walletState", walletState);
       this.refs.walletState.className = `lm-badge ${walletState === "PAPER ONLY" ? "pass" : "waiting"}`;
       if (this.refs.onlineLearningState) {
@@ -3054,7 +3062,6 @@
     renderOnlineModel() {
       const model = this.status?.online_model;
       this.inspector.fromStatus(model);
-      this.inspector.setShadowModel(model);
       this.renderModelClock();
       this.renderComparison();
       if (!model) {
@@ -3094,12 +3101,12 @@
       this.setText("onlineMlpAccuracy", pct(sequenceMlp.accuracy));
       const mlpDelta = finiteNumber(improvement.sequence_mlp_accuracy_delta_pp);
       this.setText("onlineMlpDelta", !model.sequence_mlp_comparison_ready || mlpDelta === null
-        ? "shadow · awaiting matched sample window"
+        ? "Different start dates · see matched comparison"
         : `${mlpDelta >= 0 ? "+" : ""}${mlpDelta.toFixed(2)} pp vs linear`);
       this.setText("onlineLearningStateHelp", `${displayValue(labels)} labels scored · ${displayValue(pending)} pending · ${displayValue(recorded)} events persisted`);
       if (this.refs.onlineLearningRows) {
         const rows = [["Frozen baseline · uniform", frozen], ["Adaptive online", adaptive]];
-        if (sequenceMlp.samples !== undefined) rows.push(["Sequence MLP · shadow", sequenceMlp]);
+        if (sequenceMlp.samples !== undefined) rows.push(["Sequence MLP · online", sequenceMlp]);
         const baseRate = model.majority_accuracy;
         if (baseRate !== null && baseRate !== undefined) {
           rows.push(["Class base rate", {

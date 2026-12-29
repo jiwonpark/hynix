@@ -1,7 +1,7 @@
 """Forward-only portfolios for the quote classifier. No exchange/account access.
 
 State shares the learner's atomic checkpoint, including its unresolved forecasts.
-All three forecasts are made before any portfolio sees the current book.
+All forecasts are made before any portfolio sees the current book.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, Mapping, Optional
 
-MODELS = ("adaptive", "anchor", "frozen")
+MODELS = ("adaptive", "anchor", "sequence_mlp", "frozen")
 CLASS_NAMES = ("down", "flat", "up")
 # Realized moves are stored in basis points; the dashboard renders these as
 # readable two-percentage-point ranges from -10% through +10%.
@@ -145,8 +145,8 @@ def migrate_class_stats(state):
     """Add class counters to a legacy comparison without inventing old history."""
     if not state or not isinstance(state.get("models"), dict):
         return False
-    if all(isinstance(wallet.get("class_stats"), dict)
-           for wallet in state["models"].values()):
+    missing = [k for k, w in state["models"].items() if not isinstance(w.get("class_stats"), dict)]
+    if not missing:
         return False
     for wallet in state["models"].values():
         _class_stats_for(wallet)
@@ -154,7 +154,7 @@ def migrate_class_stats(state):
         actual = row.get("actual")
         if not isinstance(actual, int) or not 0 <= actual < len(CLASS_NAMES):
             continue
-        for name in MODELS:
+        for name in missing:
             call = row.get(name)
             if isinstance(call, dict):
                 _record_class_result(state["models"][name], call, int(call.get("class") == actual))
@@ -168,13 +168,13 @@ def migrate_move_stats(state):
         return False
     version_changed = state.get("move_stats_version") != MOVE_STATS_VERSION
     missing = [
-        name for name in MODELS
+        name for name in state["models"]
         if not isinstance(state["models"].get(name, {}).get("move_stats"), dict)
     ]
     if version_changed:
         for wallet in state["models"].values():
             wallet["move_stats"] = _empty_move_stats()
-        missing = list(MODELS)
+        missing = list(state["models"])
         state["move_stats_version"] = MOVE_STATS_VERSION
     else:
         for wallet in state["models"].values():
@@ -195,21 +195,61 @@ def migrate_move_stats(state):
     return True
 
 
+def _scores():
+    return {
+        "scored": 0, "correct": 0, "brier_sum": 0.0, "recent": [],
+        "class_stats": _empty_class_stats(), "move_stats": _empty_move_stats(),
+        "direction_calls": 0, "direction_hits": 0,
+    }
+
+
+def _wallet(timestamp_ms):
+    return {
+        **_scores(), "started_ms": timestamp_ms,
+        "signals": 0, "entries": 0, "closed": 0, "wins": 0,
+        "position": None, "trades": [], "realized": 0.0, "unrealized": 0.0,
+        "equity": INITIAL_USD, "peak": INITIAL_USD, "max_drawdown": 0.0,
+    }
+
+
 def start(timestamp_ms, weights):
     return {
         "started_ms": timestamp_ms, "anchor_weights": weights,
         "move_stats_version": MOVE_STATS_VERSION,
         "scored": 0, "missed": 0, "predictions": [], "curve": [],
-        "models": {name: {
-            "correct": 0, "brier_sum": 0.0, "recent": [],
-            "class_stats": _empty_class_stats(),
-            "move_stats": _empty_move_stats(),
-            "direction_calls": 0, "direction_hits": 0,
-            "signals": 0, "entries": 0, "closed": 0, "wins": 0,
-            "position": None, "trades": [], "realized": 0.0, "unrealized": 0.0,
-            "equity": INITIAL_USD, "peak": INITIAL_USD, "max_drawdown": 0.0,
-        } for name in MODELS},
+        "models": {name: _wallet(timestamp_ms) for name in MODELS},
     }
+
+
+def join_sequence_mlp(state, timestamp_ms):
+    """Open one forward-only comparison without resetting legacy wallets or weights."""
+    if "matched" in state:
+        return
+    models = state["models"]
+    if "sequence_mlp" not in models:
+        models["sequence_mlp"] = _wallet(timestamp_ms)
+    state["matched"] = {
+        "started_ms": timestamp_ms, "scored": 0, "missed": 0, "moves": 0,
+        "models": {key: {
+            **_scores(), "up_down_hits": 0, "start_equity": w["equity"],
+            "start_entries": w["entries"], "start_signals": w["signals"],
+        } for key, w in models.items()},
+    }
+
+
+def _score(scores, call, label, move_bps):
+    hit = int(call["class"] == label)
+    scores["scored"] += 1
+    scores["correct"] += hit
+    _record_class_result(scores, call, hit)
+    _record_move_result(scores, move_bps, hit)
+    scores["brier_sum"] += sum((p - int(i == label)) ** 2
+                               for i, p in enumerate(call["probabilities"]))
+    scores["recent"].append(hit)
+    del scores["recent"][:-2 * WINDOW]
+    if call["action"]:
+        scores["direction_calls"] += 1
+        scores["direction_hits"] += hit
 
 
 def resolve(state, sample, now, label=None, move_bps=None):
@@ -221,23 +261,31 @@ def resolve(state, sample, now, label=None, move_bps=None):
     row.update(resolved_ms=now, actual=label, move_bps=move_bps)
     state["predictions"].append(row)
     del state["predictions"][:-HISTORY]
+    # Pre-upgrade pending calls still belong to their original wallets only.
+    matched = state.get("matched")
+    if matched and (row["time_ms"] < matched["started_ms"] or not all(k in row for k in MODELS)):
+        matched = None
     if label is None:
         state["missed"] += 1
+        if matched:
+            matched["missed"] += 1
         return
-    state["scored"] += 1
+    if matched:
+        matched["scored"] += 1
+        matched["moves"] += int(label != 1)
     for name, wallet in state["models"].items():
-        call = row[name]
-        hit = int(call["class"] == label)
-        wallet["correct"] += hit
-        _record_class_result(wallet, call, hit)
-        _record_move_result(wallet, move_bps, hit)
-        wallet["brier_sum"] += sum((p - int(i == label)) ** 2
-                                    for i, p in enumerate(call["probabilities"]))
-        wallet["recent"].append(hit)
-        del wallet["recent"][:-2 * WINDOW]
-        if call["action"]:
-            wallet["direction_calls"] += 1
-            wallet["direction_hits"] += hit
+        call = row.get(name)
+        if call is None:
+            continue
+        wallet.setdefault("scored", state["scored"])
+        _score(wallet, call, label, move_bps)
+        if matched:
+            scores = matched["models"][name]
+            _score(scores, call, label, move_bps)
+            if label != 1:
+                down, _, up = call["probabilities"]
+                scores["up_down_hits"] += 0.5 if up == down else int((up > down) == (label == 2))
+    state["scored"] += 1
 
 
 def _exit_price(quote: Mapping[str, Any], position: Dict[str, Any]) -> Optional[float]:
@@ -315,16 +363,19 @@ def _mean(values):
 
 
 def _point(state):
+    scores = state.get("matched", state)["models"]
     return {
         "time_ms": state["as_of_ms"],
         "equity": {k: w["equity"] if w.get("marked_ms") == state["as_of_ms"] else None
                    for k, w in state["models"].items()},
-        "accuracy": {k: _mean(w["recent"][-WINDOW:]) for k, w in state["models"].items()},
+        "accuracy": {k: _mean(w["recent"][-WINDOW:]) for k, w in scores.items()},
     }
 
 
 def record(state, quote, forecasts, executable, horizon, lag):
     now = quote["timestamp_ms"]
+    if "sequence_mlp" in forecasts:
+        join_sequence_mlp(state, now)
     state["as_of_ms"] = now
     row = {"time_ms": now, "mid": quote["mid"], **forecasts}
     for name, call in forecasts.items():
@@ -334,13 +385,11 @@ def record(state, quote, forecasts, executable, horizon, lag):
             and call.get("edge_filter_enabled")
             and call.get("edge_filter_passed") is False
         )
-        call["execution"] = (
-            "edge"
-            if edge_blocked
-            else _mark(state["models"][name], quote, call["action"], executable, horizon, lag)
-        )
+        # An entry veto must never prevent an existing mark or a due exit.
+        result = _mark(state["models"][name], quote, call["action"], executable, horizon, lag)
+        call["execution"] = "edge" if edge_blocked and result is None else result
     curve = state["curve"]
-    if not curve or now - curve[-1]["time_ms"] >= CHART_INTERVAL_MS:
+    if not curve or now == state.get("matched", {}).get("started_ms") or now - curve[-1]["time_ms"] >= CHART_INTERVAL_MS:
         curve.append(_point(state))
         del curve[:-CHART_POINTS]
     return row
@@ -350,6 +399,42 @@ def forecast_rows(state, pending):
     """Return newest first, including unresolved calls, within the model lock."""
     outstanding = [p["comparison"] for p in pending if "comparison" in p]
     return list(reversed(state["predictions"] + outstanding))[:HISTORY]
+
+
+def _public_scores(scores, scored):
+    recent = scores["recent"]
+    directions = scores["direction_calls"]
+    return {
+        **{k: v for k, v in scores.items() if k not in ("recent", "brier_sum", "peak")},
+        "scored": scored,
+        "accuracy": scores["correct"] / scored if scored else None,
+        "direction_accuracy": scores["direction_hits"] / directions if directions else None,
+        "brier": scores["brier_sum"] / scored if scored else None,
+        "recent_accuracy": _mean(recent[-WINDOW:]),
+        "previous_accuracy": _mean(recent[:-WINDOW]) if len(recent) == 2 * WINDOW else None,
+    }
+
+
+def _matched_report(state, pending):
+    matched = state.get("matched")
+    if not matched:
+        return None
+    models = {}
+    for key, scores in matched["models"].items():
+        wallet = state["models"][key]
+        models[key] = {
+            **_public_scores(scores, matched["scored"]),
+            "up_down_accuracy": scores["up_down_hits"] / matched["moves"] if matched["moves"] else None,
+            "signals": wallet["signals"] - scores["start_signals"],
+            "entries": wallet["entries"] - scores["start_entries"],
+            "equity_change": (wallet["equity"] - scores["start_equity"]
+                              if wallet.get("marked_ms") == state["as_of_ms"] else None),
+        }
+    return {
+        **matched, "models": models,
+        "pending": sum("sequence_mlp" in p.get("comparison", {}) for p in pending),
+        "move_stats_coverage": matched["scored"],
+    }
 
 
 def report(state, pending):
@@ -370,29 +455,11 @@ def report(state, pending):
                        for row in predictions[1:]]
     models = {}
     for name, wallet in state["models"].items():
-        class_stats = {
-            class_name: dict(values)
-            for class_name, values in _class_stats_for(wallet).items()
-        }
-        move_stats = {
-            bucket: dict(values)
-            for bucket, values in _move_stats_for(wallet).items()
-        }
-        recent = wallet["recent"]
-        previous = recent[:-WINDOW]
         pos = wallet["position"]
-        scored = state["scored"]
-        directions = wallet["direction_calls"]
         models[name] = {
-            **{k: v for k, v in wallet.items() if k not in ("recent", "brier_sum", "peak")},
+            **_public_scores(wallet, wallet.get("scored", state["scored"])),
+            "started_ms": wallet.get("started_ms", state["started_ms"]),
             "available": INITIAL_USD + wallet["realized"] - (pos["qty"] * pos["entry"] if pos else 0),
-            "accuracy": wallet["correct"] / scored if scored else None,
-            "direction_accuracy": wallet["direction_hits"] / directions if directions else None,
-            "brier": wallet["brier_sum"] / scored if scored else None,
-            "recent_accuracy": _mean(recent[-WINDOW:]),
-            "previous_accuracy": _mean(previous) if len(previous) == WINDOW else None,
-            "class_stats": class_stats,
-            "move_stats": move_stats,
         }
     curve = state["curve"][:]
     if not curve or curve[-1]["time_ms"] != state["as_of_ms"]:
@@ -411,7 +478,8 @@ def report(state, pending):
         "started_ms": state["started_ms"], "as_of_ms": state["as_of_ms"],
         "initial_usd": INITIAL_USD, "stake_usd": STAKE_USD, "window": WINDOW,
         "anchor_weights": state["anchor_weights"],
-        "scored": scored, "missed": state["missed"],
+        "scored": state["scored"], "missed": state["missed"],
+        "matched": _matched_report(state, pending),
         "class_stats_coverage": class_stats_coverage,
         "class_stats_seeded": bool(state.get("class_stats_seeded")),
         "move_stats_coverage": move_stats_coverage,
@@ -420,6 +488,6 @@ def report(state, pending):
         "predictions": predictions, "models": models, "curve": curve,
         "entry_signals": [
             {"time_ms": p["time_ms"], "model": name, "side": p[name]["action"]}
-            for p in predictions for name in MODELS if p[name]["action"]
+            for p in predictions for name in MODELS if name in p and p[name]["action"]
         ],
     }

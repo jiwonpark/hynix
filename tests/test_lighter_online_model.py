@@ -358,3 +358,109 @@ def test_traces_do_not_invent_old_weights_or_reset_existing_wallets(tmp_path):
     assert batch["anchor_weights"] == doc["comparison"]["anchor_weights"]
     assert batch["predictions"][0]["trace"]["updates"] == 76
     assert _comparison(restored)["scored"] == 76
+
+
+def test_mlp_wallet_matches_execution_and_preserves_forecast_time_network(tmp_path):
+    import math
+
+    paths = tmp_path / "state.json", tmp_path / "tape.jsonl"
+    model = LighterOnlineQuoteModel(*paths)
+    model._weights()[2][2] = 5
+    model._state["sequence_mlp"]["output_bias"][2] = 5
+    model.observe(snapshot(1000, 100))
+    model.observe(snapshot(2000, 101))
+    model.observe(snapshot(3000, 102), executable=False)
+    initial = _comparison(model)
+    wallets = initial["models"]
+    assert wallets["sequence_mlp"]["position"] == wallets["anchor"]["position"] == wallets["adaptive"]["position"]
+    assert wallets["sequence_mlp"]["signals"] == 3
+    assert wallets["sequence_mlp"]["entries"] == 1
+    assert [r["sequence_mlp"]["execution"] for r in initial["predictions"]] == ["stale", "occupied", "filled"]
+    assert len([s for s in initial["entry_signals"] if s["model"] == "sequence_mlp"]) == 3
+    first = model.forecast_batch()["predictions"][-1]
+    network = first["trace"]["mlp"]
+    assert len(network["inputs"]) == 96 and len(network["hidden"]) == 24
+    for weights, (wi, w, ci, effect) in zip(model._state["sequence_mlp"]["input_weights"], network["incoming"]):
+        assert abs(weights[wi]) == max(map(abs, weights))
+        assert w == round(weights[wi], 6)
+        assert abs(effect - weights[ci] * network["inputs"][ci]) < 1e-5
+    logits = [sum(x * w for x, w in zip(network["hidden"], row)) + b
+              for row, b in zip(network["weights"], network["bias"])]
+    denom = sum(map(math.exp, logits))
+    for actual, logit in zip(first["sequence_mlp"]["probabilities"], logits):
+        assert abs(actual - math.exp(logit) / denom) < 1e-5
+
+    model.flush()
+    model = LighterOnlineQuoteModel(*paths)
+    assert _comparison(model) == initial
+    model.configure_edge_filter(enabled=True, min_expected_edge_bps=10000)
+    model.observe(snapshot(6000, 105))
+    report = _comparison(model)
+    for key in ("adaptive", "anchor", "sequence_mlp"):
+        assert report["predictions"][0][key]["execution"] == "edge"
+        assert report["models"][key]["position"] is None
+        assert report["models"][key]["trades"] == report["models"]["adaptive"]["trades"]
+        assert report["models"][key]["closed"] == 1
+        assert report["models"][key]["wins"] == 1
+        assert report["matched"]["models"][key]["up_down_accuracy"] == 1
+        assert report["matched"]["models"][key]["equity_change"] > 0
+    assert report["matched"]["models"]["sequence_mlp"]["entries"] == 1
+    assert report["matched"]["models"]["sequence_mlp"]["signals"] == 3
+    assert report["matched"]["models"]["frozen"]["up_down_accuracy"] == .5
+    assert model.forecast_batch()["predictions"][-1]["trace"]["mlp"] == network
+    assert model.forecast_batch()["predictions"][0]["trace"]["mlp"]["updates"] == 1
+    model.observe(snapshot(7000, 101))
+    assert _comparison(model)["matched"]["moves"] == 1
+    model.observe(snapshot(20000, 95))
+    assert _comparison(model)["matched"]["missed"] == 3
+
+
+def test_mlp_wallet_joins_legacy_session_without_backfill_or_reset(tmp_path):
+    paths = tmp_path / "state.json", tmp_path / "tape.jsonl"
+    model = LighterOnlineQuoteModel(*paths)
+    model._weights()[2][2] = 4
+    model._state["sequence_mlp"]["output_bias"][0] = 5
+    model.observe(snapshot(1000, 100))
+    model.observe(snapshot(6000, 105))
+    model.flush()
+    doc = json.loads(paths[0].read_text())
+    old = doc["comparison"]
+    del old["matched"], old["models"]["sequence_mlp"]
+    for wallet in old["models"].values():
+        del wallet["started_ms"], wallet["scored"]
+    for point in old["curve"]:
+        for metric in ("equity", "accuracy"):
+            del point[metric]["sequence_mlp"]
+    for row in old["predictions"] + [s["comparison"] for s in doc["pending"]]:
+        del row["sequence_mlp"], row["trace"]["mlp"]
+    paths[0].write_text(json.dumps(doc))
+    model = LighterOnlineQuoteModel(*paths)
+    assert _comparison(model)["models"]["anchor"]["position"] == old["models"]["anchor"]["position"]
+    assert model._state["sequence_mlp"] == doc["sequence_mlp"]
+    model.observe(snapshot(6500, 106), executable=False)
+    assert "sequence_mlp" not in _comparison(model)["models"]
+    model.observe(snapshot(7000, 107))
+    joined = _comparison(model)
+    assert joined["started_ms"] == 1000 and joined["matched"]["started_ms"] == 7000
+    assert joined["matched"]["pending"] == 1
+    assert joined["models"]["sequence_mlp"]["accuracy"] is None
+    assert joined["models"]["sequence_mlp"]["position"]["side"] == -1
+    assert joined["models"]["adaptive"]["position"]["side"] == 1
+    assert joined["anchor_weights"] == old["anchor_weights"]
+    assert all("sequence_mlp" not in p for p in joined["predictions"][1:])
+    assert len([s for s in joined["entry_signals"] if s["model"] == "sequence_mlp"]) == 1
+    model.observe(snapshot(11000, 110))
+    assert _comparison(model)["matched"]["scored"] == 0
+    model.observe(snapshot(12000, 99))
+    report = _comparison(model)
+    assert report["scored"] == 4
+    assert report["matched"]["scored"] == report["matched"]["moves"] == 1
+    assert report["models"]["sequence_mlp"]["scored"] == 1
+    assert report["models"]["sequence_mlp"]["accuracy"] == 1
+    assert report["models"]["adaptive"]["scored"] == 4
+    assert report["matched"]["models"]["adaptive"]["accuracy"] == 0
+    assert report["models"]["sequence_mlp"]["closed"] == 1
+    assert report["models"]["sequence_mlp"]["realized"] > 0
+    assert report["curve"][-1]["accuracy"]["sequence_mlp"] == 1
+    model.flush()
+    assert _comparison(LighterOnlineQuoteModel(*paths)) == report

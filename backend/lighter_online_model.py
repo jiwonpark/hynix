@@ -92,7 +92,7 @@ def _copy_weights(weights: Sequence[Sequence[float]]) -> List[List[float]]:
 
 
 def _initial_mlp_state() -> Dict[str, Any]:
-    """Deterministic, symmetry-broken starting point for the shadow MLP."""
+    """Deterministic, symmetry-broken starting point for the sequence MLP."""
 
     input_size = SEQUENCE_LENGTH * len(FEATURE_NAMES)
     input_weights = [
@@ -165,6 +165,24 @@ def _mlp_forward(state: Mapping[str, Any], sequence: Sequence[float]) -> Tuple[L
     exponentials = [math.exp(max(-60.0, min(60.0, score - maximum))) for score in scores]
     total = sum(exponentials) or 1.0
     return [value / total for value in exponentials], hidden_pre, hidden
+
+
+def _network_trace(mlp, sequence, hidden, updates):
+    """Save the strongest input per unit in each view, plus the full output layer."""
+    incoming = []
+    for weights in mlp["input_weights"]:
+        by_weight = max(range(len(weights)), key=lambda i: abs(weights[i]))
+        by_effect = max(range(len(weights)), key=lambda i: abs(weights[i] * sequence[i]))
+        incoming.append([by_weight, round(weights[by_weight], 6),
+                         by_effect, round(weights[by_effect] * sequence[by_effect], 6)])
+    return {
+        "inputs": [round(x, 5) for x in sequence],
+        "incoming": incoming,
+        "hidden": [round(x, 6) for x in hidden],
+        "weights": [[round(x, 6) for x in row] for row in mlp["output_weights"]],
+        "bias": [round(x, 6) for x in mlp["output_bias"]],
+        "updates": int(updates),
+    }
 
 
 def _mlp_update(state: Dict[str, Any], sequence: Sequence[float], label: int) -> None:
@@ -615,18 +633,20 @@ class LighterOnlineQuoteModel:
                 [[0.0] * len(FEATURE_NAMES) for _ in CLASS_NAMES], features
             )
             adaptive_probabilities = self._predict(self._weights(), features)
-            sequence_mlp_probabilities, _hidden_pre, _hidden = _mlp_forward(
+            sequence_mlp_probabilities, _hidden_pre, hidden = _mlp_forward(
                 self._state["sequence_mlp"], sequence
             )
-            frozen_action, frozen_expected_move, frozen_expected_edge, frozen_edge_passed = (
-                self._action_with_edge(frozen_probabilities, quote)
-            )
-            adaptive_action, adaptive_expected_move, adaptive_expected_edge, adaptive_edge_passed = (
-                self._action_with_edge(adaptive_probabilities, quote)
-            )
-            sequence_mlp_action, sequence_mlp_expected_move, sequence_mlp_expected_edge, sequence_mlp_edge_passed = (
-                self._action_with_edge(sequence_mlp_probabilities, quote)
-            )
+            predictions = {
+                "adaptive": adaptive_probabilities,
+                "frozen": frozen_probabilities,
+                "sequence_mlp": sequence_mlp_probabilities,
+            }
+            decisions = {key: self._action_with_edge(values, quote)
+                         for key, values in predictions.items()}
+            (adaptive_action, adaptive_expected_move,
+             adaptive_expected_edge, adaptive_edge_passed) = decisions["adaptive"]
+            (sequence_mlp_action, sequence_mlp_expected_move,
+             sequence_mlp_expected_edge, sequence_mlp_edge_passed) = decisions["sequence_mlp"]
             best_class = max(range(3), key=adaptive_probabilities.__getitem__)
             comparison = self._state.get("comparison")
             if comparison is None and executable:
@@ -642,21 +662,19 @@ class LighterOnlineQuoteModel:
                 "adaptive_probabilities": adaptive_probabilities,
                 "sequence_mlp": sequence,
                 "sequence_mlp_probabilities": sequence_mlp_probabilities,
-                "frozen_action": frozen_action,
+                "frozen_action": decisions["frozen"][0],
                 "adaptive_action": adaptive_action,
                 "sequence_mlp_action": sequence_mlp_action,
             }
             if comparison:
-                probabilities = {
-                    "adaptive": adaptive_probabilities,
-                    "anchor": self._predict(comparison["anchor_weights"], features),
-                    "frozen": frozen_probabilities,
-                }
+                predictions["anchor"] = self._predict(comparison["anchor_weights"], features)
+                decisions["anchor"] = self._action_with_edge(predictions["anchor"], quote)
                 forecasts = {}
-                for key, values in probabilities.items():
-                    action, expected_move, expected_edge, edge_passed = self._action_with_edge(
-                        values, quote
-                    )
+                for key, values in predictions.items():
+                    # Legacy sessions join on the first executable book.
+                    if key == "sequence_mlp" and not executable and key not in comparison["models"]:
+                        continue
+                    action, expected_move, expected_edge, edge_passed = decisions[key]
                     forecasts[key] = {
                         "class": max(range(3), key=values.__getitem__),
                         "action": action,
@@ -668,10 +686,6 @@ class LighterOnlineQuoteModel:
                         "edge_filter_threshold_bps": self._min_expected_edge_bps,
                         "edge_filter_passed": edge_passed,
                     }
-                    if key == "adaptive":
-                        sample["adaptive_action"] = action
-                    elif key == "frozen":
-                        sample["frozen_action"] = action
                 sample["comparison"] = paper.record(
                     comparison, quote, forecasts, executable, HORIZON_MS, MAX_LABEL_LAG_MS,
                 )
@@ -682,6 +696,13 @@ class LighterOnlineQuoteModel:
                     "weights": self.adaptive_weights,
                     "updates": int(self._state["adaptive_metrics"]["samples"]),
                 }
+                if "sequence_mlp" in forecasts:
+                    # Keep a compact forecast-time view, never a reference to
+                    # mutable weights. Avoid shipping all 2,304 input weights.
+                    sample["comparison"]["trace"]["mlp"] = _network_trace(
+                        self._state["sequence_mlp"], sequence, hidden,
+                        self._state["sequence_mlp_metrics"]["samples"],
+                    )
             self._pending.append(sample)
             if self._state["started_timestamp_ms"] is None:
                 self._state["started_timestamp_ms"] = quote["timestamp_ms"]
@@ -743,7 +764,8 @@ class LighterOnlineQuoteModel:
             frozen = _public_metrics(self._state["frozen_metrics"])
             adaptive = _public_metrics(self._state["adaptive_metrics"])
             sequence_mlp = _public_metrics(self._state["sequence_mlp_metrics"])
-            samples = min(frozen["samples"], adaptive["samples"], sequence_mlp["samples"])
+            # Coverage uses all resolved labels, including those before MLP launch.
+            samples = int(adaptive["samples"])
             sequence_mlp_comparison_ready = (
                 sequence_mlp["samples"] > 0
                 and sequence_mlp["samples"] == adaptive["samples"]
@@ -803,7 +825,7 @@ class LighterOnlineQuoteModel:
                     "sequence_length": SEQUENCE_LENGTH,
                     "hidden_units": MLP_HIDDEN_UNITS,
                     "update": "causal online SGD after each matured label",
-                    "role": "shadow comparison; adaptive linear model remains the paper wallet",
+                    "role": "Independent paper wallets for Adaptive, Frozen at launch, Sequence MLP and Uniform",
                 },
                 "improvement": {
                     "accuracy_delta_pp": (

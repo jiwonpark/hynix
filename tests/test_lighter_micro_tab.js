@@ -285,8 +285,11 @@ function testForecastInspector() {
     trace:{features:[.5,0,0,0,0,0], weights:[zeros,zeros,w[0]], updates:17},
     adaptive:{class:2, probabilities:[.274,.274,.452], action:1, execution:"occupied"},
     anchor:{class:0, probabilities:[.452,.274,.274], action:-1, execution:"filled"},
+    sequence_mlp:{class:2, probabilities:[.2,.3,.5], action:1, execution:"filled"},
     frozen:blank,
   };
+  row.trace.mlp = {incoming:[[0,.75,2,.1]], inputs:Array(96).fill(.2), hidden:[.5,...Array(23).fill(0)], updates:11,
+    weights:[Array(24).fill(-.1),Array(24).fill(0),Array(24).fill(.5)],bias:[0,0,0]};
   const batch = {
     features:["depth_imbalance","microprice_displacement","trade_flow_imbalance","spread_bps","recent_mid_move","top_size_balance"],
     started_ms:t, as_of_ms:t, predictions:[row], anchor_weights:w, horizon_ms:5000, max_label_lag_ms:5000,
@@ -301,26 +304,28 @@ function testForecastInspector() {
   assert.match(r.traceAdaptiveAction.innerHTML,/wallet busy/);
   assert.match(r.traceFrozenAction.innerHTML,/filled/);
   assert.match(r.modelDirection.textContent,/UP · 45.2%/);
-  view.setShadowModel({
-    architecture: {sequence_length: 16, hidden_units: 24, update: "causal online SGD after each matured label"},
-    last_prediction: {sequence_mlp: {class: "up", action: 1, probabilities: {down: .2, flat: .3, up: .5}}},
-  });
+  assert.match(r.traceMlpAction.innerHTML,/Long.*filled/);
+  assert.match(r.traceMlp.innerHTML,/Trade flow → ReLU 1/);
+  assert.match(r.traceMlp.innerHTML,/ReLU 1 → Up .*0.250/);
   assert.match(r.traceMlp.innerHTML,/Sequence MLP architecture/);
   assert.match(r.traceMlp.innerHTML,/16 snapshots/);
   assert.match(r.traceMlp.innerHTML,/24 ReLU units/);
-  assert.match(r.traceMlpSource.textContent,/causal online SGD/);
+  assert.match(r.traceMlpSource.textContent,/11 online updates/);
   press("traceWeights");
   assert.match(r.traceAdaptive.innerHTML,/Depth balance → Up .*1.000/);
+  assert.match(r.traceMlp.innerHTML,/Depth balance → ReLU 1/);
   press("traceEffects");
   press("tracePause");
-  const original = r.traceAdaptive.innerHTML;
+  const original = r.traceAdaptive.innerHTML, network = r.traceMlp.innerHTML;
   now += 5100;
-  const next = {...row, time_ms:now, trace:{...row.trace,updates:18,weights:w},adaptive:row.anchor};
+  const next = {...row, time_ms:now, trace:{...row.trace,updates:18,weights:w},adaptive:row.anchor,sequence_mlp:row.anchor};
   const resolved = {...row, resolved_ms:now,actual:0,move_bps:-1.25};
   const update = {...batch, as_of_ms:now,predictions:[next,resolved]};
   stream.emit(update);
   assert.equal(r.traceState.textContent,"PAUSED");
   assert.equal(r.traceAdaptive.innerHTML,original);
+  assert.equal(r.traceMlp.innerHTML,network);
+  assert.match(r.traceMlpAction.innerHTML,/Long.*filled/);
   assert.match(r.traceOutcome.textContent,/Actual Down/);
   assert.match(r.modelDirection.textContent,/DOWN · 45.2%/);
   press("tracePause");
@@ -601,7 +606,7 @@ async function run() {
   assert.equal(tab.refs.onlineLabels.textContent, "37");
   assert.equal(tab.refs.onlineAction.textContent, "No paper action");
   const comparisonStatus = tab.status;
-  const names = ["adaptive", "anchor", "frozen"];
+  const names = ["adaptive", "anchor", "sequence_mlp", "frozen"];
   const modelFields = (value) => Object.fromEntries(names.map(k => [k, value]));
   const wallet = {position:null, trades:[], equity:10000.25, realized:.25, unrealized:0,
     max_drawdown:0, signals:2, entries:1, closed:1, wins:1, marked_ms:wallNow,
@@ -625,6 +630,8 @@ async function run() {
     predictions:[{time_ms:wallNow, mid:12345.00,
       ...modelFields({class:2, probabilities:[.1,.2,.7], action:1, execution:"occupied"})}],
   };
+  comparison.matched = {models:modelFields({...wallet,correct:128, up_down_accuracy:.517, start_equity:10000, equity_change:.25}),
+    started_ms:wallNow-20000, moves:160, scored:200, pending:1, missed:0, move_stats_coverage:200};
   wallet.correct = 128;
   comparison.models.adaptive = {...wallet, trades:[{side:1, qty:.01, opened_ms:wallNow-6000,
     closed_ms:wallNow-1000, entry:100, exit:125, pnl:.25}]};
@@ -633,6 +640,10 @@ async function run() {
   tab.renderMarketLiveState("status");
   const click = name => tab.refs[name].listeners.get("click")();
   assert.match(tab.refs.wallets.innerHTML, /Frozen at launch/);
+  assert.match(tab.refs.wallets.innerHTML, /Sequence MLP/);
+  assert.match(tab.refs.matchedResults.innerHTML, /51.7%/);
+  assert.match(tab.refs.matchedNote.textContent, /160 non-flat/);
+  assert.match(tab.refs.comparisonSummary.textContent, /Matched since MLP/);
   assert.match(tab.refs.wallets.innerHTML, /10,000.2500/);
   assert.match(tab.refs.historyRows.innerHTML, /No forecasts match/);
   tab.refs.outcomeFilter.value = "all";
@@ -654,6 +665,11 @@ async function run() {
   assert.match(tab.refs.progressNote.textContent, /\+4.0 pp/);
   click("trades");
   assert.match(tab.refs.historyRows.innerHTML, /125.00/);
+  tab.refs.modelFilter.value = "sequence_mlp";
+  tab.refs.modelFilter.listeners.get("change")();
+  assert.match(tab.refs.equityTable.innerHTML, /Sequence MLP/);
+  assert.doesNotMatch(tab.refs.matchedResults.innerHTML, /Adaptive/);
+  assert.match(tab.refs.classHistograms.innerHTML, /Sequence MLP/);
   tab.refs.modelFilter.value = "frozen";
   tab.refs.modelFilter.listeners.get("change")();
   assert.match(tab.refs.historyRows.innerHTML, /No paper fills/);
