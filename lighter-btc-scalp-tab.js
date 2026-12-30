@@ -66,6 +66,7 @@
       this.error = null;
       this.editUnlocked = false;
       this.dirty = false;
+      this.refreshInFlight = false;
     }
 
     markup() {
@@ -103,26 +104,41 @@
       const token = this.tokenProvider();
       if (token) headers.Authorization = `Bearer ${token}`;
       if (options.body !== undefined) headers["Content-Type"] = "application/json";
-      const response = await this.fetchImpl(`${API}${path}`, {method: options.method || "GET", headers, body: options.body === undefined ? undefined : JSON.stringify(options.body)});
-      const payload = await response.json().catch(() => null);
-      if (!response.ok || payload?.success === false) throw new Error(payload?.error || `HTTP ${response.status}`);
-      return payload;
+      const controller = typeof root.AbortController === "function" ? new root.AbortController() : null;
+      const timeout = controller ? root.setTimeout?.(() => controller.abort(), 15_000) : null;
+      try {
+        const requestOptions = {method: options.method || "GET", headers, body: options.body === undefined ? undefined : JSON.stringify(options.body)};
+        if (controller) requestOptions.signal = controller.signal;
+        const response = await this.fetchImpl(`${API}${path}`, requestOptions);
+        const payload = await response.json().catch(() => null);
+        if (!response.ok || payload?.success === false) throw new Error(payload?.error || `HTTP ${response.status}`);
+        return payload;
+      } catch (error) {
+        if (controller?.signal?.aborted) throw new Error("Request timed out after 15s");
+        throw error;
+      } finally {
+        if (timeout) root.clearTimeout?.(timeout);
+      }
     }
 
     async refresh() {
       this.mount();
+      if (this.refreshInFlight) return false;
+      this.refreshInFlight = true;
       try {
-        const [status, replay] = await Promise.all([this.request("/status"), this.request("/replay?limit=10000")]);
-        this.status = status;
-        this.replay = replay;
-        this.error = null;
+        const [statusResult, replayResult] = await Promise.allSettled([this.request("/status"), this.request("/replay?limit=10000")]);
+        const errors = [];
+        if (statusResult.status === "fulfilled") this.status = statusResult.value;
+        else errors.push(`status: ${statusResult.reason?.message || statusResult.reason || "unavailable"}`);
+        if (replayResult.status === "fulfilled") {
+          this.replay = replayResult.value;
+          this.renderMarkers();
+        } else errors.push(`replay: ${replayResult.reason?.message || replayResult.reason || "unavailable"}`);
+        this.error = errors.length ? errors.join(" · ") : null;
         this.render();
-        this.renderMarkers();
-        return true;
-      } catch (error) {
-        this.error = error?.message || String(error);
-        this.render();
-        return false;
+        return statusResult.status === "fulfilled";
+      } finally {
+        this.refreshInFlight = false;
       }
     }
 
