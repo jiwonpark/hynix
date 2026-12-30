@@ -85,6 +85,13 @@
   <div class="row wide">
     <div class="row" style="gap:10px">
       <a class="back-link" href="./">← Terminal</a>
+      <script>
+        if (new URLSearchParams(location.search).get("from") === "strategies") {
+          const back = document.querySelector(".back-link");
+          back.href = "strategies.html";
+          back.textContent = "← Strategies";
+        }
+      </script>
       <div class="label">Hyperion &nbsp; / &nbsp; 4h Quant Trader 5-Year Audit &nbsp; · &nbsp; <code>Causal Ridge</code> + <code>Completed 1d MA20</code> + <code>TP/SL</code> &nbsp; · &nbsp; <code>Lighter 0bp</code> &nbsp; · &nbsp; KST</div>
     </div>
     <span class="chip g">Best Calmar: ridge_btc_2x_tp4 · 5-yr +92.3%/yr · DD -51.6% · Cal 1.79 · 29.5/mo · 0 Liq</span>

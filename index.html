@@ -7,6 +7,18 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>HYPERION // Dual-Leg Quant Terminal</title>
+  <script>
+    // The strategy home opens the original engines in a single-view terminal.
+    // Resolve the allowlist before first paint to avoid flashing the default tab.
+    const strategyView = new Map([
+      ["btc-scalping", "lighterMicro"],
+      ["ema-trend", "emaTrend"],
+      ["quant-4h", "priceForecast"],
+      ["kimchi-squeeze", "upbitArb"],
+      ["perp-arb", "perpArb"],
+    ]).get(new URLSearchParams(location.search).get("desk"));
+    if (strategyView) document.documentElement.classList.add("strategy-view");
+  </script>
   <style>
     :root {
       --bg: #f7f6f2;
@@ -872,6 +884,21 @@
     code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
     /* --- Top-Level Hamburger Navigation Bar & Slide-Over Drawer --- */
+    html:not(.strategy-view) .strategy-home-link,
+    .strategy-view :is(#mainMenuToggle, #mainNavCountHint, #mainNavLiveBots, #mainNavDrawer, #tabContentBacktest) {
+      display: none !important;
+    }
+    .strategy-home-link {
+      padding: 9px 12px;
+      background: #123a3c;
+      color: white;
+      border-radius: 7px;
+      white-space: nowrap;
+      font: 650 13px/1.4 system-ui, sans-serif;
+      text-decoration: none;
+    }
+    .strategy-home-link:hover { background: #14675f; }
+    .strategy-view #mainActiveViewSummary { pointer-events: none; }
     .mainNavBar {
       display: flex;
       align-items: center;
@@ -3245,6 +3272,7 @@
 
     <!-- Top Primary Hamburger Navigation Bar & Slide-Over Drawer -->
     <div class="mainNavBar" role="navigation" aria-label="Primary Navigation">
+      <a class="strategy-home-link" href="strategies.html">← Strategies</a>
       <button id="mainMenuToggle" class="mainMenuToggle" type="button" aria-expanded="false" aria-controls="mainNavDrawer" aria-label="Open navigation menu">
         <span class="hamburgerIcon" aria-hidden="true"><span></span><span></span><span></span></span>
         <span class="mainMenuLabel">Menu</span>
@@ -11919,7 +11947,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
         window.scrollTo({ top: 0, left: 0, behavior: "auto" });
       }
       try {
-        localStorage.setItem("skhynix_active_tab", tab);
+        if (!strategyView) localStorage.setItem("skhynix_active_tab", tab);
       } catch (e) {}
       beginMainTabLoading(normalized);
 
@@ -12165,7 +12193,10 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
     if ($("mainMenuClose")) $("mainMenuClose").addEventListener("click", closeMainNavDrawer);
     if ($("mainNavBackdrop")) $("mainNavBackdrop").addEventListener("click", closeMainNavDrawer);
     if ($("mainNavCountHint")) $("mainNavCountHint").addEventListener("click", toggleMainNavDrawer);
-    if ($("mainActiveViewSummary")) {
+    if (strategyView) {
+      const summary = $("mainActiveViewSummary");
+      for (const name of ["role", "tabindex", "title"]) summary.removeAttribute(name);
+    } else if ($("mainActiveViewSummary")) {
       $("mainActiveViewSummary").addEventListener("click", toggleMainNavDrawer);
       $("mainActiveViewSummary").addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
@@ -12212,7 +12243,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
 
     // Restore saved tab on load
     try {
-      const savedTab = localStorage.getItem("skhynix_active_tab");
+      const savedTab = strategyView || localStorage.getItem("skhynix_active_tab");
       if (savedTab === "trading" || savedTab === "lighter" || savedTab === "crypto" || savedTab === "lighterCrypto" || savedTab === "lighterMicro" || savedTab === "backtest" || savedTab === "pairs" || savedTab === "compound" || savedTab === "strategyLab" || savedTab === "upbitScanner" || savedTab === "multiSpan" || savedTab === "priceForecast" || savedTab === "reversalTransformer" || savedTab === "lighterSpread" || savedTab === "upbitBook" || savedTab === "upbitArb" || savedTab === "polymarketArb" || savedTab === "perpArb" || savedTab === "emaTrend" || savedTab === "historicalMatches" || savedTab === "burstGb") {
         switchMainTab(savedTab);
       }

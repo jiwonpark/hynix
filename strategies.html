@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Strategy desk · Hyperion</title>
+  <style>
+    * { box-sizing:border-box }
+    :root { color:#182e34; background:#f3f5f4; font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; --muted:#5a6b72; --line:#dce3e2 }
+    body,h1,h2,p { margin:0 }
+    .wrap { width:min(1096px,91%); margin:auto }
+    header { position:relative; isolation:isolate; overflow:hidden; color:#f8ffff; background:linear-gradient(105deg,#0b222c,#11363c) }
+    .mast { display:flex; justify-content:space-between; align-items:center; padding:23px 0; border-bottom:1px solid #ffffff20 }
+    .brand,.time { display:flex; align-items:center; gap:10px }
+    .brand { font-size:14px; font-weight:750; letter-spacing:.19em }
+    .time { font:12px ui-monospace,SFMono-Regular,Consolas,monospace; color:#c1dadb }
+    .time b { color:#75e0bf; font-weight:500 }
+    h1 { padding:35px 0 41px; letter-spacing:-.045em; font-size:clamp(34px,4.5vw,54px); line-height:1.13; font-weight:620 }
+    #wave { z-index:-1; position:absolute; bottom:0; right:0; width:max(65%,680px); height:70% }
+    main.wrap { display:grid; grid-template-columns:1.4fr 1fr; gap:4%; padding:36px 0 48px }
+    h2 { font-size:20px; letter-spacing:-.025em; font-weight:640; margin:0 0 16px; display:flex; gap:10px; align-items:center }
+    h2 span { padding:1px 7px; border-radius:6px; font-size:12px; font-weight:600; color:#4c6668; background:#e2eae8 }
+    nav { display:grid; gap:10px }
+    a { color:inherit; text-decoration:none; position:relative; border-radius:13px; background:#fff; border:1px solid var(--line);
+        display:flex; align-items:center; gap:16px; padding:0 20px; min-height:82px; box-shadow:0 2px 3px #17373604; transition:border-color .16s,box-shadow .16s }
+    a:hover,a:focus-visible { border-color:#51a692; box-shadow:0 5px 14px #16473d10 }
+    a:focus-visible { outline:2px solid #168274; outline-offset:2px }
+    strong { letter-spacing:-.018em; font-size:17px; font-weight:640 }
+    small { color:var(--muted); font-size:13px; display:block; margin-top:3px }
+    .glyph { background:var(--tint); color:var(--ink); flex:none; border-radius:11px; width:46px; height:46px; padding:10px }
+    .arrow { margin-left:auto; width:18px; height:18px; flex:none; color:#809396 }
+    a:hover .arrow,a:focus-visible .arrow { color:#087564 }
+    svg { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+    .mint { --ink:#087967; --tint:#def4ee }
+    .blue { --ink:#335eb1; --tint:#e7efff }
+    .purple { --ink:#7153ad; --tint:#f0ebfb }
+    .orange { --ink:#a55512; --tint:#fef0df }
+    .aqua { --ink:#096f88; --tint:#e2f4f8 }
+    .reports { gap:15px }
+    .reports a { min-height:140px; padding:17px 22px; overflow:hidden; isolation:isolate; background:linear-gradient(105deg,#fff 45%,var(--tint)) }
+    .reports .arrow { align-self:flex-start; margin-top:4px; color:var(--ink) }
+    .reports strong { font-size:20px; line-height:1.2 }
+    .tag { display:flex; align-items:center; gap:7px; text-transform:uppercase; font-size:11px; font-weight:700; letter-spacing:.09em; color:var(--ink); margin-bottom:12px }
+    .tag svg { width:16px; height:16px }
+    .art { z-index:-1; position:absolute; width:36%; max-width:165px; bottom:-2px; right:-3px; color:var(--ink); opacity:.64; stroke-width:1.4 }
+    @media(min-width:791px) and (max-height:790px) {
+      .mast { padding:16px 0 }
+      h1 { padding:23px 0 29px; font-size:42px }
+      main.wrap { padding:24px 0 }
+    }
+    @media(max-width:1000px) {
+      .art { width:26% }
+      .wrap { width:94% }
+      main.wrap { gap:2.5% }
+      a { gap:12px; padding:0 14px }
+      .reports a { padding:16px }
+      #wave { right:-120px }
+    }
+    @media(max-width:790px) {
+      .wrap { width:min(92%,600px) }
+      main.wrap { grid-template-columns:1fr; gap:28px; padding:22px 0 32px }
+      .mast { padding:16px 0 }
+      .brand { font-size:12px }
+      .time { font-size:11px; gap:5px }
+      .date { display:none }
+      h1 { padding:24px 0 28px }
+      #wave { opacity:.64; width:110%; right:-35% }
+      h2 { font-size:18px; margin-bottom:11px }
+      nav,.reports { gap:8px }
+      a { min-height:74px; padding:12px }
+      .glyph { width:40px; height:40px; padding:8px }
+      small { font-size:12px }
+      .reports a { min-height:116px }
+      .reports strong { font-size:18px }
+      .tag { margin-bottom:7px }
+    }
+    @media(max-width:390px) { .art { width:20% } .glyph { width:34px; height:34px; padding:6px } a { gap:9px } }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="go" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4z" fill="currentColor"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap">
+      <div class="mast">
+        <div class="brand"><svg width="27" height="24" viewBox="0 0 27 24" stroke="none" aria-hidden="true"><path fill="#76e9c4" d="M1 22 8 2h6L7 22zm12 0 7-20h6l-7 20z"/><path d="M8 14h10l1.5-4h-10z" fill="#fff"/></svg>HYPERION</div>
+        <div class="time"><span class="date"></span><time></time><b>KST</b></div>
+      </div>
+      <h1>Strategy desk</h1>
+    </div>
+    <svg id="wave" aria-hidden="true" viewBox="0 0 860 150" preserveAspectRatio="none">
+      <defs><linearGradient id="tide"><stop stop-color="#6cdabb" stop-opacity="0"/><stop offset=".6" stop-color="#6fdfcf"/><stop offset="1" stop-color="#83b9ef"/></linearGradient></defs>
+      <g stroke="url(#tide)" stroke-width="1"></g>
+    </svg>
+  </header>
+  <main class="wrap">
+    <section>
+      <h2 id="live">Dashboards <span>5</span></h2>
+      <nav aria-labelledby="live">
+        <a class="mint" href="./?desk=btc-scalping">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12h5l4-9 4 18 4-9h5"/></svg>
+          <div><strong>Lighter BTC Scalping</strong><small>Order flow and lead-lag paper trades</small></div>
+          <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
+        </a>
+        <a class="blue" href="./?desk=ema-trend">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 15C9 15 6 6 13 9s7-4 9-6M2 20c9 0 10-8 20-7"/><path opacity=".5" d="M2 6c7 0 9 13 20 12"/></svg>
+          <div><strong>EMA Trend</strong><small>4h EMA 50/200 and multi-timeframe MACD</small></div>
+          <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
+        </a>
+        <a class="purple" href="./?desk=quant-4h">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6v4m0 7v3m7-17v2m0 8v4m7-10v3m0 5v4"/><rect x="3" y="10" width="4" height="7" rx=".6"/><rect x="10" y="5" width="4" height="8" rx=".6"/><rect x="17" y="10" width="4" height="5" rx=".6"/></svg>
+          <div><strong>4h Quant Trader</strong><small>Ridge forecasts and daily trend filter</small></div>
+          <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
+        </a>
+        <a class="orange" href="./?desk=kimchi-squeeze">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h5l3 6 4-2 3 3 5-8M2 19l4-4 3 2 5-5 3 2 5-1"/></svg>
+          <div><strong>Kimchi Squeeze</strong><small>Upbit KRW and Binance spot spreads</small></div>
+          <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
+        </a>
+        <a class="aqua" href="./?desk=perp-arb">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18l-4-4m4 14H3l4 4M8 11l-4-4m12 6 4 4"/></svg>
+          <div><strong>Perp Arb Scanner</strong><small>Cross-exchange basis, depth and funding</small></div>
+          <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
+        </a>
+      </nav>
+    </section>
+    <section>
+      <h2 id="historical">Historical replays <span>3</span></h2>
+      <nav class="reports" aria-labelledby="historical">
+        <a class="blue" href="ema-trend-yearly-replay.html?from=strategies">
+          <div><span class="tag"><svg aria-hidden="true"><use href="#play"/></svg>5 years</span><strong>EMA Trend</strong><small>2022–2026 · Year by year</small></div>
+          <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
+          <svg class="art" viewBox="0 0 160 100" aria-hidden="true"><path d="M1 96C49 95 55 5 105 32S135 38 166 6M3 104C65 96 75 35 115 49S158 30 172 30"/><path opacity=".5" d="M10 103C66 95 83 65 115 64S149 62 165 51M28 107Q122 67 164 73"/></svg>
+        </a>
+        <a class="purple" href="forecast-trader-yearly-replay.html?from=strategies">
+          <div><span class="tag"><svg aria-hidden="true"><use href="#play"/></svg>5 years</span><strong>4h Quant Trader</strong><small>2022–2026 · Year by year</small></div>
+          <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
+          <svg class="art" viewBox="0 0 160 100" aria-hidden="true"><path d="M8 99V80h11v19m9 0V54h11v45m9 0V68h11v31m9 0V42h11v57m9 0V28h11v71m9 0V52h11v47m9 0V23h11v76m9 0V9h11v90" stroke="none" fill="currentColor" opacity=".26"/><path d="M0 92 33 64 53 78 93 38 113 62 165 6"/></svg>
+        </a>
+        <a class="mint" href="confirmed-turns-replay.html">
+          <div><span class="tag"><svg aria-hidden="true"><use href="#play"/></svg>360 days</span><strong>Confirmed turns · shared</strong><small>Dec 2025 – Dec 2026 · 6 coins</small></div>
+          <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
+          <svg class="art" viewBox="0 0 160 100" aria-hidden="true"><path d="m1 90 30-36 20 19 38-54 32 42 48-55"/><path d="m1 101 30-33 20 19 38-51 32 42 48-55" opacity=".36"/><g fill="#fff"><circle cx="31" cy="54" r="4"/><circle cx="51" cy="73" r="4"/><circle cx="89" cy="19" r="4"/><circle cx="121" cy="61" r="4"/></g></svg>
+        </a>
+      </nav>
+    </section>
+  </main>
+  <script>
+    const date = new Intl.DateTimeFormat("en-US", { timeZone:"Asia/Seoul", month:"short", day:"numeric", year:"numeric" });
+    const time = new Intl.DateTimeFormat("en-GB", { timeZone:"Asia/Seoul", timeStyle:"medium" });
+    function tick() {
+      const now = new Date();
+      document.querySelector(".date").textContent = date.format(now);
+      document.querySelector("time").textContent = time.format(now);
+    }
+    tick();
+    setInterval(tick, 1000);
+    const mesh = document.querySelector("#wave g");
+    for (let i=0; i<33; i++) {
+      const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      line.setAttribute("d", "M0 133 C210 "+(154-i*4)+" 251 "+(5+i*6)+" 420 "+(88+i*2)+" S635 "+(-140+i*12)+" 860 "+(70+i*3));
+      line.setAttribute("opacity", .65-i*.015);
+      mesh.append(line);
+    }
+  </script>
+</body>
+</html>

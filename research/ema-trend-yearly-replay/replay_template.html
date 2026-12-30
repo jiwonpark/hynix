@@ -84,6 +84,13 @@
   <div class="row wide">
     <div class="row" style="gap:10px">
       <a class="back-link" href="./">← Terminal</a>
+      <script>
+        if (new URLSearchParams(location.search).get("from") === "strategies") {
+          const back = document.querySelector(".back-link");
+          back.href = "strategies.html";
+          back.textContent = "← Strategies";
+        }
+      </script>
       <div class="label">Hyperion &nbsp; / &nbsp; EMA Trend 5-Year Audit &nbsp; · &nbsp; <code>4H EMA(50/200)</code> + <code>3-TF MACD 8-State</code> &nbsp; · &nbsp; <code>1×–5×</code> &nbsp; · &nbsp; KST</div>
     </div>
     <span class="chip g">__TOP_CHIP__</span>
