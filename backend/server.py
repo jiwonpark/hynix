@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from pydantic import BaseModel, Field
 from collections import OrderedDict
 from .chart_cache import ChartResponseCache
-from .snapshot_json import public_copy
+from .snapshot_json import encode as encode_snapshot, public_copy
 from .realized_history import read_history_snapshot, apply_history_snapshot
 from .dynamic_backtest import replay, replay_markers
 from .pair_sizing import exchange_rules, live_sizing_inputs, size_policy
@@ -85,7 +85,7 @@ from .lighter_strategy import (
 )
 from .upbit_client import UpbitClient
 from .terminal_auth import router as terminal_auth_router, authorized as terminal_authorized
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from .strategy_lab import run_ma_stack_backtest, strategy_execution_engine
 from .upbit_scanner import forecast_coin, rank_universe, walk_forward_trades
 from .upbit_book_monitor import UpbitBookMonitor, accepted_market
@@ -2801,7 +2801,10 @@ async def get_strategy_desk_status() -> JSONResponse:
             "name": lighter_pair_bot.STRATEGY_NAMES.get(mode),
             "enabled": pair.get("enabled"),
             "attention": bool(pair.get("pending_execution") or pair.get("execution_blocked")),
-            "retrying": pair.get("last_action") == "RETRYING_TRANSIENT_ERROR",
+            # A successful evaluation clears the error counter, but may
+            # leave last_action untouched until the next order or signal.
+            "retrying": bool(pair.get("transient_error_count")
+                             and pair.get("last_action") == "RETRYING_TRANSIENT_ERROR"),
         },
         "quant": {
             "enabled": quant.get("enabled"),
@@ -3210,7 +3213,8 @@ async def get_lighter_micro_status(dashboard: bool = False) -> Any:
     }
     if dashboard:
         payload["market_trades"] = lighter_client.micro_recent_trades(1)
-        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+        return Response(encode_snapshot(payload), media_type="application/json",
+                        headers={"Cache-Control": "no-store"})
     return payload
 
 

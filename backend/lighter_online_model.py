@@ -682,16 +682,17 @@ class LighterOnlineQuoteModel:
             stream.write(json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n")
         self._state["recorded_events"] = int(self._state.get("recorded_events", 0)) + 1
 
-    def observe(self, snapshot: Any, *, executable: bool = True) -> Dict[str, Any]:
+    def observe(self, snapshot: Any, *, executable: bool = True,
+                include_status: bool = True) -> Optional[Dict[str, Any]]:
         """Record one causal snapshot, score matured labels, then issue a forecast."""
 
         with self._lock:
             quote = _quote_from_snapshot(snapshot)
             if quote is None:
-                return self.status()
+                return self.status() if include_status else None
             previous = self._state.get("last_observation_timestamp_ms")
             if previous is not None and int(quote["timestamp_ms"]) <= int(previous):
-                return self.status()
+                return self.status() if include_status else None
             features = _features(quote, self._previous_mid)
             # A failed append must not score or enqueue the same quote twice.
             self._append_tape(quote, features)
@@ -823,7 +824,7 @@ class LighterOnlineQuoteModel:
             }
             self._previous_mid = quote["mid"]
             self._dirty = True
-            return self.status()
+            return self.status() if include_status else None
 
     def forecast_batch(self, after_ms: int = 0) -> Optional[Dict[str, Any]]:
         """One atomic cut of newly issued and newly resolved matched forecasts."""

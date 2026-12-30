@@ -16,7 +16,8 @@ from backend.nominal_signal import nominal_premium
 class ExecutionRegressions(unittest.IsolatedAsyncioTestCase):
     async def test_strategy_desk_is_a_small_read_only_daemon_snapshot(self):
         burst = {"strategy_id": "release_hold_pool", "enabled": True, "positions": {"private": 1}}
-        pair = {"strategy_mode": "ou_quant", "enabled": True, "last_action": "RETRYING_TRANSIENT_ERROR"}
+        pair = {"strategy_mode": "ou_quant", "enabled": True, "transient_error_count": 1,
+                "last_action": "RETRYING_TRANSIENT_ERROR"}
         quant = {"enabled": False, "pending_order": {"private": 2}}
         with patch.object(server.burst_gb_bot, "state", burst), \
                 patch.object(server.burst_gb_bot, "_last_scan_error", None), \
@@ -34,7 +35,9 @@ class ExecutionRegressions(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(data["pair"]["retrying"])
             self.assertEqual(data["quant"], {"enabled": False, "attention": True})
             burst.update(strategy_id="hold_frequency_retrace_one", enabled=False)
+            pair["transient_error_count"] = 0
             updated = json.loads((await server.get_strategy_desk_status()).body)
+            self.assertFalse(updated["pair"]["retrying"])
             self.assertEqual(updated["binance"]["strategy"], "hold_frequency_retrace_one")
             self.assertFalse(updated["binance"]["enabled"])
 

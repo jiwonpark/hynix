@@ -18,6 +18,22 @@ def snapshot(timestamp_ms, mid):
     )
 
 
+def test_collector_skips_status_work_without_skipping_learning(tmp_path, monkeypatch):
+    model = LighterOnlineQuoteModel(tmp_path / "model.json", tmp_path / "events.jsonl")
+    def unexpected_report():
+        raise AssertionError("unexpected report")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(model, "status", unexpected_report)
+        for index in range(8):
+            frame = snapshot(1_800_000_000_000 + index * 1000, 100 + index * 0.02)
+            assert model.observe(frame, include_status=False) is None
+        assert model.observe(frame, include_status=False) is None
+    status = model.observe(frame)
+    assert status["recorded_events"] == 8
+    assert status["labeled_samples"] == 3
+
+
 def test_online_model_waits_for_future_label_and_persists_compact_tape(tmp_path):
     model = LighterOnlineQuoteModel(
         tmp_path / "model.json", tmp_path / "events.jsonl"

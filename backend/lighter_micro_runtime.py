@@ -823,7 +823,10 @@ class LighterMicroRuntime:
 
         if not self._model_quote_acceptable(metadata):
             return False
-        self.online_model.observe(snapshot, executable=metadata.get("feed_ready") is True)
+        # The collector consumes no dashboard response. Leave report assembly
+        # to status readers instead of scanning the recent window every tick.
+        self.online_model.observe(snapshot, executable=metadata.get("feed_ready") is True,
+                                  include_status=False)
         return True
 
     async def start_collector(self) -> None:
