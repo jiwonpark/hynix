@@ -26,6 +26,7 @@ Key quantitative safeguards
 from __future__ import annotations
 
 import concurrent.futures
+import gc
 import gzip
 import json
 import logging
@@ -1115,7 +1116,7 @@ class PerpArbScanner:
         }
 
         raw: Dict[str, Any] = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(endpoints)) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             futs = {
                 pool.submit(_http_json, url, body=body, timeout=10.0): key
                 for key, (url, body) in endpoints.items()
@@ -1128,6 +1129,10 @@ class PerpArbScanner:
                     raw[f"{key}_err"] = str(exc)
 
         markets, usdc_usdt, venue_status = self._build_markets_from_raw(raw)
+        raw.clear()
+        del raw
+        gc.collect()
+
         ok_venues = [v for v, st in venue_status.items() if st.get("ok")]
         if len(ok_venues) < 2:
             errs = "; ".join(f"{v}: {st.get('error')}" for v, st in venue_status.items() if not st.get("ok"))
@@ -1137,19 +1142,22 @@ class PerpArbScanner:
         if enrich_l2:
             targets = self._select_l2_targets(markets, usdc_usdt["mid"])
             if targets:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=min(12, len(targets))) as pool:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(targets))) as pool:
                     futs = {
                         pool.submit(_fetch_single_l2, venue, leg, 5.0): (venue, asset)
                         for venue, asset, leg in targets
                     }
-                    for fut in concurrent.futures.as_completed(futs, timeout=8.0):
-                        key = futs[fut]
-                        try:
-                            res = fut.result()
-                            if res is not None:
-                                books[key] = res
-                        except Exception:
-                            pass
+                    try:
+                        for fut in concurrent.futures.as_completed(futs, timeout=8.0):
+                            key = futs[fut]
+                            try:
+                                res = fut.result()
+                                if res is not None:
+                                    books[key] = res
+                            except Exception:
+                                pass
+                    except concurrent.futures.TimeoutError:
+                        pass
 
         now_ms = int(time.time() * 1000)
         elapsed_ms = int(round((time.monotonic() - t0) * 1000))
@@ -1164,6 +1172,7 @@ class PerpArbScanner:
             self._last_error = ""
             self._connected = True
 
+        gc.collect()
         return self.snapshot(PerpArbConfig(), now_ms=now_ms)
 
     def seed_state_for_test(
