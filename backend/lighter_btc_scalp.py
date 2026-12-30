@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import heapq
 import json
 import logging
 import math
@@ -45,6 +46,7 @@ PASS = "PASS"
 WAITING = "WAITING"
 OFF = "OFF"
 UNAVAILABLE = "UNAVAILABLE"
+_RATIO_MOVE_UNSET = object()
 
 
 def _number(value: Any, *, positive: bool = False, nonnegative: bool = False) -> float:
@@ -381,6 +383,80 @@ def _ratio_move(frames: Sequence[QuoteFrame], current_ms: int, lookback_ms: int)
     return abs(current_ratio / median(values) - 1.0) * 10_000.0
 
 
+class _RollingMedian:
+    """Exact sliding-window median for the replay ratio guard."""
+
+    def __init__(self) -> None:
+        self._lower: List[float] = []
+        self._upper: List[float] = []
+        self._delayed: Dict[float, int] = {}
+        self._lower_size = 0
+        self._upper_size = 0
+
+    @staticmethod
+    def _prune(heap: List[float], delayed: Dict[float, int], *, lower: bool) -> None:
+        while heap:
+            value = -heap[0] if lower else heap[0]
+            count = delayed.get(value, 0)
+            if not count:
+                return
+            heapq.heappop(heap)
+            if count == 1:
+                delayed.pop(value, None)
+            else:
+                delayed[value] = count - 1
+
+    def _rebalance(self) -> None:
+        self._prune(self._lower, self._delayed, lower=True)
+        self._prune(self._upper, self._delayed, lower=False)
+        while self._lower_size > self._upper_size + 1:
+            value = -heapq.heappop(self._lower)
+            heapq.heappush(self._upper, value)
+            self._lower_size -= 1
+            self._upper_size += 1
+            self._prune(self._lower, self._delayed, lower=True)
+        while self._lower_size < self._upper_size:
+            value = heapq.heappop(self._upper)
+            heapq.heappush(self._lower, -value)
+            self._upper_size -= 1
+            self._lower_size += 1
+            self._prune(self._upper, self._delayed, lower=False)
+
+    def add(self, value: float) -> None:
+        if not self._lower or value <= -self._lower[0]:
+            heapq.heappush(self._lower, -value)
+            self._lower_size += 1
+        else:
+            heapq.heappush(self._upper, value)
+            self._upper_size += 1
+        self._rebalance()
+
+    def remove(self, value: float) -> None:
+        self._delayed[value] = self._delayed.get(value, 0) + 1
+        if self._lower and value <= -self._lower[0]:
+            self._lower_size -= 1
+        else:
+            self._upper_size -= 1
+        self._rebalance()
+
+    def median(self) -> Optional[float]:
+        total = self._lower_size + self._upper_size
+        if total <= 0:
+            return None
+        self._prune(self._lower, self._delayed, lower=True)
+        self._prune(self._upper, self._delayed, lower=False)
+        if total % 2:
+            return -self._lower[0]
+        return (-self._lower[0] + self._upper[0]) / 2.0
+
+
+def _ratio_value(frame: QuoteFrame) -> Optional[float]:
+    quotes = {venue: frame.quotes.get(venue) for venue in VENUES}
+    if any(value is None for value in quotes.values()):
+        return None
+    return ((quotes["binance"].mid + quotes["bybit"].mid) / 2.0) / quotes["lighter"].mid
+
+
 def _funding_blackout(timestamp_ms: int, config: BtcScalpConfig) -> bool:
     if not config.use_funding_blackout:
         return False
@@ -392,8 +468,9 @@ def _quality_conditions(
     frames: Sequence[QuoteFrame],
     endpoint_ms: int,
     config: BtcScalpConfig,
+    current_quotes: Optional[Mapping[str, Optional[VenueQuote]]] = None,
 ) -> Tuple[bool, Dict[str, Any], Dict[str, Any]]:
-    quotes = (
+    quotes = dict(current_quotes) if current_quotes is not None else (
         {venue: frames[-1].quotes.get(venue) for venue in VENUES}
         if frames and frames[-1].timestamp_ms == endpoint_ms
         else {venue: _quote_asof(frames, venue, endpoint_ms) for venue in VENUES}
@@ -454,7 +531,14 @@ def _quality_conditions(
     return not reasons, checks, {"ages_ms": ages, "reasons": reasons, "quotes": quotes}
 
 
-def evaluate_entry(frames: Sequence[QuoteFrame], config: BtcScalpConfig) -> Dict[str, Any]:
+def evaluate_entry(
+    frames: Sequence[QuoteFrame],
+    config: BtcScalpConfig,
+    *,
+    current_quotes: Optional[Mapping[str, Optional[VenueQuote]]] = None,
+    previous_quotes: Optional[Mapping[str, Optional[VenueQuote]]] = None,
+    ratio_move_override: Any = _RATIO_MOVE_UNSET,
+) -> Dict[str, Any]:
     """Evaluate the latest frame without position, capacity, or balance state."""
 
     if not frames:
@@ -462,12 +546,12 @@ def evaluate_entry(frames: Sequence[QuoteFrame], config: BtcScalpConfig) -> Dict
     _validate_frames(frames)
     current_ms = frames[-1].timestamp_ms
     start_ms = current_ms - LOOKBACK_MS
-    current = (
+    current = dict(current_quotes) if current_quotes is not None else (
         {venue: frames[-1].quotes.get(venue) for venue in VENUES}
         if frames[-1].timestamp_ms == current_ms
         else {venue: _quote_asof(frames, venue, current_ms) for venue in VENUES}
     )
-    previous = {venue: _quote_asof(frames, venue, start_ms) for venue in VENUES}
+    previous = dict(previous_quotes) if previous_quotes is not None else {venue: _quote_asof(frames, venue, start_ms) for venue in VENUES}
     returns = {venue: _return_bps(current[venue], previous[venue]) for venue in VENUES}
     ref_returns = [returns["binance"], returns["bybit"]]
     lead = sum(ref_returns) / 2.0 if all(value is not None for value in ref_returns) else None
@@ -481,8 +565,8 @@ def evaluate_entry(frames: Sequence[QuoteFrame], config: BtcScalpConfig) -> Dict
         side = 0
     directional_ref = min((side * value for value in ref_returns), default=None) if side and all(value is not None for value in ref_returns) else None
     directional_gap = side * gap if side and gap is not None else None
-    ratio_move = _ratio_move(frames, current_ms, config.ratio_lookback_ms)
-    quality_ok, safeguards, quality_meta = _quality_conditions(frames, current_ms, config)
+    ratio_move = _ratio_move(frames, current_ms, config.ratio_lookback_ms) if ratio_move_override is _RATIO_MOVE_UNSET else ratio_move_override
+    quality_ok, safeguards, quality_meta = _quality_conditions(frames, current_ms, config, current_quotes=current)
 
     direction = _condition(
         enabled=config.use_reference_direction,
@@ -595,16 +679,58 @@ def build_grid_frames(frames: Sequence[QuoteFrame], grid_ms: int = GRID_MS) -> L
     return result
 
 
-def build_entry_signal_stream(frames: Sequence[QuoteFrame], config: BtcScalpConfig) -> Dict[str, Any]:
+def build_entry_signal_stream(
+    frames: Sequence[QuoteFrame],
+    config: BtcScalpConfig,
+    *,
+    include_evaluations: bool = True,
+) -> Dict[str, Any]:
     """Evaluate every available frame; positions never suppress markers."""
 
     grid = build_grid_frames(frames)
     evaluations: List[Dict[str, Any]] = []
+    simulation_evaluations: List[Dict[str, Any]] = []
     entry_signals: List[Dict[str, Any]] = []
+    rolling_ratio = _RollingMedian()
+    lookback_frames = max(1, int(LOOKBACK_MS / GRID_MS))
+    ratio_window: Deque[Tuple[int, float]] = deque()
     for frame_index, frame in enumerate(grid):
-        prefix = grid[: frame_index + 1]
-        evaluation = evaluate_entry(prefix, config)
-        evaluations.append(evaluation)
+        ratio = _ratio_value(frame)
+        if ratio is not None:
+            rolling_ratio.add(ratio)
+            ratio_window.append((frame.timestamp_ms, ratio))
+        ratio_start_ms = frame.timestamp_ms - config.ratio_lookback_ms
+        while ratio_window and ratio_window[0][0] < ratio_start_ms:
+            _, old_ratio = ratio_window.popleft()
+            rolling_ratio.remove(old_ratio)
+        current_quotes = {venue: frame.quotes.get(venue) for venue in VENUES}
+        previous_index = frame_index - lookback_frames
+        previous_quotes = (
+            {venue: grid[previous_index].quotes.get(venue) for venue in VENUES}
+            if previous_index >= 0
+            else {venue: None for venue in VENUES}
+        )
+        evaluation = evaluate_entry(
+            [frame],
+            config,
+            current_quotes=current_quotes,
+            previous_quotes=previous_quotes,
+            ratio_move_override=(
+                None
+                if len(ratio_window) < 2
+                else abs(ratio / rolling_ratio.median() - 1.0) * 10_000.0
+                if ratio is not None and rolling_ratio.median() is not None
+                else None
+            ),
+        )
+        simulation_evaluations.append({
+            "entry_signal": evaluation["entry_signal"],
+            "candidate_side": evaluation["candidate_side"],
+            "signal_price": evaluation["signal_price"],
+            "metrics": {"quote_ages_ms": evaluation["metrics"].get("quote_ages_ms")},
+        })
+        if include_evaluations:
+            evaluations.append(evaluation)
         if evaluation["entry_signal"]:
             entry_signals.append({
                 "time": frame.timestamp_ms / 1_000.0,
@@ -616,7 +742,13 @@ def build_entry_signal_stream(frames: Sequence[QuoteFrame], config: BtcScalpConf
                 "source": copy.deepcopy(evaluation["source"]),
                 "gap_bps": evaluation["metrics"]["gap_bps"],
             })
-    return {"frames": grid, "evaluations": evaluations, "entry_signals": entry_signals}
+    return {
+        "frames": grid,
+        "evaluations": evaluations,
+        "latest_evaluation": evaluation if grid else None,
+        "simulation_evaluations": simulation_evaluations,
+        "entry_signals": entry_signals,
+    }
 
 
 def walk_book(
@@ -713,14 +845,16 @@ def simulate_scenario(
     config: BtcScalpConfig,
     scenario: str = "base",
     entry_stream: Optional[Dict[str, Any]] = None,
+    *,
+    include_entry_signals: bool = True,
 ) -> Dict[str, Any]:
     """Replay a fixed strategy with delayed entry and exit IOC fills."""
 
-    grid = build_grid_frames(frames)
+    stream = entry_stream or build_entry_signal_stream(frames, config)
+    grid = stream["frames"]
     if not grid:
         return {"scenario": scenario, "entry_signals": [], "attempts": [], "fills": [], "trades": [], "unresolved": False, "halted": False, "net_pnl_usd": 0.0}
-    stream = entry_stream or build_entry_signal_stream(grid, config)
-    evaluations = stream["evaluations"]
+    evaluations = stream.get("simulation_evaluations") or stream["evaluations"]
     signals = stream["entry_signals"]
     scenario_values = _scenario_config(scenario, config)
     notional_target = float(scenario_values.get("notional_usd", config.target_notional_usd))
@@ -951,7 +1085,7 @@ def simulate_scenario(
     operating_cost = config.operating_cost_per_day_usd if grid else 0.0
     return {
         "scenario": scenario,
-        "entry_signals": copy.deepcopy(signals),
+        "entry_signals": copy.deepcopy(signals) if include_entry_signals else [],
         "evaluations": evaluations[-1:] if evaluations else [],
         "attempts": attempts,
         "fills": fills,
@@ -982,6 +1116,9 @@ class BtcScalpRuntime:
         self._writer_stop = threading.Event()
         self._evaluation_inflight = False
         self._lock = threading.RLock()
+        self._replay_lock = threading.Lock()
+        self._replay_cache_key: Optional[Tuple[Any, ...]] = None
+        self._replay_cache_result: Optional[Dict[str, Any]] = None
         self._load()
         self._state: Dict[str, Any] = {
             "total_frames": 0,
@@ -1149,28 +1286,48 @@ class BtcScalpRuntime:
         }
 
     def replay(self, limit: int = 10_000) -> Dict[str, Any]:
-        with self._lock:
-            frames = list(self.frames)[-max(1, min(int(limit), MAX_FRAME_HISTORY)):]
-            config = self.config
-        stream = build_entry_signal_stream(frames, config)
-        scenarios = {
-            name: simulate_scenario(frames, config, name, entry_stream=stream)
-            for name in ("base", "moderate", "severe", "size_250", "size_5000")
-        }
-        base = scenarios["base"]
-        return {
-            "success": True,
-            "strategy": "lighter_btc_lead_lag_scalp",
-            "paper_only": True,
-            "source": {"type": "THREE_VENUE_RAW_AVAILABILITY_FRAMES", "persisted": False, "frame_count": len(frames), "first_timestamp_ms": frames[0].timestamp_ms if frames else None, "latest_timestamp_ms": frames[-1].timestamp_ms if frames else None, "grid_ms": GRID_MS},
-            "config": asdict(config),
-            "entry_signals": stream["entry_signals"],
-            "evaluations": stream["evaluations"][-1:] if stream["evaluations"] else [],
-            "fills": base["fills"],
-            "trades": base["trades"],
-            "scenarios": {name: {key: value for key, value in result.items() if key not in {"evaluations", "entry_signals"}} for name, result in scenarios.items()},
-            "audit": {"replay_limit": int(limit), "decision_stream_independent_of_positions": True, "live_orders_submitted": False},
-        }
+        requested_limit = max(1, min(int(limit), MAX_FRAME_HISTORY))
+        with self._replay_lock:
+            with self._lock:
+                frames = list(self.frames)[-requested_limit:]
+                config = BtcScalpConfig(**asdict(self.config))
+            cache_key = (
+                requested_limit,
+                len(frames),
+                frames[-1].timestamp_ms if frames else None,
+                json.dumps(asdict(config), sort_keys=True, separators=(",", ":")),
+            )
+            if self._replay_cache_key == cache_key and self._replay_cache_result is not None:
+                return copy.deepcopy(self._replay_cache_result)
+
+            stream = build_entry_signal_stream(frames, config, include_evaluations=False)
+            scenarios = {
+                name: simulate_scenario(
+                    frames,
+                    config,
+                    name,
+                    entry_stream=stream,
+                    include_entry_signals=False,
+                )
+                for name in ("base", "moderate", "severe", "size_250", "size_5000")
+            }
+            base = scenarios["base"]
+            result = {
+                "success": True,
+                "strategy": "lighter_btc_lead_lag_scalp",
+                "paper_only": True,
+                "source": {"type": "THREE_VENUE_RAW_AVAILABILITY_FRAMES", "persisted": False, "frame_count": len(frames), "first_timestamp_ms": frames[0].timestamp_ms if frames else None, "latest_timestamp_ms": frames[-1].timestamp_ms if frames else None, "grid_ms": GRID_MS},
+                "config": asdict(config),
+                "entry_signals": stream["entry_signals"],
+                "evaluations": [stream["latest_evaluation"]] if stream.get("latest_evaluation") else [],
+                "fills": base["fills"],
+                "trades": base["trades"],
+                "scenarios": {name: {key: value for key, value in result.items() if key not in {"evaluations", "entry_signals"}} for name, result in scenarios.items()},
+                "audit": {"replay_limit": requested_limit, "decision_stream_independent_of_positions": True, "live_orders_submitted": False},
+            }
+            self._replay_cache_key = cache_key
+            self._replay_cache_result = result
+            return copy.deepcopy(result)
 
     def status(self) -> Dict[str, Any]:
         with self._lock:
