@@ -1026,6 +1026,7 @@ async def authorize_strategy_lab(request: Request, call_next):
         "/api/forecast-trader/",
         "/api/lighter-micro/",
         "/api/lighter-btc-scalp/",
+        "/api/lighter-btc-research/",
         "/api/trade/update_scaling", "/api/trade/update_entry_rate",
     )
     if (request.url.path.startswith(protected_prefixes)
@@ -1053,16 +1054,19 @@ LIGHTER_BTC_SCALP_CONDITION_FIELDS = {
 
 
 @app.get("/api/lighter-btc-scalp/status")
+@app.get("/api/lighter-btc-research/status")
 async def get_lighter_btc_scalp_status() -> Dict[str, Any]:
     return lighter_btc_scalp_runtime.status()
 
 
 @app.get("/api/lighter-btc-scalp/config")
+@app.get("/api/lighter-btc-research/config")
 async def get_lighter_btc_scalp_config() -> Dict[str, Any]:
     return {"success": True, "config": lighter_btc_scalp_runtime.config_schema()}
 
 
 @app.get("/api/lighter-btc-scalp/replay")
+@app.get("/api/lighter-btc-research/replay")
 async def get_lighter_btc_scalp_replay(
     limit: int = Query(10_000, ge=1, le=120_000),
 ) -> Dict[str, Any]:
@@ -1070,6 +1074,7 @@ async def get_lighter_btc_scalp_replay(
 
 
 @app.post("/api/lighter-btc-scalp/config")
+@app.post("/api/lighter-btc-research/config")
 async def configure_lighter_btc_scalp(request: Request) -> JSONResponse:
     if not terminal_authorized(request):
         return JSONResponse(

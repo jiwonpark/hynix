@@ -20,11 +20,13 @@ The replay simulator applies the plan's paper assumptions:
 - one-position paper execution, 10 bp adverse executable-move exit, funding
   blackout, request budget, daily loss, and peak-to-trough drawdown safeguards.
 
-`/api/lighter-btc-scalp/status`, `/replay`, and `/config` expose the read-only
+`/api/lighter-btc-research/status`, `/replay`, and `/config` expose the read-only
 paper state and authenticated condition edits. The config endpoint cannot arm
 orders. Exchange acknowledgement, reconciliation, real queue position, and
 actual funding settlement remain live-only checks and are labelled separately
 in the terminal.
+
+The original `/api/lighter-btc-scalp/*` routes remain as compatibility aliases.
 
 The collector is controlled by `LIGHTER_BTC_SCALP_CAPTURE_ENABLED` and defaults
 to enabled. Set it to `0` to keep the endpoint and replay UI available without
