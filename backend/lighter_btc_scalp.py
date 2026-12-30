@@ -1181,6 +1181,7 @@ class BinanceBookBuilder:
         self.asks: Dict[float, float] = {}
         self.last_update_id: Optional[int] = None
         self.synced = False
+        self.awaiting_first_event = False
         self.gap = False
 
     def apply_snapshot(self, last_update_id: int, bids: Iterable[Sequence[Any]], asks: Iterable[Sequence[Any]]) -> None:
@@ -1188,6 +1189,7 @@ class BinanceBookBuilder:
         self.asks = {float(price): float(size) for price, size in asks if float(size) > 0}
         self.last_update_id = int(last_update_id)
         self.synced = True
+        self.awaiting_first_event = True
         self.gap = False
 
     def apply_event(self, event: Mapping[str, Any]) -> bool:
@@ -1199,7 +1201,12 @@ class BinanceBookBuilder:
             return False
         if last <= self.last_update_id:
             return True
-        if not ((first <= self.last_update_id + 1 <= last) and (previous == self.last_update_id or previous == 0)):
+        first_event = self.awaiting_first_event
+        if not (first <= self.last_update_id + 1 <= last):
+            self.synced = False
+            self.gap = True
+            return False
+        if not first_event and previous not in {self.last_update_id, 0}:
             self.synced = False
             self.gap = True
             return False
@@ -1208,6 +1215,7 @@ class BinanceBookBuilder:
         for price, size in event.get("a", ()):
             self._apply(self.asks, price, size)
         self.last_update_id = last
+        self.awaiting_first_event = False
         return self._valid()
 
     @staticmethod
@@ -1405,12 +1413,11 @@ class BtcScalpCollector:
     async def _binance_loop(self) -> None:
         builder = BinanceBookBuilder()
         async with aiohttp.ClientSession() as session:
-            async with session.get(self.BINANCE_DEPTH, timeout=aiohttp.ClientTimeout(total=10)) as response:
-                response.raise_for_status()
-                snapshot = await response.json()
-            builder.apply_snapshot(snapshot["lastUpdateId"], snapshot.get("bids", ()), snapshot.get("asks", ()))
             async with session.ws_connect(self.BINANCE_WS, heartbeat=20) as ws:
                 self.runtime.set_venue_status("binance", connected=True, book_valid=True, last_error=None)
+                snapshot_task = asyncio.create_task(self._binance_snapshot(session))
+                pending: List[Tuple[Mapping[str, Any], Mapping[str, Any], int]] = []
+                snapshot_loaded = False
                 async for message in ws:
                     if self._stop.is_set():
                         return
@@ -1423,6 +1430,23 @@ class BtcScalpCollector:
                         if data.get("e") == "aggTrade":
                             self.runtime.record_raw_event("binance_trade", received_at_ms, raw)
                         continue
+                    if not snapshot_loaded:
+                        pending.append((data, raw, received_at_ms))
+                        if not snapshot_task.done():
+                            continue
+                        snapshot = snapshot_task.result()
+                        builder.apply_snapshot(snapshot["lastUpdateId"], snapshot.get("bids", ()), snapshot.get("asks", ()))
+                        snapshot_loaded = True
+                        for buffered_data, buffered_raw, buffered_received_at_ms in pending:
+                            valid = builder.apply_event(buffered_data)
+                            if not valid:
+                                self.runtime.set_venue_status("binance", connected=True, book_valid=False, last_error="depth sequence gap; waiting for snapshot")
+                                raise RuntimeError("Binance depth sequence gap")
+                            quote = builder.quote(buffered_received_at_ms, buffered_data.get("E"))
+                            if quote:
+                                await self._publish("binance", quote, buffered_raw)
+                        pending.clear()
+                        continue
                     valid = builder.apply_event(data)
                     if not valid:
                         self.runtime.set_venue_status("binance", connected=True, book_valid=False, last_error="depth sequence gap; waiting for snapshot")
@@ -1430,6 +1454,11 @@ class BtcScalpCollector:
                     quote = builder.quote(received_at_ms, data.get("E"))
                     if quote:
                         await self._publish("binance", quote, raw)
+
+    async def _binance_snapshot(self, session: aiohttp.ClientSession) -> Mapping[str, Any]:
+        async with session.get(self.BINANCE_DEPTH, timeout=aiohttp.ClientTimeout(total=10)) as response:
+            response.raise_for_status()
+            return await response.json()
 
     async def _bybit_loop(self) -> None:
         builder = BybitBookBuilder()

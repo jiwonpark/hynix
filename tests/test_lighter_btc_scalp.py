@@ -112,7 +112,9 @@ def test_runtime_config_persists_and_replay_is_explicitly_paper_only(tmp_path):
 def test_binance_and_bybit_builders_fail_closed_on_book_gaps():
     binance = BinanceBookBuilder()
     binance.apply_snapshot(10, [[100, 1]], [[101, 1]])
-    assert binance.apply_event({"U": 11, "u": 11, "pu": 10, "b": [[100, 2]], "a": []})
+    # The first buffered event may advertise a predecessor older than the
+    # snapshot; Binance's documented overlap rule is U <= lastId+1 <= u.
+    assert binance.apply_event({"U": 11, "u": 11, "pu": 9, "b": [[100, 2]], "a": []})
     assert not binance.apply_event({"U": 20, "u": 20, "pu": 19, "b": [], "a": []})
     assert binance.gap is True
 
