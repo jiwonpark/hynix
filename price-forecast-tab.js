@@ -34,6 +34,8 @@
     entry_direction_mode: "two_way",
     use_stop_loss: false,
     stop_loss_pct: 3.0,
+    use_take_profit: false,
+    take_profit_pct: 4.0,
     notional_usd: 200,
     leverage: 1.0,
     momentum_lookback: 6,
@@ -592,6 +594,8 @@
       entry_direction_mode: ["two_way", "long_only", "short_only"].includes(merged.entry_direction_mode) ? merged.entry_direction_mode : "two_way",
       use_stop_loss: Boolean(merged.use_stop_loss),
       stop_loss_pct: clamp(merged.stop_loss_pct ?? 3.0, 0.1, 50),
+      use_take_profit: Boolean(merged.use_take_profit),
+      take_profit_pct: clamp(merged.take_profit_pct ?? 4.0, 0.1, 100),
       notional_usd: clamp(merged.notional_usd ?? 200, 10, 5000),
       leverage: clamp(merged.leverage ?? 1.0, 1, 10),
       momentum_lookback: Math.round(clamp(merged.momentum_lookback, 2, 50)),
@@ -965,6 +969,8 @@
     const feeRate = Number(settings.cost_bps) / 10000.0;
     const useSl = Boolean(settings.use_stop_loss);
     const slFrac = Number(settings.stop_loss_pct) / 100.0;
+    const useTp = Boolean(settings.use_take_profit);
+    const tpFrac = Number(settings.take_profit_pct) / 100.0;
 
     const trades = [];
     const markers = [];
@@ -1058,6 +1064,21 @@
         }
         if (hitSl) {
           recordExit(exitPx, barTime, "stop_loss", "PAPER STOP EXIT");
+        }
+      }
+
+      if (openPos !== null && useTp) {
+        let hitTp = false;
+        let tpPx = barClose;
+        if (openPos.side > 0 && barHigh >= openPos.entry_price * (1.0 + tpFrac)) {
+          hitTp = true;
+          tpPx = openPos.entry_price * (1.0 + tpFrac);
+        } else if (openPos.side < 0 && barLow <= openPos.entry_price * (1.0 - tpFrac)) {
+          hitTp = true;
+          tpPx = openPos.entry_price * (1.0 - tpFrac);
+        }
+        if (hitTp) {
+          recordExit(tpPx, barTime, "take_profit", "PAPER TP EXIT");
         }
       }
 
@@ -1409,6 +1430,10 @@
               <label for="pfUseStopLoss"><input id="pfUseStopLoss" class="pfToggle" type="checkbox"${s.use_stop_loss ? " checked" : ""}> Stop %</label>
               <input id="pfStopLossPct" type="number" min="0.1" max="50" step="0.5" value="${s.stop_loss_pct}" style="width:58px;">
             </div>
+            <div class="pfField">
+              <label for="pfUseTakeProfit"><input id="pfUseTakeProfit" class="pfToggle" type="checkbox"${s.use_take_profit ? " checked" : ""}> TP %</label>
+              <input id="pfTakeProfitPct" type="number" min="0.1" max="100" step="0.5" value="${s.take_profit_pct}" style="width:58px;">
+            </div>
             <div class="pfField"><label for="pfHorizon">Forecast Bars</label><input id="pfHorizon" type="number" min="1" max="12" step="1" value="${s.horizon_bars}" style="width:56px;"></div>
             <div class="pfField"><label for="pfMinHoldBars">Min Hold Bars</label><input id="pfMinHoldBars" type="number" min="1" max="24" step="1" value="${s.min_hold_bars}" style="width:56px;"></div>
           </div>
@@ -1454,6 +1479,10 @@
               <div class="pfCondRow">
                 <div><strong>Intrabar Stop Loss</strong><div id="pfCondStopDetail" style="color:#64748b;font-size:10px;">Optional paper/live exit</div></div>
                 <span id="pfCondStopBadge" class="pfState off">OFF</span>
+              </div>
+              <div class="pfCondRow">
+                <div><strong>Intrabar Take Profit</strong><div id="pfCondTpDetail" style="color:#64748b;font-size:10px;">Optional paper/live exit</div></div>
+                <span id="pfCondTpBadge" class="pfState off">OFF</span>
               </div>
               <div style="font-size:10px;font-weight:900;color:#475569;margin-top:8px;">EXECUTION SAFEGUARDS</div>
               <div class="pfCondRow">
@@ -1678,7 +1707,7 @@
         "pfConfidence", "pfUseConfidenceGate", "pfUseDailyFilter", "pfDailyMaPeriod", "pfHoldSameDirection",
         "pfDirectionMode", "pfNeutralBps", "pfUseExpectedEdgeGate", "pfMinExpectedBps", "pfLambda", "pfCostBps",
         "pfUseCostAdjustedEdgeGate", "pfUncertaintySigma", "pfMinNetEdgeBps", "pfUseStopLoss",
-        "pfStopLossPct", "pfHorizon", "pfMinHoldBars", "pfNotional", "pfLeverage",
+        "pfStopLossPct", "pfUseTakeProfit", "pfTakeProfitPct", "pfHorizon", "pfMinHoldBars", "pfNotional", "pfLeverage",
         "pfMomentumLookback", "pfMacdFast", "pfMacdSlow", "pfMacdSignal", "pfRsiPeriod", "pfMaFast", "pfMaSlow", "pfMaSlope", "pfAtrPeriod",
       ];
       replayIds.forEach((id) => document.getElementById(id)?.addEventListener("change", () => this.onSettingsEdited()));
@@ -1731,6 +1760,8 @@
         cost_bps: val("pfCostBps", this.settings.cost_bps),
         use_stop_loss: chk("pfUseStopLoss", this.settings.use_stop_loss),
         stop_loss_pct: val("pfStopLossPct", this.settings.stop_loss_pct),
+        use_take_profit: chk("pfUseTakeProfit", this.settings.use_take_profit),
+        take_profit_pct: val("pfTakeProfitPct", this.settings.take_profit_pct),
         horizon_bars: val("pfHorizon", this.settings.horizon_bars),
         min_hold_bars: val("pfMinHoldBars", this.settings.min_hold_bars),
         momentum_lookback: val("pfMomentumLookback", this.settings.momentum_lookback),
@@ -1760,9 +1791,23 @@
       const prevVenue = this.settings.venue;
       const next = this.readControls();
       if (next.venue !== prevVenue) {
-        next.cost_bps = next.venue === "lighter" ? 0 : 10;
-        const costInput = document.getElementById("pfCostBps");
-        if (costInput) costInput.value = String(next.cost_bps);
+        const isLighter = next.venue === "lighter";
+        next.cost_bps = isLighter ? 0 : 10;
+        next.use_cost_adjusted_edge_gate = !isLighter;
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+        const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+        setVal("pfCostBps", next.cost_bps);
+        setChk("pfUseCostAdjustedEdgeGate", next.use_cost_adjusted_edge_gate);
+        if (isLighter) {
+          next.use_take_profit = true;
+          next.take_profit_pct = 4.0;
+          next.use_stop_loss = true;
+          next.stop_loss_pct = 3.0;
+          setChk("pfUseTakeProfit", true);
+          setVal("pfTakeProfitPct", next.take_profit_pct);
+          setChk("pfUseStopLoss", true);
+          setVal("pfStopLossPct", next.stop_loss_pct);
+        }
       }
       this.settings = next;
       this.saveSettings();
@@ -1829,7 +1874,11 @@
 
     async refreshStatus() {
       try {
-        const data = await apiGet("/api/forecast-trader/status");
+        const q = new URLSearchParams({
+          venue: this.settings.venue || "binance_futures",
+          symbol: this.settings.symbol || "ETHUSDT",
+        });
+        const data = await apiGet(`/api/forecast-trader/status?${q.toString()}`);
         this.statusPayload = data;
         this.botState = data.bot || null;
         this.errors.status = data.success ? null : (data.error || "Status unavailable");
@@ -1966,11 +2015,20 @@
 
       const isEnabled = Boolean(bot.enabled);
       const blocked = Boolean(bot.execution_blocked || bot.recovery_required);
-      const liveEligible = bot.live_eligible === true;
+      const liveEligible = (data.live_eligible ?? bot.live_eligible) === true;
+      const promoReason = data.promotion_reason !== undefined ? data.promotion_reason : bot.promotion_reason;
+      const activeVenue = data.venue || bot.venue;
+      const activeSymbol = data.symbol || bot.selected_symbol;
       const badge = document.getElementById("pfLiveBadge");
       if (badge) {
         badge.textContent = blocked ? "BLOCKED / RECONCILE" : isEnabled ? "LIVE · ARMED" : liveEligible ? "PAUSED · PAPER ONLY" : "PAPER · NOT PROMOTED";
         badge.className = `pfState ${blocked ? "err" : isEnabled ? "" : liveEligible ? "off" : "wait"}`;
+      }
+      const headerSub = document.getElementById("pfHeaderSub");
+      if (headerSub) {
+        headerSub.textContent = liveEligible && activeVenue === "lighter"
+          ? "Lighter DEX (0-fee) venue eligible · Binance Futures remains blocked (failed 20 bp 5-year gate)"
+          : "No Tab 11 setup currently passes the five-year robustness gate · paper results are exploratory";
       }
       const navPill = document.getElementById("navPillForecastTrader");
       if (navPill) {
@@ -1981,13 +2039,13 @@
       if (toggleBtn) {
         toggleBtn.textContent = isEnabled ? "⏸ Pause Live Bot" : liveEligible ? "▶ Start Live Bot" : "🔒 Live Blocked · Validation Failed";
         toggleBtn.className = `pfBtn ${isEnabled ? "pause" : "arm"} terminal-action-control`;
-        toggleBtn.title = liveEligible ? "" : (bot.promotion_reason || "Strategy has not passed the live promotion gate");
+        toggleBtn.title = liveEligible ? "" : (promoReason || "Strategy has not passed the live promotion gate");
       }
       const venuePill = document.getElementById("pfVenuePill");
-      if (venuePill) venuePill.textContent = `${acct?.venue_label || bot.venue} · ${bot.selected_symbol}`;
+      if (venuePill) venuePill.textContent = `${acct?.venue_label || activeVenue} · ${activeSymbol}`;
 
       const banner = document.getElementById("pfAlertBanner");
-      const warnText = data.conflict_message || bot.blocked_reason || (!acct?.authenticated && acct?.error) || bot.last_error || bot.promotion_reason;
+      const warnText = data.conflict_message || bot.blocked_reason || (!acct?.authenticated && acct?.error) || acct?.warning || bot.last_error || promoReason;
       if (banner) {
         if (warnText) {
           banner.style.display = "block";
@@ -2025,9 +2083,9 @@
         const p = selPos[0];
         const qty = Number(p.size ?? p.position_amt ?? 0);
         const side = p.side || (qty > 0 ? "LONG" : "SHORT");
-        openPosEl.textContent = `${side} ${Math.abs(qty).toFixed(4)} ${bot.selected_symbol}`;
+        openPosEl.textContent = `${side} ${Math.abs(qty).toFixed(4)} ${activeSymbol}`;
         openPosEl.style.color = side === "LONG" ? "#16a34a" : "#dc2626";
-        openPosSub.textContent = `Entry ${formatPrice(p.entry_price, bot.selected_symbol)} · $${Number(p.notional || 0).toFixed(2)}`;
+        openPosSub.textContent = `Entry ${formatPrice(p.entry_price, activeSymbol)} · $${Number(p.notional || 0).toFixed(2)}`;
         const upnl = Number(acct.unrealized_pnl || 0);
         uPnlEl.textContent = `${upnl >= 0 ? "+" : "-"}$${Math.abs(upnl).toFixed(2)}`;
         uPnlEl.style.color = upnl > 0 ? "#16a34a" : upnl < 0 ? "#dc2626" : "#0f172a";
@@ -2059,6 +2117,10 @@
           guardBadge.textContent = "UNAVAILABLE";
           guardBadge.className = "pfState wait";
           guardDetail.textContent = acct?.error || "Telemetry unavailable";
+        } else if (acct?.warning) {
+          guardBadge.textContent = "WAITING";
+          guardBadge.className = "pfState wait";
+          guardDetail.textContent = acct.warning;
         } else {
           guardBadge.textContent = "PASS";
           guardBadge.className = "pfState";
@@ -2084,6 +2146,8 @@
       const holdDetail = document.getElementById("pfCondHoldDetail");
       const stopBadge = document.getElementById("pfCondStopBadge");
       const stopDetail = document.getElementById("pfCondStopDetail");
+      const tpBadge = document.getElementById("pfCondTpBadge");
+      const tpDetail = document.getElementById("pfCondTpDetail");
       const costEdgeBadge = document.getElementById("pfCondCostEdgeBadge");
       const costEdgeDetail = document.getElementById("pfCondCostEdgeDetail");
       const promotionBadge = document.getElementById("pfCondPromotionBadge");
@@ -2151,10 +2215,16 @@
       }
 
       if (promotionBadge && promotionDetail) {
-        const eligible = this.botState?.live_eligible === true;
-        promotionBadge.textContent = eligible ? "PASS" : "WAITING";
+        const eligible = (this.statusPayload?.live_eligible ?? this.botState?.live_eligible) === true;
+        const promoStatus = this.statusPayload?.promotion_status || this.botState?.promotion_status || "RESEARCH_ONLY";
+        const promoReason = this.statusPayload?.promotion_reason !== undefined ? this.statusPayload.promotion_reason : this.botState?.promotion_reason;
+        promotionBadge.textContent = eligible ? (promoStatus === "LIGHTER_0FEE" ? "PASS (LIGHTER 0-FEE)" : "PASS") : "WAITING";
         promotionBadge.className = `pfState ${eligible ? "" : "wait"}`;
-        promotionDetail.textContent = eligible ? "Validated for authenticated live execution" : (this.botState?.promotion_reason || "Paper/replay only until the complete promotion gate passes");
+        promotionDetail.textContent = eligible
+          ? (promoStatus === "LIGHTER_0FEE"
+            ? "Lighter 0% fee venue eligible (5-yr 2bp & 22-mo Lighter candle audit); requires deposit & manual Start"
+            : "Validated for authenticated live execution")
+          : (promoReason || "Paper/replay only until the complete promotion gate passes");
       }
 
       const paperPos = this.replayPayload?.open_position;
@@ -2180,7 +2250,7 @@
         } else if (!paperPos) {
           stopBadge.textContent = "N/A";
           stopBadge.className = "pfState off";
-          stopDetail.textContent = `No paper position · threshold ${Number(this.settings.stop_loss_pct).toFixed(1)}%`;
+          stopDetail.textContent = `No paper position · threshold -${Number(this.settings.stop_loss_pct).toFixed(1)}%`;
         } else {
           const side = Number(paperPos.side);
           const ret = side * (Number(ev.close) / Number(paperPos.entry_price) - 1) * 100;
@@ -2188,6 +2258,24 @@
           stopBadge.textContent = hit ? "PASS (EXIT)" : "WAITING";
           stopBadge.className = `pfState ${hit ? "" : "wait"}`;
           stopDetail.textContent = `Completed-close move ${ret.toFixed(2)}% vs -${Number(this.settings.stop_loss_pct).toFixed(1)}% · replay also checks bar high/low`;
+        }
+      }
+      if (tpBadge && tpDetail) {
+        if (!this.settings.use_take_profit) {
+          tpBadge.textContent = "OFF";
+          tpBadge.className = "pfState off";
+          tpDetail.textContent = "Optional intrabar take profit disabled";
+        } else if (!paperPos) {
+          tpBadge.textContent = "N/A";
+          tpBadge.className = "pfState off";
+          tpDetail.textContent = `No paper position · target +${Number(this.settings.take_profit_pct).toFixed(1)}%`;
+        } else {
+          const side = Number(paperPos.side);
+          const ret = side * (Number(ev.close) / Number(paperPos.entry_price) - 1) * 100;
+          const hit = ret >= Number(this.settings.take_profit_pct);
+          tpBadge.textContent = hit ? "PASS (EXIT)" : "WAITING";
+          tpBadge.className = `pfState ${hit ? "" : "wait"}`;
+          tpDetail.textContent = `Completed-close move ${ret >= 0 ? "+" : ""}${ret.toFixed(2)}% vs +${Number(this.settings.take_profit_pct).toFixed(1)}% · SL checked first if both touch`;
         }
       }
 
@@ -2617,6 +2705,8 @@
         entry_direction_mode: s.entry_direction_mode,
         use_stop_loss: s.use_stop_loss,
         stop_loss_pct: s.stop_loss_pct,
+        use_take_profit: s.use_take_profit,
+        take_profit_pct: s.take_profit_pct,
         notional_usd: s.notional_usd,
         leverage: s.leverage,
         momentum_lookback: s.momentum_lookback,
@@ -2645,8 +2735,10 @@
       if (!this.ensureUnlocked()) return false;
       const currentlyEnabled = Boolean(this.botState?.enabled);
       const next = !currentlyEnabled;
-      if (next && this.botState?.live_eligible !== true) {
-        window.alert(this.botState?.promotion_reason || "Live execution is unavailable until the strategy passes promotion validation.");
+      const eligible = (this.statusPayload?.live_eligible ?? this.botState?.live_eligible) === true;
+      const promoReason = this.statusPayload?.promotion_reason !== undefined ? this.statusPayload.promotion_reason : this.botState?.promotion_reason;
+      if (next && !eligible) {
+        window.alert(promoReason || "Live execution is unavailable until the strategy passes promotion validation.");
         return false;
       }
       try {
@@ -2702,7 +2794,8 @@
         el.disabled = locked;
       });
       const toggle = document.getElementById("pfBtnToggleLive");
-      if (toggle && !this.botState?.enabled) toggle.disabled = locked || this.botState?.live_eligible !== true;
+      const eligible = (this.statusPayload?.live_eligible ?? this.botState?.live_eligible) === true;
+      if (toggle && !this.botState?.enabled) toggle.disabled = locked || !eligible;
     }
 
     setStatus(message, error = false) {

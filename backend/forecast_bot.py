@@ -59,12 +59,20 @@ class ForecastTraderBot:
 
     LIVE_PROMOTION_ELIGIBLE = False
     LIVE_PROMOTION_REASON = (
-        "Live entry is disabled: no Tab 11 policy passed the five-year chronological, "
-        "20 bp cost, and profit-factor promotion gate. Paper replay remains available."
+        "Live entry is disabled on Binance Futures: no Tab 11 policy passed the five-year chronological, "
+        "20 bp cost, and profit-factor promotion gate. Switch venue to Lighter DEX (0-Fee) or use paper replay."
     )
     GROSS_LEVERAGE_CAP = 2.0
     MARGIN_BUFFER_MULTIPLIER = 1.25
     MIN_MARGIN_BUFFER_USD = 10.0
+
+    def live_promotion_status(self, venue: Optional[str] = None) -> Tuple[bool, str, Optional[str]]:
+        active_venue = str(venue if venue is not None else self.state.get("venue", "")).lower()
+        if active_venue == "lighter":
+            return True, "LIGHTER_0FEE", None
+        if self.LIVE_PROMOTION_ELIGIBLE:
+            return True, "PASS", None
+        return False, "RESEARCH_ONLY", self.LIVE_PROMOTION_REASON
 
     DEFAULT_STATE: Dict[str, Any] = {
         "enabled": False,
@@ -92,6 +100,8 @@ class ForecastTraderBot:
         "entry_direction_mode": "two_way",
         "use_stop_loss": False,
         "stop_loss_pct": 3.0,
+        "use_take_profit": False,
+        "take_profit_pct": 4.0,
         "momentum_lookback": 6,
         "macd_fast": 12,
         "macd_slow": 26,
@@ -159,7 +169,8 @@ class ForecastTraderBot:
         merged["selected_symbol"] = canonical_symbol(merged["venue"], merged.get("selected_symbol", "ETHUSDT"))
         merged["tranches"] = list(saved.get("tranches") or [])
         merged["execution_history"] = list(saved.get("execution_history") or [])[-500:]
-        if not self.LIVE_PROMOTION_ELIGIBLE and not merged["tranches"]:
+        eligible, _, _ = self.live_promotion_status(merged["venue"])
+        if not eligible and not merged["tranches"]:
             merged["enabled"] = False
         self.state = merged
 
@@ -174,12 +185,12 @@ class ForecastTraderBot:
         blocked = bool(snap.get("execution_blocked") or snap.get("recovery_required") or snap.get("pending_order"))
         snap["execution_blocked"] = blocked
         snap["blocked_reason"] = (snap.get("blocked_reason") or snap.get("last_error")) if blocked else None
-        snap["can_execute_entry"] = bool(snap.get("enabled") and not blocked)
+        eligible, promo_status, promo_reason = self.live_promotion_status(snap.get("venue"))
+        snap["can_execute_entry"] = bool(snap.get("enabled") and not blocked and eligible)
         snap["can_execute_exit"] = bool(snap.get("enabled") and not snap.get("recovery_required") and not snap.get("pending_order"))
-        snap["live_eligible"] = bool(self.LIVE_PROMOTION_ELIGIBLE)
-        snap["promotion_status"] = "PASS" if self.LIVE_PROMOTION_ELIGIBLE else "RESEARCH_ONLY"
-        snap["promotion_reason"] = None if self.LIVE_PROMOTION_ELIGIBLE else self.LIVE_PROMOTION_REASON
-        snap["can_execute_entry"] = bool(snap["can_execute_entry"] and self.LIVE_PROMOTION_ELIGIBLE)
+        snap["live_eligible"] = bool(eligible)
+        snap["promotion_status"] = promo_status
+        snap["promotion_reason"] = promo_reason
         snap["history_event_count"] = len(snap["execution_history"])
         snap["effective_order_usd"] = round(float(snap.get("notional_usd", 200.0)) * float(snap.get("leverage", 1.0)), 2)
         return snap
@@ -197,6 +208,7 @@ class ForecastTraderBot:
             "use_cost_adjusted_edge_gate", "uncertainty_buffer_sigma", "min_net_edge_bps",
             "min_train_samples", "cost_bps", "use_daily_trend_filter", "daily_ma_period",
             "hold_same_direction", "entry_direction_mode", "use_stop_loss", "stop_loss_pct",
+            "use_take_profit", "take_profit_pct",
             "momentum_lookback", "macd_fast", "macd_slow", "macd_signal", "rsi_period",
             "ma_fast", "ma_slow", "ma_slope_lookback", "atr_period",
             "use_momentum", "use_macd", "use_rsi", "use_ma", "use_volatility",
@@ -240,6 +252,8 @@ class ForecastTraderBot:
             entry_direction_mode=parse_entry_direction_mode(norm["entry_direction_mode"]),
             use_stop_loss=norm["use_stop_loss"],
             stop_loss_pct=norm["stop_loss_pct"],
+            use_take_profit=norm["use_take_profit"],
+            take_profit_pct=norm["take_profit_pct"],
             momentum_lookback=norm["momentum_lookback"],
             macd_fast=norm["macd_fast"],
             macd_slow=norm["macd_slow"],
@@ -298,7 +312,7 @@ class ForecastTraderBot:
         symbol: str,
         interval: str,
         limit_main: int = 1350,
-        limit_daily: int = 120,
+        limit_daily: int = 280,
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         now_sec = time.time()
         if venue == "lighter":
@@ -367,9 +381,26 @@ class ForecastTraderBot:
             raise ValueError("Lighter client unavailable")
         lt_sym = to_lighter_symbol(symbol)
         market_id = LIGHTER_MARKETS[lt_sym]
-        account = dict(await self.lighter_client.account_status(fresh=True))
-        if not account.get("authenticated") or not account.get("execution_enabled"):
-            raise ValueError(account.get("message") or "Lighter execution signer unavailable")
+        if hasattr(self.lighter_client, "get_signer"):
+            signer = self.lighter_client.get_signer()
+            if signer is None:
+                raise ValueError("Lighter execution signer is not configured")
+            check_error = signer.check_client()
+            if check_error:
+                raise ValueError(f"Lighter execution signer invalid: {check_error}")
+        if hasattr(self.lighter_client, "_account_snapshot"):
+            raw_acc = await self.lighter_client._account_snapshot(fresh=True)
+            if not raw_acc:
+                raise ValueError("Lighter account snapshot unavailable")
+            account = dict(raw_acc)
+            collateral = float(account.get("collateral", 0.0) or 0.0)
+            account["authenticated"] = True
+            account["execution_enabled"] = collateral > 0
+        else:
+            account = dict(await self.lighter_client.account_status())
+            if not account.get("authenticated") or not account.get("execution_enabled"):
+                raise ValueError(account.get("message") or "Lighter execution signer unavailable")
+            collateral = float(account.get("collateral", 0.0) or 0.0)
         positions = account.get("positions") or []
         if isinstance(positions, dict):
             positions = list(positions.values())
@@ -388,7 +419,7 @@ class ForecastTraderBot:
             allocated += abs(float(pos.get("allocated_margin") or 0.0))
             if int(pos.get("market_id", -1)) == market_id:
                 selected_amt += qty if sign > 0 else -qty
-        collateral = float(account.get("collateral", 0.0) or 0.0)
+        account["collateral"] = collateral
         account["available_margin"] = max(0.0, collateral - allocated)
         return account, selected_amt, total_gross
 
@@ -457,11 +488,12 @@ class ForecastTraderBot:
                 self.state["blocked_reason"] = None
                 self._save()
                 return self.public_state()
-            if not self.LIVE_PROMOTION_ELIGIBLE:
-                raise ValueError(self.LIVE_PROMOTION_REASON)
+            venue = self.state["venue"]
+            eligible, _, promo_reason = self.live_promotion_status(venue)
+            if not eligible:
+                raise ValueError(promo_reason or self.LIVE_PROMOTION_REASON)
             if self.state["recovery_required"] or self.state["pending_order"]:
                 raise ValueError("Resolve execution recovery / pending order before enabling")
-            venue = self.state["venue"]
             symbol = self.state["selected_symbol"]
             conflict = self._check_bot_conflict(venue, symbol)
             if conflict:
@@ -501,21 +533,27 @@ class ForecastTraderBot:
         venue = pending["venue"]
         reduce_only = bool(pending["reduce_only"])
         side = int(pending["side"])
+        expected_qty = float(pending["qty"])
         if venue == "binance_futures":
             filled = float(order.get("executedQty", 0.0) or 0.0)
             fill_price = float(order.get("avgPrice", 0.0) or 0.0)
-            expected_qty = float(pending["qty"])
             if order.get("status") != "FILLED" or filled <= 0 or fill_price <= 0 or abs(filled - expected_qty) > max(1e-8, expected_qty * 0.0001):
                 raise ValueError("Binance order did not confirm complete fill")
             order_id = str(order.get("orderId", ""))
             fee_usd = None
+            now_sec = int(time.time())
         else:
-            filled = float(order.get("filled_qty") or pending["qty"])
-            fill_price = float(order.get("avg_price") or pending["price"])
-            order_id = str(order.get("order_index") or pending.get("client_order_index") or "")
-            fee_usd = 0.0
+            filled = float(order.get("filled_size", 0.0) or 0.0)
+            fill_price = float(order.get("fill_price", 0.0) or 0.0)
+            size_step = float(pending.get("size_step", 0.0) or 0.0)
+            tol = max(size_step / 2.0, expected_qty * 0.0001, 1e-8)
+            if not order.get("fill_confirmed") or filled <= 0 or fill_price <= 0 or abs(filled - expected_qty) > tol:
+                raise ValueError("Lighter order did not confirm complete fill")
+            order_id = str(pending.get("client_order_index") or order.get("client_order_index") or "")
+            fee_usd = float(order.get("fee_usd", 0.0) or 0.0)
+            fill_ms = int(order.get("fill_time_ms", 0) or 0)
+            now_sec = (fill_ms // 1000) if fill_ms > 0 else int(time.time())
 
-        now_sec = int(time.time())
         event = {
             "event": "EXIT" if reduce_only else "ENTRY",
             "venue": venue,
@@ -544,26 +582,31 @@ class ForecastTraderBot:
                 gross_pnl_usd=gross_pnl,
             )
             if venue == "lighter":
+                entry_fee = float(closed.get("fee_usd", 0.0) or 0.0)
+                exit_fee = float(fee_usd or 0.0)
+                net_pnl = gross_pnl - entry_fee - exit_fee
+                basis = filled * float(closed["price"])
                 event.update(
-                    net_pnl_usd=gross_pnl,
-                    entry_fee_usd=0.0,
-                    exit_fee_usd=0.0,
-                    round_trip_fee_usd=0.0,
-                    pnl_pct=(gross_pnl / (filled * float(closed["price"])) * 100.0) if filled * float(closed["price"]) > 0 else 0.0,
+                    net_pnl_usd=net_pnl,
+                    entry_fee_usd=entry_fee,
+                    exit_fee_usd=exit_fee,
+                    round_trip_fee_usd=entry_fee + exit_fee,
+                    pnl_pct=(net_pnl / basis * 100.0) if basis > 0 else 0.0,
                     pnl_authoritative=True,
-                    pnl_source="LIGHTER_ZERO_FEE",
+                    pnl_source="LIGHTER_FILLS",
                 )
         else:
-            self.state["tranches"].append(
-                {
-                    "side": side,
-                    "qty": filled,
-                    "price": fill_price,
-                    "order_id": order_id,
-                    "bar_time": pending.get("bar_time") or (now_sec // INTERVAL_SECONDS[self.state["strategy_interval"]] * INTERVAL_SECONDS[self.state["strategy_interval"]]),
-                    "time": now_sec,
-                }
-            )
+            tranche_row = {
+                "side": side,
+                "qty": filled,
+                "price": fill_price,
+                "order_id": order_id,
+                "bar_time": pending.get("bar_time") or (now_sec // INTERVAL_SECONDS[self.state["strategy_interval"]] * INTERVAL_SECONDS[self.state["strategy_interval"]]),
+                "time": now_sec,
+            }
+            if fee_usd is not None:
+                tranche_row["fee_usd"] = fee_usd
+            self.state["tranches"].append(tranche_row)
         self.state["execution_history"].append(event)
         self.state["execution_history"] = self.state["execution_history"][-500:]
         self.state.update(
@@ -712,6 +755,7 @@ class ForecastTraderBot:
                 "market_id": market_id,
                 "side": side,
                 "qty": qty,
+                "size_step": step,
                 "price": price,
                 "reduce_only": reduce_only,
                 "reason": reason,
@@ -726,6 +770,21 @@ class ForecastTraderBot:
                 )
                 return self._record_fill(res, pending)
             except Exception as exc:
+                message = str(exc)
+                definitive_preflight = isinstance(exc, ValueError) and (
+                    "order is below its minimum size" in message
+                    or "order size and reference price must be positive" in message
+                )
+                if definitive_preflight:
+                    self.state.update(
+                        pending_order=None,
+                        recovery_required=False,
+                        execution_blocked=False,
+                        blocked_reason=None,
+                        last_error=message,
+                    )
+                    self._save()
+                    raise
                 self.state.update(
                     recovery_required=True,
                     execution_blocked=True,
@@ -769,6 +828,14 @@ class ForecastTraderBot:
                         self._save()
                     else:
                         raise
+            elif pending and venue == "lighter" and hasattr(self.lighter_client, "execution_fill"):
+                fill = await self.lighter_client.execution_fill(
+                    int(pending["client_order_index"]),
+                    int(pending["market_id"]),
+                    float(pending["qty"]),
+                )
+                if fill.get("fill_confirmed"):
+                    self._record_fill(fill, pending)
             if venue == "lighter":
                 account, amount, _ = await self._lighter_account_and_position(symbol)
             else:
@@ -779,6 +846,9 @@ class ForecastTraderBot:
             elif not self.state["tranches"]:
                 # Adopt orphan position only cleanly via explicit flatten or manual align check
                 raise ValueError(f"Exchange still holds open {symbol} position ({amount:+.6f}); use Flatten or align manually")
+            else:
+                self._check_position(amount)
+                self.state["pending_order"] = None
             self.state.update(recovery_required=False, execution_blocked=False, blocked_reason=None, last_error=None)
             self._save()
             return self.public_state()
@@ -868,7 +938,7 @@ class ForecastTraderBot:
 
     async def _refresh_paused_evaluation(self, force: bool = False) -> None:
         now = time.monotonic()
-        if not force and now - self._last_paused_refresh_at < 30.0:
+        if not force and now - self._last_paused_refresh_at < 120.0:
             return
         self._last_paused_refresh_at = now
         try:
@@ -913,8 +983,10 @@ class ForecastTraderBot:
                 )
                 self._save()
 
-    async def _check_intrabar_stop(self) -> bool:
-        if not self.state.get("use_stop_loss") or not self.state["tranches"]:
+    async def _check_intrabar_tp_sl(self) -> bool:
+        use_sl = bool(self.state.get("use_stop_loss"))
+        use_tp = bool(self.state.get("use_take_profit"))
+        if (not use_sl and not use_tp) or not self.state["tranches"]:
             return False
         tranche = self.state["tranches"][-1]
         entry_px = float(tranche.get("price", 0.0) or 0.0)
@@ -922,6 +994,7 @@ class ForecastTraderBot:
             return False
         side = int(tranche["side"])
         sl_frac = float(self.state.get("stop_loss_pct", 3.0)) / 100.0
+        tp_frac = float(self.state.get("take_profit_pct", 4.0)) / 100.0
         symbol = self.state["selected_symbol"]
         if self.state["venue"] == "binance_futures":
             bid, ask = await self._book_binance(symbol, enforce_spread=False)
@@ -934,10 +1007,16 @@ class ForecastTraderBot:
         if not (mark_exit > 0):
             return False
         ret = side * (mark_exit / entry_px - 1.0)
-        if ret <= -sl_frac:
+        if use_sl and ret <= -sl_frac:
             await self._submit(-side, 0.0, reduce_only=True, reason="intrabar_stop_loss")
             return True
+        if use_tp and ret >= tp_frac:
+            await self._submit(-side, 0.0, reduce_only=True, reason="intrabar_take_profit")
+            return True
         return False
+
+    async def _check_intrabar_stop(self) -> bool:
+        return await self._check_intrabar_tp_sl()
 
     async def run_once(self) -> None:
         if not self.state["enabled"]:
@@ -956,7 +1035,7 @@ class ForecastTraderBot:
                 self._save()
                 return
             try:
-                if await self._check_intrabar_stop():
+                if await self._check_intrabar_tp_sl():
                     return
                 bars, d_bars = await self._fetch_candles_for_venue(venue, symbol, interval)
                 if not bars:
@@ -988,6 +1067,7 @@ class ForecastTraderBot:
 
                 open_tranche = self.state["tranches"][-1] if self.state["tranches"] else None
                 order_usd = float(self.state["notional_usd"]) * float(self.state["leverage"])
+                eligible, _, _ = self.live_promotion_status(venue)
 
                 if open_tranche is not None:
                     open_side = int(open_tranche["side"])
@@ -1007,10 +1087,10 @@ class ForecastTraderBot:
                             reason="opposite_signal_reversal" if reversing else "horizon_exit",
                             bar_time=last_candle,
                         )
-                        if reversing and self.LIVE_PROMOTION_ELIGIBLE and not self.state["tranches"]:
+                        if reversing and eligible and not self.state["tranches"]:
                             await self._submit(signal_side, order_usd, reduce_only=False, reason="reversal_entry", bar_time=last_candle)
                         return
-                elif self.LIVE_PROMOTION_ELIGIBLE and entry_allowed and signal_side != 0:
+                elif eligible and entry_allowed and signal_side != 0:
                     if time.time() - int(self.state.get("last_order_time", 0)) < int(self.state.get("min_seconds_between_orders", 60)):
                         return
                     await self._submit(signal_side, order_usd, reduce_only=False, reason="closed_bar_signal", bar_time=last_candle)

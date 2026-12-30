@@ -46,6 +46,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "entry_direction_mode": "two_way",
     "use_stop_loss": False,
     "stop_loss_pct": 3.0,
+    "use_take_profit": False,
+    "take_profit_pct": 4.0,
     "momentum_lookback": 6,
     "macd_fast": 12,
     "macd_slow": 26,
@@ -135,6 +137,8 @@ def normalize_settings(raw: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         "entry_direction_mode": parse_entry_direction_mode(merged.get("entry_direction_mode", "two_way")),
         "use_stop_loss": bool(merged.get("use_stop_loss", False)),
         "stop_loss_pct": _clamp(merged.get("stop_loss_pct", 3.0), 0.1, 50.0),
+        "use_take_profit": bool(merged.get("use_take_profit", False)),
+        "take_profit_pct": _clamp(merged.get("take_profit_pct", 4.0), 0.1, 100.0),
         "momentum_lookback": round(_clamp(merged["momentum_lookback"], 2, 50)),
         "macd_fast": round(_clamp(merged["macd_fast"], 2, 100)),
         "macd_slow": round(_clamp(merged["macd_slow"], 3, 200)),
@@ -1092,6 +1096,8 @@ def run_causal_replay(
     fee_rate = float(settings["cost_bps"]) / 10000.0
     use_sl = bool(settings["use_stop_loss"])
     sl_frac = float(settings["stop_loss_pct"]) / 100.0
+    use_tp = bool(settings["use_take_profit"])
+    tp_frac = float(settings["take_profit_pct"]) / 100.0
 
     trades: List[Dict[str, Any]] = []
     markers: List[Dict[str, Any]] = []
@@ -1186,6 +1192,15 @@ def run_causal_replay(
                 stop_px = open_pos["entry_price"] * (1.0 + sl_frac)
             if stop_px is not None:
                 record_exit(stop_px, bar_time, "stop_loss", "PAPER STOP EXIT")
+
+        if open_pos is not None and use_tp:
+            tp_px = None
+            if open_pos["side"] > 0 and bar_high >= open_pos["entry_price"] * (1.0 + tp_frac):
+                tp_px = open_pos["entry_price"] * (1.0 + tp_frac)
+            elif open_pos["side"] < 0 and bar_low <= open_pos["entry_price"] * (1.0 - tp_frac):
+                tp_px = open_pos["entry_price"] * (1.0 - tp_frac)
+            if tp_px is not None:
+                record_exit(tp_px, bar_time, "take_profit", "PAPER TP EXIT")
 
         # Include adverse intratrade marks in drawdown; realized P&L remains fill based.
         if open_pos is not None and peak > 0:

@@ -247,4 +247,20 @@ assert.match(liveVerifier, /statusPayload\?\.account\?\.stale\s*!==\s*true/,
 assert.match(liveVerifier, /!t\.forecast && diag\?\.seriesVisible/,
   "Tab 11 must not be routed through the unrelated MA-pivot hover verifier");
 
+// Take Profit control must affect replay trades while leaving independent entry_signals untouched
+const barsWithSpike = bars1350.map((b, idx) => (idx >= 1000 && idx < 1350 && idx % 3 === 0)
+  ? { ...b, high: b.open * 1.05, low: b.open * 0.999 }
+  : b);
+const repNoTp = forecast.runCausalReplayWithDaily(barsWithSpike, daily180, {
+  ...forecast.DEFAULT_SETTINGS, confidence_pct: 45, use_cost_adjusted_edge_gate: false, use_take_profit: false, use_stop_loss: false,
+}, { max_eval_bars: 360, notional_usd: 200, leverage: 1 });
+const repWithTp = forecast.runCausalReplayWithDaily(barsWithSpike, daily180, {
+  ...forecast.DEFAULT_SETTINGS, confidence_pct: 45, use_cost_adjusted_edge_gate: false, use_take_profit: true, take_profit_pct: 2.0, use_stop_loss: false,
+}, { max_eval_bars: 360, notional_usd: 200, leverage: 1 });
+assert.deepEqual(repNoTp.entry_signals, repWithTp.entry_signals, "take profit must never alter position-independent entry_signals");
+assert.ok(repWithTp.trades.some((t) => t.reason === "take_profit"), "enabled take profit must generate real take_profit exits in replay");
+assert.match(source, /id="pfUseTakeProfit"/, "UI must render a real Take Profit toggle");
+assert.match(source, /id="pfTakeProfitPct"/, "UI must render an adjustable Take Profit threshold");
+assert.match(source, /id="pfCondTpBadge"/, "UI must render an Intrabar Take Profit condition row");
+
 console.log(`Causal price forecast tab tests passed (V8 360x1000 replay=${replayMs}ms)`);

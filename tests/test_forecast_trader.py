@@ -488,6 +488,202 @@ class ForecastTraderTests(unittest.TestCase):
             resp = client.post(route, json={})
             self.assertEqual(resp.status_code, 401, f"{route} must require terminal authorization")
 
+    def test_lighter_venue_eligibility_fill_verification_tp_sl_and_reconcile(self):
+        class _FakeSigner:
+            def check_client(self):
+                return None
+
+        class _FakeLighterClient:
+            MAX_CLIENT_ORDER_INDEX = 10_000_000
+
+            def __init__(self):
+                self.execution_lock = asyncio.Lock()
+                self.collateral = 600.0
+                self.positions = []
+                self.bid = 50000.0
+                self.ask = 50002.0
+                self.confirm_next = True
+                self.saved_fills = {}
+                self.candles_4h = []
+                self.candles_1d = []
+
+            def get_signer(self):
+                return _FakeSigner()
+
+            async def _account_snapshot(self, *, fresh: bool = False):
+                return {"collateral": str(self.collateral), "positions": list(self.positions)}
+
+            async def market_detail(self, market_id: int, *, fresh: bool = False):
+                return {"supported_size_decimals": 5, "min_base_amount": "0.0002"}
+
+            async def order_book(self, market_id: int, limit: int = 20, *, fresh: bool = False):
+                return {"bids": [{"price": str(self.bid)}], "asks": [{"price": str(self.ask)}]}
+
+            async def candles(self, market_id: int, resolution: str, count: int, end_timestamp=None, *, fresh: bool = False):
+                return list(self.candles_1d if resolution == "1d" else self.candles_4h)
+
+            async def create_market_order(self, market_id, base_amount, reference_price, is_ask, *, reduce_only=False, client_order_index=None):
+                px = self.bid if is_ask else self.ask
+                signed = -float(base_amount) if is_ask else float(base_amount)
+                # Update simulated position even if confirmation is delayed (tests recovery!)
+                cur = next((p for p in self.positions if int(p["market_id"]) == market_id), None)
+                cur_signed = (float(cur["position"]) * int(cur["sign"])) if cur else 0.0
+                new_signed = cur_signed + signed
+                if abs(new_signed) <= 1e-8:
+                    self.positions = [p for p in self.positions if int(p["market_id"]) != market_id]
+                else:
+                    row = {
+                        "market_id": market_id,
+                        "position": str(abs(new_signed)),
+                        "sign": 1 if new_signed > 0 else -1,
+                        "avg_entry_price": str(px),
+                        "mark_price": str(px),
+                        "position_value": str(abs(new_signed) * px),
+                        "allocated_margin": str(abs(new_signed) * px / 5.0),
+                    }
+                    self.positions = [p for p in self.positions if int(p["market_id"]) != market_id] + [row]
+                fill = {
+                    "fill_confirmed": True,
+                    "filled_size": float(base_amount),
+                    "fill_price": px,
+                    "fee_usd": 0.0,
+                    "fill_time_ms": int(time.time() * 1000),
+                    "client_order_index": client_order_index,
+                }
+                self.saved_fills[int(client_order_index)] = fill
+                if not self.confirm_next:
+                    self.confirm_next = True
+                    return {"fill_confirmed": False, "client_order_index": client_order_index}
+                return fill
+
+            async def execution_fill(self, client_order_index: int, market_id: int, expected_size: float):
+                return self.saved_fills.get(int(client_order_index), {"fill_confirmed": False})
+
+        async def _scenario():
+            with tempfile.TemporaryDirectory() as tmpdir:
+                state_file = Path(tmpdir) / "lighter_state.json"
+                lighter = _FakeLighterClient()
+                bot = ForecastTraderBot(_FakeBinanceClient(), lighter_client=lighter, state_path=state_file)
+                # Binance remains blocked by default
+                self.assertEqual(bot.public_state()["promotion_status"], "RESEARCH_ONLY")
+                self.assertFalse(bot.public_state()["live_eligible"])
+
+                # Switch to Lighter 0-Fee with TP 4% / SL 3%
+                st = await bot.configure({
+                    "venue": "lighter",
+                    "selected_symbol": "BTCUSDT",
+                    "confidence_pct": 45.0,
+                    "use_cost_adjusted_edge_gate": False,
+                    "use_take_profit": True,
+                    "take_profit_pct": 4.0,
+                    "use_stop_loss": True,
+                    "stop_loss_pct": 3.0,
+                    "notional_usd": 200.0,
+                    "leverage": 1.0,
+                })
+                self.assertEqual(st["venue"], "lighter")
+                self.assertEqual(st["selected_symbol"], "BTC")
+                self.assertEqual(st["cost_bps"], 0.0)
+                self.assertTrue(st["use_take_profit"])
+                self.assertEqual(st["take_profit_pct"], 4.0)
+                self.assertTrue(st["live_eligible"])
+                self.assertEqual(st["promotion_status"], "LIGHTER_0FEE")
+
+                armed = await bot.toggle(True)
+                self.assertTrue(armed["enabled"])
+                self.assertTrue(armed["can_execute_entry"])
+
+                # Unconfirmed IOC fill must fail closed (no phantom tranche) and recover via reconcile()
+                lighter.confirm_next = False
+                with self.assertRaisesRegex(ValueError, "did not confirm complete fill"):
+                    await bot._submit(1, 200.0, reduce_only=False, reason="closed_bar_signal")
+                self.assertTrue(bot.state["recovery_required"])
+                self.assertEqual(len(bot.state["tranches"]), 0)
+                self.assertIsNotNone(bot.state["pending_order"])
+
+                rec = await bot.reconcile()
+                self.assertFalse(rec["recovery_required"])
+                self.assertEqual(len(rec["tranches"]), 1)
+                self.assertAlmostEqual(rec["tranches"][0]["price"], 50002.0)
+
+                # Intrabar TP (+4%) triggers live reduce-only exit on Lighter and records authoritative P&L
+                lighter.bid = 52100.0
+                lighter.ask = 52102.0
+                triggered = await bot._check_intrabar_tp_sl()
+                self.assertTrue(triggered)
+                self.assertEqual(len(bot.state["tranches"]), 0)
+                last_ev = bot.state["execution_history"][-1]
+                self.assertEqual(last_ev["event"], "EXIT")
+                self.assertEqual(last_ev["reason"], "intrabar_take_profit")
+                self.assertTrue(last_ev["pnl_authoritative"])
+                self.assertGreater(last_ev["net_pnl_usd"], 0.0)
+
+        asyncio.run(_scenario())
+
+    def test_python_js_take_profit_and_sl_first_tie_breaking(self):
+        bars = _synthetic_4h_bars(360)
+        # Inject wide intrabar swings on evaluation bars so TP and SL both trigger and tie-break gets tested
+        for i in range(250, 355, 4):
+            bars[i] = {**bars[i], "high": bars[i]["open"] * 1.03, "low": bars[i]["open"] * 0.995}
+        for i in range(252, 355, 8):
+            bars[i] = {**bars[i], "high": bars[i]["open"] * 1.04, "low": bars[i]["open"] * 0.96}
+        daily = _synthetic_1d_bars_from_4h(bars, bias="up")
+        cfg = {
+            "venue": "lighter",
+            "symbol": "BTCUSDT",
+            "interval": "4h",
+            "horizon_bars": 1,
+            "min_hold_bars": 1,
+            "neutral_bps": 8,
+            "confidence_pct": 44,
+            "use_confidence_gate": True,
+            "use_cost_adjusted_edge_gate": False,
+            "ridge_lambda": 400,
+            "train_window": 200,
+            "min_train_samples": 100,
+            "cost_bps": 0,
+            "use_daily_trend_filter": True,
+            "daily_ma_period": 20,
+            "hold_same_direction": True,
+            "use_stop_loss": True,
+            "stop_loss_pct": 2.0,
+            "use_take_profit": True,
+            "take_profit_pct": 2.0,
+            "notional_usd": 200.0,
+            "leverage": 1.0,
+        }
+        py_rep = causal_ridge.run_causal_replay(
+            bars, daily, cfg, notional_usd=200.0, leverage=1.0, max_eval_bars=120, initial_equity_usd=200.0,
+        )
+        py_no_tp = causal_ridge.run_causal_replay(
+            bars, daily, {**cfg, "use_take_profit": False, "use_stop_loss": False},
+            notional_usd=200.0, leverage=1.0, max_eval_bars=120, initial_equity_usd=200.0,
+        )
+        self.assertEqual(py_rep["entry_signals"], py_no_tp["entry_signals"], "TP/SL must never alter position-independent entry_signals")
+        self.assertTrue(any(t["reason"] == "take_profit" for t in py_rep["trades"]), "Expected at least one take_profit exit")
+        self.assertTrue(any(t["reason"] == "stop_loss" for t in py_rep["trades"]), "Expected conservative SL-first exit on wide bars")
+
+        script = (
+            "const f = require('./price-forecast-tab.js');"
+            "const p = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+            "const out = f.runCausalReplayWithDaily(p.bars, p.daily, p.settings, { notional_usd: 200, leverage: 1, max_eval_bars: 120, initial_equity_usd: 200 });"
+            "console.log(JSON.stringify(out));"
+        )
+        proc = subprocess.run(
+            ["node", "-e", script],
+            input=json.dumps({"bars": bars, "daily": daily, "settings": cfg}),
+            text=True,
+            capture_output=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            check=True,
+        )
+        js_rep = json.loads(proc.stdout.strip())
+        self.assertEqual(len(py_rep["trades"]), len(js_rep["trades"]))
+        for py_t, js_t in zip(py_rep["trades"], js_rep["trades"]):
+            self.assertEqual(py_t["reason"], js_t["reason"])
+            self.assertAlmostEqual(py_t["exit_price"], js_t["exit_price"], places=8)
+            self.assertAlmostEqual(py_t["net_pnl_usd"], js_t["net_pnl_usd"], places=8)
+
 
 if __name__ == "__main__":
     unittest.main()

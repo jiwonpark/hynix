@@ -2276,20 +2276,32 @@ async def flatten_crypto(request: Request) -> JSONResponse:
 
 
 @app.get("/api/forecast-trader/status")
-async def get_forecast_trader_status() -> Dict[str, Any]:
+async def get_forecast_trader_status(
+    venue: Optional[str] = None,
+    symbol: Optional[str] = None,
+) -> Dict[str, Any]:
     """Read-only authenticated account, live bot state, and conflict safety status for Tab 11."""
     try:
         try:
             bot = await asyncio.wait_for(forecast_bot.reconciled_public_state(), timeout=2.0)
         except Exception:
             bot = forecast_bot.public_state()
-        venue = bot["venue"]
-        symbol = bot["selected_symbol"]
-        conflict_message = _forecast_conflict_checker(venue, symbol)
+        active_venue = (
+            "lighter"
+            if str(venue).lower() == "lighter"
+            else ("binance_futures" if venue else bot["venue"])
+        )
+        active_symbol = (
+            forecast_canonical_symbol(active_venue, symbol)
+            if symbol
+            else forecast_canonical_symbol(active_venue, bot["selected_symbol"])
+        )
+        conflict_message = _forecast_conflict_checker(active_venue, active_symbol)
+        venue_live_eligible, venue_promo_status, venue_promo_reason = forecast_bot.live_promotion_status(active_venue)
         account_info: Dict[str, Any] = {
             "authenticated": False,
-            "venue_label": "Lighter DEX (0-Fee)" if venue == "lighter" else "Binance Futures",
-            "currency": "USDC" if venue == "lighter" else "USDT",
+            "venue_label": "Lighter DEX (0-Fee)" if active_venue == "lighter" else "Binance Futures",
+            "currency": "USDC" if active_venue == "lighter" else "USDT",
             "equity": None,
             "available_margin": None,
             "account_gross_notional": None,
@@ -2300,16 +2312,27 @@ async def get_forecast_trader_status() -> Dict[str, Any]:
             "stale": True,
             "updated_ms": None,
             "source": None,
+            "warning": None,
             "error": None,
         }
-        if venue == "lighter":
+        if active_venue == "lighter":
             snapshot = lighter_client.account_telemetry_snapshot()
-            if snapshot and snapshot.get("account"):
-                acc = snapshot["account"]
+            acc = snapshot.get("account") if snapshot else None
+            source_name = "LIGHTER_ACCOUNT_STREAM"
+            updated_ms = snapshot.get("updated_at_ms") if snapshot else None
+            if not acc:
+                try:
+                    acc = await asyncio.wait_for(lighter_client._account_snapshot(fresh=False), timeout=5.0)
+                    if acc:
+                        source_name = "LIGHTER_ACCOUNT_REST"
+                        updated_ms = int(time.time() * 1000)
+                except Exception as exc:
+                    account_info["error"] = f"Lighter account telemetry unavailable: {exc}"
+            if acc:
                 positions = acc.get("positions") or []
                 if isinstance(positions, dict):
                     positions = list(positions.values())
-                market_id = FORECAST_LIGHTER_MARKETS.get(forecast_lighter_symbol(symbol))
+                market_id = FORECAST_LIGHTER_MARKETS.get(forecast_lighter_symbol(active_symbol))
                 collateral = _lighter_finite_number(acc.get("collateral"), nonnegative=True)
                 allocated = 0.0
                 acct_gross = 0.0
@@ -2330,7 +2353,7 @@ async def get_forecast_trader_status() -> Dict[str, Any]:
                     pos_upnl = float(_lighter_finite_number(pos.get("unrealized_pnl")) or 0.0)
                     acct_gross += notional
                     item = {
-                        "symbol": pos.get("symbol") or symbol,
+                        "symbol": pos.get("symbol") or active_symbol,
                         "side": "LONG" if sign > 0 else "SHORT",
                         "sign": sign,
                         "size": qty,
@@ -2356,11 +2379,12 @@ async def get_forecast_trader_status() -> Dict[str, Any]:
                     positions=sel_positions,
                     other_positions=other_positions,
                     stale=False,
-                    updated_ms=snapshot.get("updated_at_ms"),
-                    source="LIGHTER_ACCOUNT_STREAM",
-                    error=None if (collateral or 0) > 1.0 else f"Lighter collateral ${(collateral or 0):.2f} USDC too low for orders",
+                    updated_ms=updated_ms,
+                    source=source_name,
+                    warning=None if (collateral or 0) > 1.0 else f"Lighter collateral ${(collateral or 0):.2f} USDC — deposit USDC before arming live orders",
+                    error=None,
                 )
-            else:
+            elif not account_info["error"]:
                 account_info["error"] = "Lighter account telemetry unavailable"
         else:
             telemetry = await binance_client.get_detailed_account_telemetry()
@@ -2381,7 +2405,7 @@ async def get_forecast_trader_status() -> Dict[str, Any]:
             if telemetry.get("authenticated"):
                 summary = telemetry.get("summary") or {}
                 positions = telemetry.get("positions") or []
-                sel_sym = forecast_binance_symbol(symbol)
+                sel_sym = forecast_binance_symbol(active_symbol)
                 sel_positions = []
                 other_positions = []
                 acct_gross = 0.0
@@ -2417,8 +2441,11 @@ async def get_forecast_trader_status() -> Dict[str, Any]:
 
         return {
             "success": True,
-            "venue": venue,
-            "symbol": symbol,
+            "venue": active_venue,
+            "symbol": active_symbol,
+            "live_eligible": venue_live_eligible,
+            "promotion_status": venue_promo_status,
+            "promotion_reason": venue_promo_reason,
             "bot": bot,
             "account": account_info,
             "conflict_message": conflict_message,
@@ -2468,7 +2495,7 @@ async def get_forecast_trader_candles(
                 raw_main = chunk + raw_main
                 first_t = int(chunk[0]["t"])
                 end_ms = (first_t if first_t > 10_000_000_000 else first_t * 1000) - 1
-            raw_daily = await lighter_client.candles(market_id, "1d", 180, fresh=False) if include_daily else []
+            raw_daily = await lighter_client.candles(market_id, "1d", 280, fresh=False) if include_daily else []
             by_time: Dict[int, Dict[str, Any]] = {}
             for row in raw_main or []:
                 t_raw = int(row["t"])
@@ -2487,7 +2514,7 @@ async def get_forecast_trader_candles(
             for attempt in range(2):
                 coros = [get_klines(sym, interval=interval_norm, limit=capped)]
                 if include_daily:
-                    coros.append(get_klines(sym, interval="1d", limit=180))
+                    coros.append(get_klines(sym, interval="1d", limit=280))
                 res_list = await asyncio.gather(*coros)
                 raw_main = res_list[0]
                 raw_daily = res_list[1] if include_daily else []
@@ -2611,6 +2638,8 @@ async def get_forecast_trader_replay(
     entry_direction_mode: str = "two_way",
     use_stop_loss: bool = False,
     stop_loss_pct: float = 3.0,
+    use_take_profit: bool = False,
+    take_profit_pct: float = 4.0,
     momentum_lookback: int = 6,
     macd_fast: int = 12,
     macd_slow: int = 26,
@@ -2658,6 +2687,8 @@ async def get_forecast_trader_replay(
             "entry_direction_mode": entry_direction_mode,
             "use_stop_loss": use_stop_loss,
             "stop_loss_pct": stop_loss_pct,
+            "use_take_profit": use_take_profit,
+            "take_profit_pct": take_profit_pct,
             "momentum_lookback": momentum_lookback,
             "macd_fast": macd_fast,
             "macd_slow": macd_slow,
@@ -2678,7 +2709,7 @@ async def get_forecast_trader_replay(
         cached = _forecast_replay_cache.get(cache_key)
         if cached and now - cached[0] < 60.0:
             return cached[1]
-        bars, d_bars = await forecast_bot._fetch_candles_for_venue(venue_norm, sym, interval_norm, limit_main=1350, limit_daily=180)
+        bars, d_bars = await forecast_bot._fetch_candles_for_venue(venue_norm, sym, interval_norm, limit_main=1350, limit_daily=280)
         result = await run_backtest_compute(
             run_causal_replay,
             bars,
