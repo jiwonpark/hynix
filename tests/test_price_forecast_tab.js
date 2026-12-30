@@ -262,5 +262,10 @@ assert.ok(repWithTp.trades.some((t) => t.reason === "take_profit"), "enabled tak
 assert.match(source, /id="pfUseTakeProfit"/, "UI must render a real Take Profit toggle");
 assert.match(source, /id="pfTakeProfitPct"/, "UI must render an adjustable Take Profit threshold");
 assert.match(source, /id="pfCondTpBadge"/, "UI must render an Intrabar Take Profit condition row");
+assert.match(source, /id="pfBacktestLink"[^>]*href="forecast-trader-yearly-replay\.html"/, "UI must link to the 5-year year-by-year backtest report");
+assert.match(source, /class="pfBtn pfArmHero/, "UI must feature a prominent hero Arm button");
+assert.match(source, /id="pfShowTrianglesToggle"/, "UI must provide a PnL triangles chart toggle");
+assert.match(source, /<details id="pfAdvancedDetails"/, "secondary strategy controls must collapse into a native details disclosure");
+assert.match(source, /if \(!this\.active \|\| this\.loading\) return;/, "polling must not overlap in-flight loads");
 
 console.log(`Causal price forecast tab tests passed (V8 360x1000 replay=${replayMs}ms)`);

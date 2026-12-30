@@ -5,7 +5,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const STORAGE_KEY = "skhynix_price_forecast_settings_v4";
+  const STORAGE_KEY = "skhynix_price_forecast_settings_v5";
   const INTERVAL_SECONDS = { "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400 };
   const FEATURE_GROUPS = ["momentum", "macd", "rsi", "ma", "volatility"];
   const API_TIMEOUT_MS = 25000;
@@ -52,6 +52,22 @@
     use_rsi: true,
     use_ma: true,
     use_volatility: true,
+  });
+
+  // Fresh Tab 11 UI defaults to Lighter DEX (0-Fee) with intrabar TP/SL enabled,
+  // while keeping DEFAULT_SETTINGS bit-identical to backend/causal_ridge.py.
+  const UI_INITIAL_SETTINGS = Object.freeze({
+    ...DEFAULT_SETTINGS,
+    venue: "lighter",
+    symbol: "ETHUSDT",
+    confidence_pct: 49,
+    cost_bps: 0,
+    use_cost_adjusted_edge_gate: false,
+    use_take_profit: true,
+    take_profit_pct: 4.0,
+    use_stop_loss: true,
+    stop_loss_pct: 3.0,
+    leverage: 1.0,
   });
 
   const clamp = (value, low, high) => Math.min(high, Math.max(low, Number(value)));
@@ -1225,6 +1241,7 @@
       this.rawExecutionMarkers = [];
       this.showActualMarkers = true;
       this.showVirtualMarkers = true;
+      this.showTradeTriangles = true;
       this.showSignalArrows = true;
       this.groupTradesAsRange = false;
       this.historyFilter = "all";
@@ -1244,9 +1261,13 @@
     }
 
     loadSettings() {
-      if (typeof localStorage === "undefined") return normalizeSettings();
-      try { return normalizeSettings(JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}")); }
-      catch (_) { return normalizeSettings(); }
+      if (typeof localStorage === "undefined") return normalizeSettings(UI_INITIAL_SETTINGS);
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        return saved ? normalizeSettings(JSON.parse(saved)) : normalizeSettings(UI_INITIAL_SETTINGS);
+      } catch (_) {
+        return normalizeSettings(UI_INITIAL_SETTINGS);
+      }
     }
 
     saveSettings() {
@@ -1272,81 +1293,141 @@
       const s = this.settings;
       container.innerHTML = `
         <style>
-          #tabContentPriceForecast { --pf-gap:var(--terminal-space-min, 6px); }
+          #tabContentPriceForecast { --pf-gap:var(--terminal-space-min, 8px); }
           #tabContentPriceForecast button { width:auto;height:auto;flex:0 0 auto; }
-          #tabContentPriceForecast .pfPanel { background:#fff;border:1px solid #dbe2e7;border-radius:10px;padding:12px;box-shadow:0 1px 3px rgba(15,23,42,.05); }
-          #tabContentPriceForecast .pfHeaderRow { display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px; }
-          #tabContentPriceForecast .pfActions { display:flex;gap:6px;flex-wrap:wrap;align-items:center; }
-          #tabContentPriceForecast .pfBtn { border-radius:6px;padding:6px 11px;font-size:11px;font-weight:800;cursor:pointer;border:1px solid #cbd5e1;background:#fff;color:#0f172a; }
+          #tabContentPriceForecast :where(a,button,select,input,summary):focus-visible { outline:2px solid #0284c7;outline-offset:2px; }
+          #tabContentPriceForecast .pfPanel { background:#fff;border:1px solid #dbe2e7;border-radius:10px;padding:12px 14px;box-shadow:0 1px 3px rgba(15,23,42,.05); }
+          #tabContentPriceForecast .pfHeaderRow { display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px; }
+          #tabContentPriceForecast .pfHeroLeft { display:flex;flex-direction:column;gap:6px;min-width:0; }
+          #tabContentPriceForecast .pfQuickBar { display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;margin-top:2px; }
+          #tabContentPriceForecast .pfQuickItem { display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:800;color:#475569;text-transform:uppercase;letter-spacing:.03em; }
+          #tabContentPriceForecast .pfHeroActions { display:flex;gap:8px;flex-wrap:wrap;align-items:center; }
+          #tabContentPriceForecast .pfBtn { border-radius:7px;padding:7px 12px;min-height:34px;font-size:11.5px;font-weight:800;cursor:pointer;border:1px solid #cbd5e1;background:#fff;color:#0f172a;display:inline-flex;align-items:center;justify-content:center;gap:5px;text-decoration:none;line-height:1.1;transition:background .15s,border-color .15s,transform .1s; }
+          #tabContentPriceForecast .pfBtn:hover:not(:disabled) { background:#f8fafc;border-color:#94a3b8; }
+          #tabContentPriceForecast .pfBtn:disabled { opacity:.58;cursor:not-allowed; }
           #tabContentPriceForecast .pfBtn.primary { background:#0284c7;border-color:#0284c7;color:#fff; }
-          #tabContentPriceForecast .pfBtn.arm { background:#059669;border-color:#059669;color:#fff; }
-          #tabContentPriceForecast .pfBtn.pause { background:#d97706;border-color:#d97706;color:#fff; }
+          #tabContentPriceForecast .pfBtn.primary:hover:not(:disabled) { background:#0369a1;border-color:#0369a1; }
+          #tabContentPriceForecast .pfBtn.arm { background:linear-gradient(180deg,#10b981,#059669);border-color:#047857;color:#fff;box-shadow:0 3px 10px rgba(5,150,105,.28); }
+          #tabContentPriceForecast .pfBtn.arm:hover:not(:disabled) { background:linear-gradient(180deg,#059669,#047857); }
+          #tabContentPriceForecast .pfBtn.pause { background:linear-gradient(180deg,#f59e0b,#d97706);border-color:#b45309;color:#fff;box-shadow:0 3px 10px rgba(217,119,6,.28); }
+          #tabContentPriceForecast .pfBtn.pause:hover:not(:disabled) { background:linear-gradient(180deg,#d97706,#b45309); }
+          #tabContentPriceForecast .pfBtn.blocked { background:#f1f5f9;border-color:#cbd5e1;color:#64748b;box-shadow:none; }
           #tabContentPriceForecast .pfBtn.danger { background:#dc2626;border-color:#dc2626;color:#fff; }
-          #tabContentPriceForecast .pfAcctGrid { display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--pf-gap);margin-bottom:8px; }
-          #tabContentPriceForecast .pfKpi { padding:9px;border:1px solid #e2e8f0;border-radius:7px;background:#f8fafc;min-width:0; }
-          #tabContentPriceForecast .pfKpi span { color:#64748b;font-size:9px;font-weight:800;text-transform:uppercase;display:block; }
-          #tabContentPriceForecast .pfKpi strong { color:#0f172a;font-size:15px;font-variant-numeric:tabular-nums;display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
-          #tabContentPriceForecast .pfKpi small { display:block;color:#64748b;font-size:9.5px;margin-top:2px; }
-          #tabContentPriceForecast .pfControls { display:flex;align-items:end;gap:var(--pf-gap);flex-wrap:wrap; }
+          #tabContentPriceForecast .pfBtn.backtest { background:#0f172a;border-color:#0f172a;color:#fff;min-height:44px;padding:9px 15px;font-size:12px;border-radius:9px; }
+          #tabContentPriceForecast .pfBtn.backtest:hover { background:#1e293b;border-color:#1e293b; }
+          #tabContentPriceForecast .pfBtn.pfArmHero { min-height:46px;min-width:196px;padding:10px 22px;font-size:14px;font-weight:900;border-radius:10px;letter-spacing:.01em; }
+          #tabContentPriceForecast .pfBtn.pfUnlockHero { min-height:44px;padding:9px 15px;font-size:12px;border-radius:9px; }
+          #tabContentPriceForecast .pfAcctGrid { display:grid;grid-template-columns:1.25fr repeat(4,minmax(0,1fr));gap:var(--pf-gap); }
+          #tabContentPriceForecast .pfKpi { padding:9px 11px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc;min-width:0; }
+          #tabContentPriceForecast .pfKpi.pos { border-color:#cbd5e1;background:#f8fafc; }
+          #tabContentPriceForecast .pfKpi.pos.has-open { border-color:#0284c7;background:#f0f9ff; }
+          #tabContentPriceForecast .pfKpi span { color:#64748b;font-size:9.5px;font-weight:800;text-transform:uppercase;letter-spacing:.03em;display:block; }
+          #tabContentPriceForecast .pfKpi strong { color:#0f172a;font-size:15.5px;font-variant-numeric:tabular-nums;display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+          #tabContentPriceForecast .pfKpi small { display:block;color:#64748b;font-size:10px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+          #tabContentPriceForecast .pfChartFooter { display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:7px; }
+          #tabContentPriceForecast .pfChartToggles { display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:11px;font-weight:700;color:#475569; }
+          #tabContentPriceForecast .pfChartToggles label { display:inline-flex;align-items:center;gap:5px;cursor:pointer; }
+          #tabContentPriceForecast .pfControls { display:flex;align-items:end;gap:var(--pf-gap);flex-wrap:wrap;margin-top:10px; }
           #tabContentPriceForecast .pfField { display:flex;flex-direction:column;gap:3px;min-width:72px; }
           #tabContentPriceForecast .pfField label { color:#64748b;font-size:9px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;display:flex;align-items:center;gap:4px; }
-          #tabContentPriceForecast :is(select,input[type=number],input[type=text]) { height:30px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;color:#0f172a;padding:0 7px;font-size:11px;font-weight:700; }
-          #tabContentPriceForecast .pfGrid { display:grid;grid-template-columns:minmax(0,1.72fr) minmax(290px,.82fr);gap:var(--pf-gap);margin-top:var(--pf-gap); }
+          #tabContentPriceForecast :is(select,input[type=number],input[type=text]) { height:32px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#0f172a;padding:0 8px;font-size:11.5px;font-weight:700; }
+          #tabContentPriceForecast .pfGrid { display:grid;grid-template-columns:minmax(0,1.45fr) minmax(260px,.85fr);gap:var(--pf-gap);margin-top:12px; }
           #tabContentPriceForecast .pfGrid > * { min-width:0;max-width:100%; }
-          #tabContentPriceForecast .pfCondRow { display:grid;grid-template-columns:minmax(100px,1fr) auto;gap:6px;padding:7px 0;border-bottom:1px solid #eef2f7;font-size:11px;align-items:center; }
+          #tabContentPriceForecast .pfSubCard { background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px; }
+          #tabContentPriceForecast .pfCondRow { display:grid;grid-template-columns:minmax(100px,1fr) auto;gap:6px;padding:7px 0;border-bottom:1px solid #e2e8f0;font-size:11px;align-items:center; }
           #tabContentPriceForecast .pfCondRow:last-child { border-bottom:0; }
-          #tabContentPriceForecast .pfState { padding:2px 7px;border-radius:999px;font-size:9px;font-weight:900;background:#dcfce7;color:#047857;display:inline-block;white-space:nowrap; }
+          #tabContentPriceForecast .pfState { padding:2px 8px;border-radius:999px;font-size:9.5px;font-weight:900;background:#dcfce7;color:#047857;display:inline-block;white-space:nowrap; }
           #tabContentPriceForecast .pfState.wait { background:#fef3c7;color:#92400e; }
           #tabContentPriceForecast .pfState.off { background:#f1f5f9;color:#64748b; }
           #tabContentPriceForecast .pfState.err { background:#fee2e2;color:#b91c1c; }
-          #tabContentPriceForecast .pfFeature { display:grid;grid-template-columns:auto minmax(80px,1fr) auto;align-items:center;gap:6px;padding:6px 0;border-bottom:1px solid #eef2f7;font-size:10.5px; }
+          #tabContentPriceForecast .pfFeature { display:grid;grid-template-columns:auto minmax(80px,1fr) auto;align-items:center;gap:6px;padding:6px 0;border-bottom:1px solid #e2e8f0;font-size:10.5px; }
           #tabContentPriceForecast .pfFeature:last-child { border-bottom:0; }
-          #tabContentPriceForecast .pfToggle { accent-color:#0284c7;width:14px;height:14px;cursor:pointer; }
-          #tabContentPriceForecast .pfStatusBar { font-size:10.5px;color:#475569;margin-top:6px;line-height:1.4; }
-          #tabContentPriceForecast .pfErrorBox { color:#b91c1c;background:#fef2f2;border:1px solid #fecaca;padding:7px 10px;border-radius:6px;font-size:11px;font-weight:700;margin-bottom:8px; }
-          #tabContentPriceForecast .pfWarnBox { color:#92400e;background:#fffbeb;border:1px solid #fde68a;padding:7px 10px;border-radius:6px;font-size:11px;font-weight:700;margin-bottom:8px; }
+          #tabContentPriceForecast .pfToggle { accent-color:#0284c7;width:15px;height:15px;cursor:pointer; }
+          #tabContentPriceForecast .pfStatusBar { font-size:10.5px;color:#475569;line-height:1.4; }
+          #tabContentPriceForecast .pfErrorBox { color:#b91c1c;background:#fef2f2;border:1px solid #fecaca;padding:7px 10px;border-radius:7px;font-size:11px;font-weight:700;margin-bottom:8px; }
+          #tabContentPriceForecast .pfWarnBox { color:#92400e;background:#fffbeb;border:1px solid #fde68a;padding:7px 10px;border-radius:7px;font-size:11px;font-weight:700;margin-bottom:8px; }
+          #tabContentPriceForecast .pfReplaySummary { display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--pf-gap);margin-bottom:8px; }
           #tabContentPriceForecast .pfTableWrap { overflow:auto;max-inline-size:100%;max-block-size:380px;container-type:inline-size;border:1px solid #e2e8f0;border-radius:8px;margin-top:8px; }
           #tabContentPriceForecast .pfTable { width:100%;border-collapse:separate;border-spacing:0;font-size:11px;font-variant-numeric:tabular-nums; }
           #tabContentPriceForecast .pfTable thead th { position:sticky;inset-block-start:0;z-index:2;background:#f8fafc;color:#475569;font-size:9.5px;font-weight:800;text-transform:uppercase;padding:8px 9px;border-bottom:1px solid #cbd5e1;text-align:left;white-space:nowrap; }
           #tabContentPriceForecast .pfTable tbody td { padding:8px 9px;border-bottom:1px solid #eef2f7;vertical-align:middle;white-space:nowrap; }
           #tabContentPriceForecast .pfTable tbody tr { cursor:pointer; }
           #tabContentPriceForecast .pfTable tbody tr:hover { background:#f8fafc; }
-          #tabContentPriceForecast .pfHistTabs { display:flex;gap:4px;flex-wrap:wrap; }
-          #tabContentPriceForecast .pfHistTab { border:1px solid #cbd5e1;background:#fff;color:#475569;border-radius:5px;padding:4px 9px;font-size:10.5px;font-weight:700;cursor:pointer; }
+          #tabContentPriceForecast .pfHistTabs { display:flex;gap:5px;flex-wrap:wrap; }
+          #tabContentPriceForecast .pfHistTab { border:1px solid #cbd5e1;background:#fff;color:#475569;border-radius:6px;padding:5px 10px;min-height:30px;font-size:10.5px;font-weight:700;cursor:pointer; }
           #tabContentPriceForecast .pfHistTab.active { background:#0f172a;color:#fff;border-color:#0f172a; }
+          #tabContentPriceForecast .pfAdvancedDetails { margin-top:var(--pf-gap);padding:0; }
+          #tabContentPriceForecast .pfDetailsSummary { cursor:pointer;padding:11px 14px;font-size:12px;font-weight:800;color:#334155;user-select:none;display:flex;align-items:center;gap:8px; }
+          #tabContentPriceForecast .pfAdvancedDetails[open] .pfDetailsSummary { border-bottom:1px solid #e2e8f0;background:#f8fafc;border-radius:10px 10px 0 0; }
+          #tabContentPriceForecast .pfDetailsBody { padding:12px 14px; }
           @media (max-width:980px) {
             #tabContentPriceForecast .pfGrid { display:block; }
             #tabContentPriceForecast .pfGrid > * + * { margin-top:var(--pf-gap); }
-            #tabContentPriceForecast .pfAcctGrid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+            #tabContentPriceForecast .pfAcctGrid, #tabContentPriceForecast .pfReplaySummary { grid-template-columns:repeat(2,minmax(0,1fr)); }
+            #tabContentPriceForecast .pfHeroActions { width:100%; }
+            #tabContentPriceForecast .pfBtn.pfArmHero { flex:1 1 200px; }
           }
           @media (max-width:560px) {
-            #tabContentPriceForecast .pfAcctGrid { grid-template-columns:1fr; }
+            #tabContentPriceForecast .pfAcctGrid, #tabContentPriceForecast .pfReplaySummary { grid-template-columns:1fr; }
           }
         </style>
 
-        <section class="pfPanel" aria-label="Causal Ridge and completed daily trend trading controls">
+        <section class="pfPanel" aria-label="4h Quant Trader controls and live position">
           <div class="pfHeaderRow">
-            <div>
+            <div class="pfHeroLeft">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <strong style="font-size:16px;color:#0f172a;">4h Quant Trader (Causal Ridge + Daily Trend)</strong>
+                <strong style="font-size:17px;color:#0f172a;">4h Quant Trader</strong>
                 <span id="pfLiveBadge" class="pfState off">SYNCING…</span>
-                <span id="pfVenuePill" style="background:#e0f2fe;color:#0369a1;border-radius:999px;padding:2px 8px;font-size:9.5px;font-weight:900;">BINANCE FUTURES</span>
+                <span id="pfVenuePill" style="background:#e0f2fe;color:#0369a1;border-radius:999px;padding:2px 9px;font-size:10px;font-weight:900;">${s.venue === "lighter" ? "LIGHTER DEX (0-FEE)" : "BINANCE FUTURES"} · ${s.symbol}</span>
               </div>
-              <small id="pfHeaderSub" style="color:#92400e;display:block;margin-top:2px;">No Tab 11 setup currently passes the five-year robustness gate · paper results are exploratory</small>
+              <small id="pfHeaderSub" style="color:#475569;display:block;">4h Causal Ridge + Completed 1d MA${s.daily_ma_period} · ${s.use_take_profit ? `TP +${s.take_profit_pct}%` : "No TP"} / ${s.use_stop_loss ? `SL -${s.stop_loss_pct}%` : "No SL"}</small>
+              <div class="pfQuickBar">
+                <label class="pfQuickItem" for="pfVenue">Venue
+                  <select id="pfVenue">
+                    <option value="lighter"${s.venue === "lighter" ? " selected" : ""}>Lighter DEX (0-Fee)</option>
+                    <option value="binance_futures"${s.venue === "binance_futures" ? " selected" : ""}>Binance Futures</option>
+                  </select>
+                </label>
+                <label class="pfQuickItem" for="pfSymbol">Market
+                  <select id="pfSymbol">
+                    <option value="ETHUSDT"${s.symbol === "ETHUSDT" ? " selected" : ""}>ETH (Perp)</option>
+                    <option value="BTCUSDT"${s.symbol === "BTCUSDT" ? " selected" : ""}>BTC (Perp)</option>
+                    <option value="SOLUSDT"${s.symbol === "SOLUSDT" ? " selected" : ""}>SOL (Perp)</option>
+                    <option value="DOGEUSDT"${s.symbol === "DOGEUSDT" ? " selected" : ""}>DOGE (Perp)</option>
+                    <option value="XRPUSDT"${s.symbol === "XRPUSDT" ? " selected" : ""}>XRP (Perp)</option>
+                  </select>
+                </label>
+                <label class="pfQuickItem" for="pfInterval">Candle
+                  <select id="pfInterval">
+                    <option value="4h"${s.interval === "4h" ? " selected" : ""}>4h</option>
+                    <option value="1h"${s.interval === "1h" ? " selected" : ""}>1h</option>
+                    <option value="15m"${s.interval === "15m" ? " selected" : ""}>15m</option>
+                    <option value="5m"${s.interval === "5m" ? " selected" : ""}>5m</option>
+                  </select>
+                </label>
+              </div>
             </div>
-            <div class="pfActions">
-              <button id="pfBtnUnlock" class="pfBtn primary" type="button" style="display:none;">🔒 Unlock Live Controls</button>
-              <button id="pfBtnToggleLive" class="pfBtn arm terminal-action-control" type="button">▶ Start Live Bot</button>
-              <button id="pfBtnSaveConfig" class="pfBtn primary terminal-action-control" type="button">💾 Save Strategy &amp; Size</button>
-              <button id="pfBtnReconcile" class="pfBtn terminal-action-control" type="button">⚖ Reconcile</button>
-              <button id="pfBtnFlatten" class="pfBtn danger terminal-action-control" type="button">🛑 Flatten</button>
-              <button id="pfRefresh" class="pfBtn" type="button">↻ Refresh</button>
+            <div class="pfHeroActions">
+              <button id="pfBtnUnlock" class="pfBtn primary pfUnlockHero" type="button" style="display:none;">🔒 Unlock</button>
+              <button id="pfBtnToggleLive" class="pfBtn pfArmHero arm terminal-action-control" type="button">▶ ARM LIVE BOT</button>
+              <a id="pfBacktestLink" class="pfBtn backtest" href="forecast-trader-yearly-replay.html" target="_blank" rel="noopener">📊 5-Year Backtest (2022–2026) ↗</a>
+              <button id="pfRefresh" class="pfBtn" type="button" style="min-height:44px;padding:0 13px;" aria-label="Refresh live data" title="Refresh live data">↻</button>
             </div>
           </div>
 
           <div id="pfAlertBanner" style="display:none;"></div>
 
           <div class="pfAcctGrid">
+            <div class="pfKpi pos" id="pfPosCard">
+              <span>Current Position</span>
+              <strong id="pfOpenPos">0 Open (Flat)</strong>
+              <small id="pfOpenPosSub">No bot-owned tranche</small>
+            </div>
+            <div class="pfKpi">
+              <span>Unrealized PnL</span>
+              <strong id="pfUnrealizedPnl">—</strong>
+              <small id="pfLastBotAction">Bot action: —</small>
+            </div>
             <div class="pfKpi">
               <span>Account Equity</span>
               <strong id="pfAcctEquity">—</strong>
@@ -1358,187 +1439,57 @@
               <small id="pfAcctExposure">Gross: —</small>
             </div>
             <div class="pfKpi">
-              <span>Selected Position</span>
-              <strong id="pfOpenPos">0 Open (Flat)</strong>
-              <small id="pfOpenPosSub">No bot-owned tranche</small>
-            </div>
-            <div class="pfKpi">
-              <span>Unrealized PnL</span>
-              <strong id="pfUnrealizedPnl">—</strong>
-              <small id="pfLastBotAction">Bot action: —</small>
-            </div>
-            <div class="pfKpi">
-              <span>Verified Bot Realized PnL</span>
+              <span>Verified Realized PnL</span>
               <strong id="pfRealizedPnl">—</strong>
               <small id="pfRealizedCount">0 verified exits</small>
             </div>
           </div>
+        </section>
 
-          <div class="pfControls">
-            <div class="pfField">
-              <label for="pfVenue">Venue</label>
-              <select id="pfVenue">
-                <option value="binance_futures"${s.venue === "binance_futures" ? " selected" : ""}>Binance Futures</option>
-                <option value="lighter"${s.venue === "lighter" ? " selected" : ""}>Lighter DEX (0-Fee)</option>
-              </select>
+        <section class="pfPanel collapsible-section" id="pfChartPanel" style="margin-top:var(--pf-gap);" aria-label="Candlestick chart with paired paper and actual trades">
+          <div id="pfExecutionChartFrame"></div>
+          <div class="pfChartFooter">
+            <div id="pfChartStatus" class="pfStatusBar">Loading completed candles &amp; trades…</div>
+            <div class="pfChartToggles">
+              <label for="pfShowTrianglesToggle"><input id="pfShowTrianglesToggle" class="pfToggle" type="checkbox" checked> PnL triangles</label>
+              <label for="pfShowSignalsToggle"><input id="pfShowSignalsToggle" class="pfToggle" type="checkbox" checked> Signal arrows</label>
             </div>
-            <div class="pfField">
-              <label for="pfSymbol">Symbol</label>
-              <select id="pfSymbol">
-                <option value="ETHUSDT"${s.symbol === "ETHUSDT" ? " selected" : ""}>ETH (Perp)</option>
-                <option value="BTCUSDT"${s.symbol === "BTCUSDT" ? " selected" : ""}>BTC (Perp)</option>
-                <option value="SOLUSDT"${s.symbol === "SOLUSDT" ? " selected" : ""}>SOL (Perp)</option>
-                <option value="DOGEUSDT"${s.symbol === "DOGEUSDT" ? " selected" : ""}>DOGE (Perp)</option>
-                <option value="XRPUSDT"${s.symbol === "XRPUSDT" ? " selected" : ""}>XRP (Perp)</option>
-              </select>
-            </div>
-            <div class="pfField">
-              <label for="pfInterval">Candle</label>
-              <select id="pfInterval">
-                <option value="4h"${s.interval === "4h" ? " selected" : ""}>4h (Live Default)</option>
-                <option value="1h"${s.interval === "1h" ? " selected" : ""}>1h</option>
-                <option value="15m"${s.interval === "15m" ? " selected" : ""}>15m</option>
-                <option value="5m"${s.interval === "5m" ? " selected" : ""}>5m</option>
-              </select>
-            </div>
-            <div class="pfField"><label for="pfNotional">Notional ($)</label><input id="pfNotional" type="number" min="10" max="5000" step="10" value="${s.notional_usd}" style="width:76px;"></div>
-            <div class="pfField"><label for="pfLeverage">Lev (x)</label><input id="pfLeverage" type="number" min="1" max="10" step="0.5" value="${s.leverage}" style="width:58px;"></div>
-            <div class="pfField"><label for="pfConfidence"><input id="pfUseConfidenceGate" class="pfToggle" type="checkbox"${s.use_confidence_gate ? " checked" : ""}> Min Conf %</label><input id="pfConfidence" type="number" min="0" max="100" step="1" value="${s.confidence_pct}" style="width:68px;"></div>
-            <div class="pfField">
-              <label for="pfUseDailyFilter"><input id="pfUseDailyFilter" class="pfToggle" type="checkbox"${s.use_daily_trend_filter ? " checked" : ""}> 1d MA</label>
-              <input id="pfDailyMaPeriod" type="number" min="2" max="200" step="1" value="${s.daily_ma_period}" style="width:64px;">
-            </div>
-            <div class="pfField" style="min-width:82px;">
-              <span style="color:#64748b;font-size:9px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;">Hold Streaks</span>
-              <label for="pfHoldSameDirection" style="height:30px;padding:0 8px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;color:#0f172a;font-size:11px;font-weight:700;text-transform:none;letter-spacing:0;cursor:pointer;margin:0;"><input id="pfHoldSameDirection" class="pfToggle" type="checkbox"${s.hold_same_direction ? " checked" : ""}> Hold</label>
-            </div>
-            <div class="pfField">
-              <label for="pfDirectionMode">Direction</label>
-              <select id="pfDirectionMode" style="width:116px;">
-                <option value="two_way"${s.entry_direction_mode === "two_way" ? " selected" : ""}>Two-Way (L+S)</option>
-                <option value="long_only"${s.entry_direction_mode === "long_only" ? " selected" : ""}>Long Only</option>
-                <option value="short_only"${s.entry_direction_mode === "short_only" ? " selected" : ""}>Short Only</option>
-              </select>
-            </div>
-            <div class="pfField"><label for="pfNeutralBps">Class Band ±bp</label><input id="pfNeutralBps" type="number" min="0" max="500" step="1" value="${s.neutral_bps}" style="width:64px;"></div>
-            <div class="pfField"><label for="pfMinExpectedBps"><input id="pfUseExpectedEdgeGate" class="pfToggle" type="checkbox"${s.use_expected_edge_gate ? " checked" : ""}> Min Edge bp</label><input id="pfMinExpectedBps" type="number" min="0" max="500" step="1" value="${s.min_expected_bps}" style="width:64px;"></div>
-            <div class="pfField"><label for="pfLambda">Ridge λ</label><input id="pfLambda" type="number" min="0.0001" max="10000" step="10" value="${s.ridge_lambda}" style="width:68px;"></div>
-            <div class="pfField"><label for="pfCostBps">Round-trip Cost bp</label><input id="pfCostBps" type="number" min="0" max="500" step="1" value="${s.cost_bps}" style="width:64px;"></div>
-            <div class="pfField"><label for="pfUncertaintySigma"><input id="pfUseCostAdjustedEdgeGate" class="pfToggle" type="checkbox"${s.use_cost_adjusted_edge_gate ? " checked" : ""}> Cost + σ Gate</label><input id="pfUncertaintySigma" type="number" min="0" max="3" step="0.05" value="${s.uncertainty_buffer_sigma}" style="width:64px;"></div>
-            <div class="pfField"><label for="pfMinNetEdgeBps">Min Net Edge bp</label><input id="pfMinNetEdgeBps" type="number" min="0" max="500" step="1" value="${s.min_net_edge_bps}" style="width:64px;"></div>
-            <div class="pfField">
-              <label for="pfUseStopLoss"><input id="pfUseStopLoss" class="pfToggle" type="checkbox"${s.use_stop_loss ? " checked" : ""}> Stop %</label>
-              <input id="pfStopLossPct" type="number" min="0.1" max="50" step="0.5" value="${s.stop_loss_pct}" style="width:58px;">
-            </div>
-            <div class="pfField">
-              <label for="pfUseTakeProfit"><input id="pfUseTakeProfit" class="pfToggle" type="checkbox"${s.use_take_profit ? " checked" : ""}> TP %</label>
-              <input id="pfTakeProfitPct" type="number" min="0.1" max="100" step="0.5" value="${s.take_profit_pct}" style="width:58px;">
-            </div>
-            <div class="pfField"><label for="pfHorizon">Forecast Bars</label><input id="pfHorizon" type="number" min="1" max="12" step="1" value="${s.horizon_bars}" style="width:56px;"></div>
-            <div class="pfField"><label for="pfMinHoldBars">Min Hold Bars</label><input id="pfMinHoldBars" type="number" min="1" max="24" step="1" value="${s.min_hold_bars}" style="width:56px;"></div>
-          </div>
-          <div style="display:flex;gap:12px;margin-top:7px;font-size:10px;color:#475569;flex-wrap:wrap;align-items:center;">
-            <span><strong>Execution Safeguards (Always Active):</strong> Cross-bot collision lock · Account leverage cap ≤ 2.0x · Margin buffer ≥ 125% · Spread ≤ 15 bp · Completed candle freshness</span>
-            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input id="pfShowSignalsToggle" class="pfToggle" type="checkbox" checked> Show independent entry signal arrows</label>
           </div>
         </section>
 
-        <div class="pfGrid">
-          <section class="pfPanel collapsible-section" id="pfChartPanel">
-            <div id="pfExecutionChartFrame"></div>
-            <div id="pfChartStatus" class="pfStatusBar">Loading completed candles &amp; trades…</div>
-          </section>
-
-          <div style="display:flex;flex-direction:column;gap:var(--pf-gap);">
-            <section class="pfPanel" aria-label="Live and Paper Strategy Conditions">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
-                <strong>Entry Conditions &amp; 1d Regime</strong>
-                <span id="pfEvalStatusBadge" class="pfState off">WAITING</span>
-              </div>
-              <div class="pfCondRow">
-                <div><strong>1. 1d MA Trend Filter</strong><div id="pfCondDailyDetail" style="color:#64748b;font-size:10px;">Awaiting completed 1d bar</div></div>
-                <span id="pfCondDailyBadge" class="pfState off">WAITING</span>
-              </div>
-              <div class="pfCondRow">
-                <div><strong>2. Min Confidence Gate</strong><div id="pfCondConfDetail" style="color:#64748b;font-size:10px;">Awaiting completed 4h bar</div></div>
-                <span id="pfCondConfBadge" class="pfState off">WAITING</span>
-              </div>
-              <div class="pfCondRow">
-                <div><strong>3. Expected Return Edge</strong><div id="pfCondEdgeDetail" style="color:#64748b;font-size:10px;">Optional |expected| minimum</div></div>
-                <span id="pfCondEdgeBadge" class="pfState off">WAITING</span>
-              </div>
-              <div class="pfCondRow">
-                <div><strong>4. Cost + Residual Uncertainty</strong><div id="pfCondCostEdgeDetail" style="color:#64748b;font-size:10px;">|forecast| must cover round-trip cost, σ buffer, and minimum net edge</div></div>
-                <span id="pfCondCostEdgeBadge" class="pfState off">WAITING</span>
-              </div>
-              <div style="font-size:10px;font-weight:900;color:#475569;margin-top:8px;">EXIT CONDITIONS</div>
-              <div class="pfCondRow">
-                <div><strong>Minimum Hold + Signal Streak</strong><div id="pfCondHoldDetail" style="color:#64748b;font-size:10px;">Awaiting paper position</div></div>
-                <span id="pfCondHoldBadge" class="pfState off">N/A</span>
-              </div>
-              <div class="pfCondRow">
-                <div><strong>Intrabar Stop Loss</strong><div id="pfCondStopDetail" style="color:#64748b;font-size:10px;">Optional paper/live exit</div></div>
-                <span id="pfCondStopBadge" class="pfState off">OFF</span>
-              </div>
-              <div class="pfCondRow">
-                <div><strong>Intrabar Take Profit</strong><div id="pfCondTpDetail" style="color:#64748b;font-size:10px;">Optional paper/live exit</div></div>
-                <span id="pfCondTpBadge" class="pfState off">OFF</span>
-              </div>
-              <div style="font-size:10px;font-weight:900;color:#475569;margin-top:8px;">EXECUTION SAFEGUARDS</div>
-              <div class="pfCondRow">
-                <div><strong>Account + Order Safety</strong><div id="pfCondGuardDetail" style="color:#64748b;font-size:10px;">Collision · Margin · Spread</div></div>
-                <span id="pfCondGuardBadge" class="pfState off">CHECKING</span>
-              </div>
-              <div class="pfCondRow">
-                <div><strong>Live Promotion Gate</strong><div id="pfCondPromotionDetail" style="color:#64748b;font-size:10px;">Requires five-year chronological and forward-paper validation</div></div>
-                <span id="pfCondPromotionBadge" class="pfState wait">WAITING</span>
-              </div>
-              <div id="pfEvalSource" class="pfStatusBar">Source: awaiting completed candle.</div>
-            </section>
-
-            <section class="pfPanel" aria-label="Causal Ridge Input Switches">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:2px;">
-                <strong>Ridge Model Inputs</strong>
-                <small style="color:#64748b;">Refits replay · Save updates bot</small>
-              </div>
-              ${this.featureRowsMarkup(s)}
-            </section>
-          </div>
-        </div>
-
-        <section class="pfPanel" style="margin-top:var(--pf-gap);" aria-label="Historical Trades">
-          <div class="pfHeaderRow" style="margin-bottom:6px;">
+        <section class="pfPanel" style="margin-top:var(--pf-gap);" aria-label="Trade History">
+          <div class="pfHeaderRow" style="margin-bottom:8px;">
             <div>
-              <strong style="font-size:14px;color:#0f172a;">Historical Trades (Actual Fills &amp; Causal Replay)</strong>
-              <small id="pfHistSubtitle" style="display:block;color:#64748b;margin-top:2px;">Click any row to highlight its paired trade rectangle on the chart · Hover chart markers for P&amp;L</small>
+              <strong style="font-size:14.5px;color:#0f172a;">Trade History</strong>
+              <small id="pfHistSubtitle" style="display:block;color:#64748b;margin-top:2px;">Actual exchange fills &amp; paper replay · click any row to zoom its PnL triangle on the chart</small>
             </div>
-            <div class="pfHistTabs" role="tablist" aria-label="Trade source filter">
-              <button type="button" class="pfHistTab active" data-hist-filter="all">All Trades</button>
-              <button type="button" class="pfHistTab" data-hist-filter="actual">Actual Exchange Fills</button>
-              <button type="button" class="pfHistTab" data-hist-filter="virtual">Paper Replay</button>
+            <div class="pfHistTabs" role="group" aria-label="Trade source filter">
+              <button type="button" class="pfHistTab active" data-hist-filter="all" aria-pressed="true">All</button>
+              <button type="button" class="pfHistTab" data-hist-filter="actual" aria-pressed="false">Actual</button>
+              <button type="button" class="pfHistTab" data-hist-filter="virtual" aria-pressed="false">Paper</button>
             </div>
           </div>
 
-          <div class="pfAcctGrid" style="margin-bottom:6px;">
-            <div class="pfKpi"><span>Replay Trades</span><strong id="pfSumTrades">—</strong></div>
+          <div class="pfReplaySummary">
+            <div class="pfKpi"><span>Paper Trades</span><strong id="pfSumTrades">—</strong></div>
             <div class="pfKpi"><span>Win Rate</span><strong id="pfSumWin">—</strong></div>
             <div class="pfKpi"><span>Paper Net Return</span><strong id="pfSumReturn">—</strong></div>
             <div class="pfKpi"><span>Max Drawdown</span><strong id="pfSumMaxDD">—</strong></div>
             <div class="pfKpi"><span>Worst Single Trade</span><strong id="pfSumWorst">—</strong></div>
           </div>
 
-          <div tabindex="0" role="region" aria-label="Historical Trades Table" class="pfTableWrap">
+          <div tabindex="0" role="region" aria-label="Trade History Table" class="pfTableWrap">
             <table class="pfTable">
               <thead>
                 <tr>
-                  <th>Time (KST)</th>
-                  <th>Source / Event</th>
-                  <th>Direction</th>
-                  <th>Symbol / Size</th>
-                  <th>Entry → Exit</th>
-                  <th>Fee</th>
-                  <th>Realized PnL</th>
-                  <th>Status</th>
+                  <th scope="col">Time (KST)</th>
+                  <th scope="col">Source / Event</th>
+                  <th scope="col">Direction</th>
+                  <th scope="col">Symbol / Size</th>
+                  <th scope="col">Entry → Exit</th>
+                  <th scope="col">Fee</th>
+                  <th scope="col">Realized PnL</th>
+                  <th scope="col">Status</th>
                 </tr>
               </thead>
               <tbody id="pfHistoryBody">
@@ -1547,6 +1498,114 @@
             </table>
           </div>
         </section>
+
+        <details id="pfAdvancedDetails" class="pfPanel pfAdvancedDetails">
+          <summary class="pfDetailsSummary">⚙ Strategy Settings, TP/SL, Live Conditions &amp; Safeguards</summary>
+          <div class="pfDetailsBody">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <button id="pfBtnSaveConfig" class="pfBtn primary terminal-action-control" type="button">💾 Save Strategy &amp; Size</button>
+                <button id="pfBtnReconcile" class="pfBtn terminal-action-control" type="button">⚖ Reconcile</button>
+                <button id="pfBtnFlatten" class="pfBtn danger terminal-action-control" type="button">🛑 Flatten</button>
+              </div>
+              <span style="font-size:10.5px;color:#475569;"><strong>Execution Safeguards (Always Active):</strong> Cross-bot collision lock · Account leverage cap ≤ 2.0x · Margin buffer ≥ 125% · Spread ≤ 15 bp · Completed candle freshness</span>
+            </div>
+
+            <div class="pfControls">
+              <div class="pfField"><label for="pfNotional">Notional ($)</label><input id="pfNotional" type="number" min="10" max="5000" step="10" value="${s.notional_usd}" style="width:78px;"></div>
+              <div class="pfField"><label for="pfLeverage">Lev (x)</label><input id="pfLeverage" type="number" min="1" max="10" step="0.5" value="${s.leverage}" style="width:60px;"></div>
+              <div class="pfField"><label for="pfConfidence"><input id="pfUseConfidenceGate" class="pfToggle" type="checkbox"${s.use_confidence_gate ? " checked" : ""}> Min Conf %</label><input id="pfConfidence" type="number" min="0" max="100" step="1" value="${s.confidence_pct}" style="width:68px;"></div>
+              <div class="pfField">
+                <label for="pfUseDailyFilter"><input id="pfUseDailyFilter" class="pfToggle" type="checkbox"${s.use_daily_trend_filter ? " checked" : ""}> 1d MA</label>
+                <input id="pfDailyMaPeriod" type="number" min="2" max="200" step="1" value="${s.daily_ma_period}" style="width:64px;">
+              </div>
+              <div class="pfField" style="min-width:82px;">
+                <span style="color:#64748b;font-size:9px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;">Hold Streaks</span>
+                <label for="pfHoldSameDirection" style="height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#0f172a;font-size:11px;font-weight:700;text-transform:none;letter-spacing:0;cursor:pointer;margin:0;"><input id="pfHoldSameDirection" class="pfToggle" type="checkbox"${s.hold_same_direction ? " checked" : ""}> Hold</label>
+              </div>
+              <div class="pfField">
+                <label for="pfDirectionMode">Direction</label>
+                <select id="pfDirectionMode" style="width:118px;">
+                  <option value="two_way"${s.entry_direction_mode === "two_way" ? " selected" : ""}>Two-Way (L+S)</option>
+                  <option value="long_only"${s.entry_direction_mode === "long_only" ? " selected" : ""}>Long Only</option>
+                  <option value="short_only"${s.entry_direction_mode === "short_only" ? " selected" : ""}>Short Only</option>
+                </select>
+              </div>
+              <div class="pfField">
+                <label for="pfUseTakeProfit"><input id="pfUseTakeProfit" class="pfToggle" type="checkbox"${s.use_take_profit ? " checked" : ""}> TP %</label>
+                <input id="pfTakeProfitPct" type="number" min="0.1" max="100" step="0.5" value="${s.take_profit_pct}" style="width:60px;">
+              </div>
+              <div class="pfField">
+                <label for="pfUseStopLoss"><input id="pfUseStopLoss" class="pfToggle" type="checkbox"${s.use_stop_loss ? " checked" : ""}> Stop %</label>
+                <input id="pfStopLossPct" type="number" min="0.1" max="50" step="0.5" value="${s.stop_loss_pct}" style="width:60px;">
+              </div>
+              <div class="pfField"><label for="pfNeutralBps">Class Band ±bp</label><input id="pfNeutralBps" type="number" min="0" max="500" step="1" value="${s.neutral_bps}" style="width:64px;"></div>
+              <div class="pfField"><label for="pfMinExpectedBps"><input id="pfUseExpectedEdgeGate" class="pfToggle" type="checkbox"${s.use_expected_edge_gate ? " checked" : ""}> Min Edge bp</label><input id="pfMinExpectedBps" type="number" min="0" max="500" step="1" value="${s.min_expected_bps}" style="width:64px;"></div>
+              <div class="pfField"><label for="pfLambda">Ridge λ</label><input id="pfLambda" type="number" min="0.0001" max="10000" step="10" value="${s.ridge_lambda}" style="width:68px;"></div>
+              <div class="pfField"><label for="pfCostBps">Round-trip Cost bp</label><input id="pfCostBps" type="number" min="0" max="500" step="1" value="${s.cost_bps}" style="width:64px;"></div>
+              <div class="pfField"><label for="pfUncertaintySigma"><input id="pfUseCostAdjustedEdgeGate" class="pfToggle" type="checkbox"${s.use_cost_adjusted_edge_gate ? " checked" : ""}> Cost + σ Gate</label><input id="pfUncertaintySigma" type="number" min="0" max="3" step="0.05" value="${s.uncertainty_buffer_sigma}" style="width:64px;"></div>
+              <div class="pfField"><label for="pfMinNetEdgeBps">Min Net Edge bp</label><input id="pfMinNetEdgeBps" type="number" min="0" max="500" step="1" value="${s.min_net_edge_bps}" style="width:64px;"></div>
+              <div class="pfField"><label for="pfHorizon">Forecast Bars</label><input id="pfHorizon" type="number" min="1" max="12" step="1" value="${s.horizon_bars}" style="width:58px;"></div>
+              <div class="pfField"><label for="pfMinHoldBars">Min Hold Bars</label><input id="pfMinHoldBars" type="number" min="1" max="24" step="1" value="${s.min_hold_bars}" style="width:58px;"></div>
+            </div>
+
+            <div class="pfGrid">
+              <div class="pfSubCard" aria-label="Live and Paper Strategy Conditions">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+                  <strong>Entry Conditions &amp; 1d Regime</strong>
+                  <span id="pfEvalStatusBadge" class="pfState off">WAITING</span>
+                </div>
+                <div class="pfCondRow">
+                  <div><strong>1. 1d MA Trend Filter</strong><div id="pfCondDailyDetail" style="color:#64748b;font-size:10px;">Awaiting completed 1d bar</div></div>
+                  <span id="pfCondDailyBadge" class="pfState off">WAITING</span>
+                </div>
+                <div class="pfCondRow">
+                  <div><strong>2. Min Confidence Gate</strong><div id="pfCondConfDetail" style="color:#64748b;font-size:10px;">Awaiting completed 4h bar</div></div>
+                  <span id="pfCondConfBadge" class="pfState off">WAITING</span>
+                </div>
+                <div class="pfCondRow">
+                  <div><strong>3. Expected Return Edge</strong><div id="pfCondEdgeDetail" style="color:#64748b;font-size:10px;">Optional |expected| minimum</div></div>
+                  <span id="pfCondEdgeBadge" class="pfState off">WAITING</span>
+                </div>
+                <div class="pfCondRow">
+                  <div><strong>4. Cost + Residual Uncertainty</strong><div id="pfCondCostEdgeDetail" style="color:#64748b;font-size:10px;">|forecast| must cover round-trip cost, σ buffer, and minimum net edge</div></div>
+                  <span id="pfCondCostEdgeBadge" class="pfState off">WAITING</span>
+                </div>
+                <div style="font-size:10px;font-weight:900;color:#475569;margin-top:8px;">EXIT CONDITIONS</div>
+                <div class="pfCondRow">
+                  <div><strong>Minimum Hold + Signal Streak</strong><div id="pfCondHoldDetail" style="color:#64748b;font-size:10px;">Awaiting paper position</div></div>
+                  <span id="pfCondHoldBadge" class="pfState off">N/A</span>
+                </div>
+                <div class="pfCondRow">
+                  <div><strong>Intrabar Stop Loss</strong><div id="pfCondStopDetail" style="color:#64748b;font-size:10px;">Optional paper/live exit</div></div>
+                  <span id="pfCondStopBadge" class="pfState off">OFF</span>
+                </div>
+                <div class="pfCondRow">
+                  <div><strong>Intrabar Take Profit</strong><div id="pfCondTpDetail" style="color:#64748b;font-size:10px;">Optional paper/live exit</div></div>
+                  <span id="pfCondTpBadge" class="pfState off">OFF</span>
+                </div>
+                <div style="font-size:10px;font-weight:900;color:#475569;margin-top:8px;">EXECUTION SAFEGUARDS</div>
+                <div class="pfCondRow">
+                  <div><strong>Account + Order Safety</strong><div id="pfCondGuardDetail" style="color:#64748b;font-size:10px;">Collision · Margin · Spread</div></div>
+                  <span id="pfCondGuardBadge" class="pfState off">CHECKING</span>
+                </div>
+                <div class="pfCondRow">
+                  <div><strong>Live Promotion Gate</strong><div id="pfCondPromotionDetail" style="color:#64748b;font-size:10px;">Requires five-year chronological and forward-paper validation</div></div>
+                  <span id="pfCondPromotionBadge" class="pfState wait">WAITING</span>
+                </div>
+                <div id="pfEvalSource" class="pfStatusBar" style="margin-top:6px;">Source: awaiting completed candle.</div>
+              </div>
+
+              <div class="pfSubCard" aria-label="Causal Ridge Input Switches">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+                  <strong>Ridge Model Inputs</strong>
+                  <small style="color:#64748b;">Refits replay · Save updates bot</small>
+                </div>
+                ${this.featureRowsMarkup(s)}
+              </div>
+            </div>
+          </div>
+        </details>
       `;
     }
 
@@ -1578,7 +1637,7 @@
           id: "pfChartCard",
           title: `${this.settings.interval.toUpperCase()} CANDLES + COMPLETED 1D TREND + PAIRED ACTUAL & PAPER TRADES`,
           showAssetPane: false,
-          height: 450,
+          height: 480,
           ids: {
             action: "pfBtnRerunPaper",
             actual: "pfShowActual",
@@ -1595,17 +1654,17 @@
           grouping: { asRange: this.groupTradesAsRange, onChange: (asRange) => { this.groupTradesAsRange = asRange; this.renderOverlayMarkers(); } },
           status: "Loading completed candles & paired trades…",
           legendPosition: "top",
-          legend: `<span style="color:#0284c7">— MA${this.settings.ma_fast}</span><span style="color:#7c3aed">— MA${this.settings.ma_slow}</span><span style="color:#d97706">┈ 1d MA${this.settings.daily_ma_period} Trend</span><span><strong style="color:#16a34a">▶</strong> Long / Cover</span><span><strong style="color:#dc2626">▶</strong> Short / Sell</span><span style="background:linear-gradient(90deg,rgba(220,38,38,.18),rgba(22,163,74,.18));padding:1px 6px;border-radius:4px;">Shading: 1d MA${this.settings.daily_ma_period} Regime</span>`,
+          legend: `<span style="color:#0284c7">— MA${this.settings.ma_fast}</span><span style="color:#7c3aed">— MA${this.settings.ma_slow}</span><span style="color:#d97706">┈ 1d MA${this.settings.daily_ma_period} Trend</span><span><strong style="color:#16a34a">▶</strong> Long / Win</span><span><strong style="color:#dc2626">▶</strong> Short / Loss</span><span style="background:linear-gradient(90deg,rgba(22,163,74,.18),rgba(220,38,38,.18));padding:1px 6px;border-radius:4px;">▲ PnL Triangles</span>`,
         });
       } else {
-        frameHost.innerHTML = `<div id="pfChartHost" style="height:450px;width:100%;position:relative;"></div>`;
+        frameHost.innerHTML = `<div id="pfChartHost" style="height:480px;width:100%;position:relative;"></div>`;
       }
 
       const host = document.getElementById("pfChartHost");
       if (!host) return;
       this.chart = globalThis.LightweightCharts.createChart(host, {
         width: Math.max(320, host.clientWidth),
-        height: 450,
+        height: 480,
         layout: { background: { color: "#ffffff" }, textColor: "#475569", fontSize: 11 },
         localization: { locale: "ko-KR", timeFormatter: (time) => formatKst(time) },
         grid: { vertLines: { color: "#f1f5f9" }, horzLines: { color: "#f1f5f9" } },
@@ -1715,6 +1774,10 @@
       document.getElementById("pfVenue")?.addEventListener("change", () => this.onVenueOrSymbolChanged());
       document.getElementById("pfSymbol")?.addEventListener("change", () => this.onVenueOrSymbolChanged());
       document.getElementById("pfInterval")?.addEventListener("change", () => this.onIntervalChanged());
+      document.getElementById("pfShowTrianglesToggle")?.addEventListener("change", (e) => {
+        this.showTradeTriangles = Boolean(e.target.checked);
+        this.renderTradeTriangles();
+      });
       document.getElementById("pfShowSignalsToggle")?.addEventListener("change", (e) => {
         this.showSignalArrows = Boolean(e.target.checked);
         this.renderNativeSignalArrows();
@@ -1728,7 +1791,11 @@
       document.querySelectorAll("#tabContentPriceForecast .pfHistTab").forEach((btn) => {
         btn.addEventListener("click", () => {
           this.historyFilter = btn.getAttribute("data-hist-filter") || "all";
-          document.querySelectorAll("#tabContentPriceForecast .pfHistTab").forEach((b) => b.classList.toggle("active", b === btn));
+          document.querySelectorAll("#tabContentPriceForecast .pfHistTab").forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle("active", active);
+            b.setAttribute("aria-pressed", String(active));
+          });
           this.renderHistoryTable();
         });
       });
@@ -2026,9 +2093,13 @@
       }
       const headerSub = document.getElementById("pfHeaderSub");
       if (headerSub) {
+        const s = this.settings;
+        const tpTxt = s.use_take_profit ? `TP +${Number(s.take_profit_pct).toFixed(1)}%` : "No TP";
+        const slTxt = s.use_stop_loss ? `SL -${Number(s.stop_loss_pct).toFixed(1)}%` : "No SL";
         headerSub.textContent = liveEligible && activeVenue === "lighter"
-          ? "Lighter DEX (0-fee) venue eligible · Binance Futures remains blocked (failed 20 bp 5-year gate)"
+          ? `Lighter DEX (0-Fee) · ${s.interval} Causal Ridge + 1d MA${s.daily_ma_period} · ${tpTxt} / ${slTxt} · ${Number(s.leverage).toFixed(1)}×`
           : "No Tab 11 setup currently passes the five-year robustness gate · paper results are exploratory";
+        headerSub.style.color = liveEligible && activeVenue === "lighter" ? "#475569" : "#92400e";
       }
       const navPill = document.getElementById("navPillForecastTrader");
       if (navPill) {
@@ -2037,8 +2108,8 @@
       }
       const toggleBtn = document.getElementById("pfBtnToggleLive");
       if (toggleBtn) {
-        toggleBtn.textContent = isEnabled ? "⏸ Pause Live Bot" : liveEligible ? "▶ Start Live Bot" : "🔒 Live Blocked · Validation Failed";
-        toggleBtn.className = `pfBtn ${isEnabled ? "pause" : "arm"} terminal-action-control`;
+        toggleBtn.textContent = isEnabled ? "⏸ PAUSE LIVE BOT" : liveEligible ? "▶ ARM LIVE BOT" : "🔒 Live Blocked · Validation Failed";
+        toggleBtn.className = `pfBtn pfArmHero ${isEnabled ? "pause" : liveEligible ? "arm" : "blocked"} terminal-action-control`;
         toggleBtn.title = liveEligible ? "" : (promoReason || "Strategy has not passed the live promotion gate");
       }
       const venuePill = document.getElementById("pfVenuePill");
@@ -2076,9 +2147,11 @@
       }
 
       const selPos = acct?.positions || [];
+      const posCard = document.getElementById("pfPosCard");
       const openPosEl = document.getElementById("pfOpenPos");
       const openPosSub = document.getElementById("pfOpenPosSub");
       const uPnlEl = document.getElementById("pfUnrealizedPnl");
+      if (posCard) posCard.classList.toggle("has-open", selPos.length > 0);
       if (selPos.length) {
         const p = selPos[0];
         const qty = Number(p.size ?? p.position_amt ?? 0);
@@ -2290,7 +2363,7 @@
       const s = this.settings;
       const legend = document.getElementById("pfChartLegend");
       if (legend) {
-        legend.innerHTML = `<span style="color:#0284c7">— MA${s.ma_fast}</span><span style="color:#7c3aed">— MA${s.ma_slow}</span><span style="color:#d97706">┈ 1d MA${s.daily_ma_period} Trend</span><span><strong style="color:#16a34a">▶</strong> Long / Cover</span><span><strong style="color:#dc2626">▶</strong> Short / Sell</span><span style="background:linear-gradient(90deg,rgba(220,38,38,.18),rgba(22,163,74,.18));padding:1px 6px;border-radius:4px;">Shading: 1d MA${s.daily_ma_period} Regime</span>`;
+        legend.innerHTML = `<span style="color:#0284c7">— MA${s.ma_fast}</span><span style="color:#7c3aed">— MA${s.ma_slow}</span><span style="color:#d97706">┈ 1d MA${s.daily_ma_period} Trend</span><span><strong style="color:#16a34a">▶</strong> Long / Win</span><span><strong style="color:#dc2626">▶</strong> Short / Loss</span><span style="background:linear-gradient(90deg,rgba(22,163,74,.18),rgba(220,38,38,.18));padding:1px 6px;border-radius:4px;">▲ PnL Triangles</span>`;
       }
       const maFast = simpleMovingAverage(this.bars.map((b) => b.close), s.ma_fast);
       const maSlow = simpleMovingAverage(this.bars.map((b) => b.close), s.ma_slow);
@@ -2506,14 +2579,21 @@
 
     renderTradeTriangles() {
       const svg = document.getElementById("pfTradeTrianglesLayer");
+      const host = document.getElementById("pfChartHost");
       if (!svg || !this.chart || !this.candleSeries) return;
       svg.innerHTML = "";
       const activePair = this.activeHoveredPairKey || this.selectedPairKey;
-      if (!activePair) return;
+      if (!this.showTradeTriangles && !activePair) return;
+      const hostW = host?.clientWidth || 1600;
       const pairs = this.getTradePairs();
       const frag = document.createDocumentFragment();
-      pairs.forEach(({ entry, exit, pairKey }) => {
-        if (pairKey !== activePair) return;
+      // Draw non-active triangles first, then active pair on top
+      const ordered = activePair
+        ? [...pairs.filter((p) => p.pairKey !== activePair), ...pairs.filter((p) => p.pairKey === activePair)]
+        : pairs;
+      ordered.forEach(({ entry, exit, pairKey }) => {
+        const isActive = Boolean(activePair && pairKey === activePair);
+        if (!this.showTradeTriangles && !isActive) return;
         const p1 = Number(entry.ratio ?? entry.entry_price);
         const p2 = Number(exit.ratio ?? exit.exit_price);
         let x1 = entry._targetX ?? this.chart.timeScale().timeToCoordinate(entry.time);
@@ -2521,30 +2601,30 @@
         let y1 = this.candleSeries.priceToCoordinate(p1);
         let y2 = this.candleSeries.priceToCoordinate(p2);
         if (!Number.isFinite(x1) || !Number.isFinite(x2) || !Number.isFinite(y1) || !Number.isFinite(y2)) return;
+        if (Math.max(x1, x2) < -20 || Math.min(x1, x2) > hostW + 20) return;
         const ox1 = x1, oy1 = y1, ox2 = x2, oy2 = y2;
         if (x1 > x2) { [x1, x2] = [x2, x1]; [y1, y2] = [y2, y1]; }
         const isShort = entry.direction === "short";
-        const isProfit = (exit.pnl != null) ? Number(exit.pnl) > 0 : (isShort ? p1 >= p2 : p2 >= p1);
-        let cornerX, cornerY;
-        if (isShort) {
-          cornerX = y1 <= y2 ? x2 : x1;
-          cornerY = y1 <= y2 ? y1 : y2;
-        } else {
-          cornerX = y1 <= y2 ? x1 : x2;
-          cornerY = y1 <= y2 ? y2 : y1;
-        }
+        const isProfit = (exit.pnl != null) ? Number(exit.pnl) >= 0 : (isShort ? p1 >= p2 : p2 >= p1);
+        const isActual = entry.source === "actual";
+        // Right-angled PnL triangle: horizontal entry baseline (x1,y1)->(x2,y1), vertical PnL leg (x2,y1)->(x2,y2)
+        const cornerX = ox2;
+        const cornerY = oy1;
         const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
-        poly.setAttribute("points", `${x1.toFixed(1)},${y1.toFixed(1)} ${cornerX.toFixed(1)},${cornerY.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`);
-        poly.setAttribute("fill", isProfit ? "rgba(34,197,94,0.14)" : "rgba(239,68,68,0.14)");
-        poly.setAttribute("stroke", isProfit ? "rgba(22,163,74,0.7)" : "rgba(220,38,38,0.7)");
-        poly.setAttribute("stroke-width", "1.2");
+        poly.setAttribute("points", `${ox1.toFixed(1)},${oy1.toFixed(1)} ${cornerX.toFixed(1)},${cornerY.toFixed(1)} ${ox2.toFixed(1)},${oy2.toFixed(1)}`);
+        const fillAlpha = isActive ? 0.30 : (isActual ? 0.22 : 0.14);
+        const strokeAlpha = isActive ? 0.95 : (isActual ? 0.80 : 0.55);
+        poly.setAttribute("fill", isProfit ? `rgba(22,163,74,${fillAlpha})` : `rgba(220,38,38,${fillAlpha})`);
+        poly.setAttribute("stroke", isProfit ? `rgba(22,163,74,${strokeAlpha})` : `rgba(220,38,38,${strokeAlpha})`);
+        poly.setAttribute("stroke-width", isActive ? "1.8" : (isActual ? "1.3" : "0.95"));
         frag.appendChild(poly);
 
         const diag = document.createElementNS("http://www.w3.org/2000/svg", "line");
         diag.setAttribute("x1", ox1.toFixed(1)); diag.setAttribute("y1", oy1.toFixed(1));
         diag.setAttribute("x2", ox2.toFixed(1)); diag.setAttribute("y2", oy2.toFixed(1));
         diag.setAttribute("stroke", isProfit ? "#16a34a" : "#dc2626");
-        diag.setAttribute("stroke-width", "1.5");
+        diag.setAttribute("stroke-width", isActive ? "2.0" : (isActual ? "1.5" : "1.1"));
+        if (!isActual && !isActive) diag.setAttribute("stroke-dasharray", "3,2");
         frag.appendChild(diag);
       });
       svg.appendChild(frag);
@@ -2560,10 +2640,12 @@
       const intervalSeconds = INTERVAL_SECONDS[this.settings.interval] || INTERVAL_SECONDS["4h"];
       const padding = intervalSeconds * 6;
       this.selectedPairKey = pairKey;
+      this.updateHoverPopup(pair.exit || pair.entry);
       this.chart.timeScale().setVisibleRange({
         from: Math.min(entryTime, exitTime) - padding,
         to: Math.max(entryTime, exitTime) + padding,
       });
+      document.getElementById("pfChartPanel")?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
       requestAnimationFrame(() => this.renderOverlayMarkers());
       return true;
     }
@@ -2808,7 +2890,7 @@
     resize() {
       const host = document.getElementById("pfChartHost");
       if (!host || !this.chart) return;
-      this.chart.applyOptions({ width: Math.max(320, host.clientWidth), height: 450 });
+      this.chart.applyOptions({ width: Math.max(320, host.clientWidth), height: 480 });
       if (this.pendingFit && host.clientWidth > 0 && host.clientHeight > 0 && this.bars.length) {
         const range = globalThis.StrategyExecutionChartController?.initialRange?.(this.bars.length, 96);
         if (range) this.chart?.timeScale()?.setVisibleLogicalRange?.(range);
@@ -2822,7 +2904,7 @@
     startPolling() {
       this.stopPolling();
       this.pollTimer = setInterval(async () => {
-        if (!this.active) return;
+        if (!this.active || this.loading) return;
         this.refreshStatus();
         const intervalMs = INTERVAL_SECONDS[this.settings.interval] * 1000;
         if (Date.now() - this.lastLoadedAt >= Math.min(intervalMs, 60000)) {
