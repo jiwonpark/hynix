@@ -1385,12 +1385,32 @@ class BtcScalpCollector:
                                 connected = True
                                 continue
                             channel = str(raw.get("channel") or "")
-                            if not (channel.startswith("ticker/") or channel.startswith("market_stats/")):
+                            if not (
+                                channel.startswith("ticker/")
+                                or channel.startswith("ticker:")
+                                or channel.startswith("market_stats/")
+                                or channel.startswith("market_stats:")
+                            ):
                                 continue
                             payload = raw.get("ticker") or raw.get("market_stats") or raw.get("data") or raw
-                            bid = _optional_number(payload.get("bid", payload.get("best_bid"))) if isinstance(payload, Mapping) else None
-                            ask = _optional_number(payload.get("ask", payload.get("best_ask"))) if isinstance(payload, Mapping) else None
-                            price = _optional_number(payload.get("mid_price", payload.get("last_price", payload.get("price")))) if isinstance(payload, Mapping) else None
+                            bid = _optional_number(payload.get("bid", payload.get("best_bid", payload.get("bid_price")))) if isinstance(payload, Mapping) else None
+                            ask = _optional_number(payload.get("ask", payload.get("best_ask", payload.get("ask_price")))) if isinstance(payload, Mapping) else None
+                            price = (
+                                _optional_number(
+                                    payload.get(
+                                        "mid_price",
+                                        payload.get(
+                                            "mark_price",
+                                            payload.get(
+                                                "last_trade_price",
+                                                payload.get("last_price", payload.get("price")),
+                                            ),
+                                        ),
+                                    )
+                                )
+                                if isinstance(payload, Mapping)
+                                else None
+                            )
                             if bid is not None and ask is not None and bid < ask:
                                 price = (bid + ask) / 2.0
                             if price is None or price <= 0:
