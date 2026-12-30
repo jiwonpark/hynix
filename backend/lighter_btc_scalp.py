@@ -684,6 +684,7 @@ def build_entry_signal_stream(
     config: BtcScalpConfig,
     *,
     include_evaluations: bool = True,
+    compact_signals: bool = False,
 ) -> Dict[str, Any]:
     """Evaluate every available frame; positions never suppress markers."""
 
@@ -732,16 +733,18 @@ def build_entry_signal_stream(
         if include_evaluations:
             evaluations.append(evaluation)
         if evaluation["entry_signal"]:
-            entry_signals.append({
+            signal = {
                 "time": frame.timestamp_ms / 1_000.0,
                 "timestamp_ms": frame.timestamp_ms,
                 "price": evaluation["signal_price"],
                 "side": evaluation["candidate_side"],
                 "conditions": dict(evaluation["condition_pass"]),
-                "condition_details": copy.deepcopy(evaluation["conditions"]),
-                "source": copy.deepcopy(evaluation["source"]),
                 "gap_bps": evaluation["metrics"]["gap_bps"],
-            })
+            }
+            if not compact_signals:
+                signal["condition_details"] = copy.deepcopy(evaluation["conditions"])
+                signal["source"] = copy.deepcopy(evaluation["source"])
+            entry_signals.append(signal)
     return {
         "frames": grid,
         "evaluations": evaluations,
@@ -1300,7 +1303,12 @@ class BtcScalpRuntime:
             if self._replay_cache_key == cache_key and self._replay_cache_result is not None:
                 return copy.deepcopy(self._replay_cache_result)
 
-            stream = build_entry_signal_stream(frames, config, include_evaluations=False)
+            stream = build_entry_signal_stream(
+                frames,
+                config,
+                include_evaluations=False,
+                compact_signals=True,
+            )
             scenarios = {
                 name: simulate_scenario(
                     frames,
