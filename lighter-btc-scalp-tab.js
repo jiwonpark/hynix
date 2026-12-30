@@ -112,7 +112,14 @@
       if (token) headers.Authorization = `Bearer ${token}`;
       if (options.body !== undefined) headers["Content-Type"] = "application/json";
       const controller = typeof root.AbortController === "function" ? new root.AbortController() : null;
-      const timeout = controller ? root.setTimeout?.(() => controller.abort(), 15_000) : null;
+      // The replay is deliberately serialized with the micro lab and can
+      // take longer than a status read during a cold start. Keep both budgets
+      // bounded without aborting a valid replay just after the backend has
+      // finished the expensive pure-Python calculation.
+      const timeoutMs = Number.isFinite(Number(options.timeoutMs))
+        ? Math.max(1_000, Number(options.timeoutMs))
+        : path.includes("/replay") ? 30_000 : 20_000;
+      const timeout = controller ? root.setTimeout?.(() => controller.abort(), timeoutMs) : null;
       try {
         const requestOptions = {method: options.method || "GET", headers, body: options.body === undefined ? undefined : JSON.stringify(options.body)};
         if (controller) requestOptions.signal = controller.signal;
@@ -121,7 +128,7 @@
         if (!response.ok || payload?.success === false) throw new Error(payload?.error || `HTTP ${response.status}`);
         return payload;
       } catch (error) {
-        if (controller?.signal?.aborted) throw new Error("Request timed out after 15s");
+        if (controller?.signal?.aborted) throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
         throw error;
       } finally {
         if (timeout) root.clearTimeout?.(timeout);
