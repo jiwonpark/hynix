@@ -102,3 +102,53 @@ assert.equal(Object.values(hold.coins).flatMap(c=>c.entry_signals).length,1649);
 assert.equal(positions.reduce((s,t)=>s+t[10],0),1290);
 assert.ok(Math.abs(positions.reduce((s,t)=>s+t[8],1000)-hold.stop)<.01);
 console.log("Strategy home routes and both six-coin simulations verified");
+
+const periods = JSON.parse(read("burst-years.json"));
+const archive = Object.fromEntries([2023,2024,2025].map(y => [y,JSON.parse(read("burst-"+y+".json"))]));
+const mark = JSON.parse(read("research/burst-yearly-replay/marks.json")).marks.release_hold_pool[0];
+assert.ok(Math.abs(periods.hold[2023].stop-mark) < 1e-6);
+assert.equal(archive[2023].hold.coins.BTC.trades.at(-1)[11],1);
+assert.equal(archive[2024].hold.coins.BTC.trades[0][14],true);
+assert.equal(archive[2024].hold.coins.BTC.trades[0][0],0);
+assert.equal(archive[2024].hold.coins.BTC.trades[0][12],archive[2023].bars.BTC.at(-1)[3]);
+for (const [name,years] of Object.entries(periods)) {
+  assert.deepEqual(Object.keys(years),["2023","2024","2025","2026"]);
+  assert.equal(years[2023].stop,years[2024].initial);
+  assert.equal(years[2023].end,years[2024].start);
+  for (const [key,p] of Object.entries(years)) {
+    const year = Number(key);
+    const data = year === 2026 ? (name === "hold" ? hold : replay) : archive[year][name];
+    const days = [365,335,335,360][year-2023];
+    assert.equal(p.end-p.start,days*1440);
+    assert.equal(p.initial,data.equity[0]);
+    if (year !== 2024) assert.equal(p.initial,1000);
+    assert.equal(p.stop,data.stop);
+    assert.equal(data.equity.length,days*24+1);
+    assert.ok(Math.abs(data.equity.at(-1)-p.stop)<.001);
+    const series = Object.entries(data.coins);
+    assert.equal(series.length,6);
+    for (const [coin,asset] of series) {
+      const bars = asset.bars || archive[year].bars[coin];
+      assert.equal(bars.length,days*24-(year===2023 ? 0 : 1));
+      if (year===2024) assert.deepEqual(asset.warmup,archive[2023].bars[coin].slice(-59).map(b=>b[3]));
+      assert.ok(asset.entry_signals.every(([tick,side,kind]) =>
+        bars[(tick-data.first)/12] && Math.abs(side) === 1 && (name !== "hold" || kind === "signals")));
+      assert.equal(asset.fills,asset.trades.reduce((s,t)=>s+t[10],0));
+      assert.ok(Math.abs(asset.trades.reduce((s,t)=>s+t[8],0)-asset.net)<.001);
+    }
+    const ledger = series.flatMap(([,c])=>c.trades);
+    assert.equal(ledger.filter(t=>!t[14]).length,p.opened);
+    assert.equal(ledger.filter(t=>!t[11]).length,p.closed);
+    assert.equal(ledger.filter(t=>!t[11] && t[8]>0).length,p.wins);
+    assert.equal(ledger.reduce((s,t)=>s+t[10],0),p.fills);
+    assert.equal(series.flatMap(([,c])=>c.entry_signals).length,p.signals);
+    assert.ok(Math.abs(ledger.reduce((s,t)=>s+t[8],p.initial)-p.stop)<.001);
+    assert.ok(Math.abs(ledger.reduce((s,t)=>s+t[6],0)-data.fees)<.001);
+    assert.ok(Math.abs(ledger.reduce((s,t)=>s+t[7],0)-data.fund)<.001);
+  }
+}
+assert.deepEqual(Object.values(periods.hold).map(p=>(100*(p.stop/p.initial-1)).toFixed(2)),
+  ["511.55","237.78","348.81","463.45"]);
+assert.deepEqual(Object.values(periods.hold).map(p=>p.drawdown.toFixed(2)),
+  ["-27.01","-31.39","-26.42","-30.79"]);
+console.log("Both yearly replays reconcile on every coin, including carried positions");

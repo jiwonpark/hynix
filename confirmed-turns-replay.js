@@ -5,29 +5,61 @@ const fmt = (n, digits = 2) => n.toLocaleString("en-US", {minimumFractionDigits:
 const kst = seconds => new Date((seconds + 9 * 3600) * 1000).toISOString().slice(0,16).replace("T"," ");
 const colors = ["#f2bd54", "#92a8ff", "#d38cef"];
 const spans = [7, 24, 60];
+const strategy = isHold ? "hold" : "confirmed-turns";
 const otherReplay = isHold ? "confirmed-turns-replay.html" : "hold-replay.html";
-$("compare").href = otherReplay;
+const params = new URLSearchParams(location.search);
+const year = ["2023","2024","2025","2026"].includes(params.get("year")) ? params.get("year") : "2026";
+const requestedCoin = params.get("coin");
+const dateLabel = new Intl.DateTimeFormat("en-GB", {day:"numeric",month:"short",year:"numeric",timeZone:"Asia/Seoul"});
+const query = (period, symbol) => "?year=" + period + "&coin=" + encodeURIComponent(symbol);
+
+function updateLinks(symbol) {
+  $("compare").href = otherReplay + query(year, symbol);
+  for (const link of document.querySelectorAll("#years a")) {
+    link.href = query(link.textContent, symbol);
+  }
+}
+
+function showYears(periods) {
+  for (const [label, p] of Object.entries(periods)) {
+    const row = $("years").insertRow();
+    const link = document.createElement("a");
+    link.textContent = label;
+    if (label === year) {
+      row.className = "active";
+      link.setAttribute("aria-current","page");
+    }
+    row.insertCell().append(link);
+    const net = 100 * (p.stop / p.initial - 1);
+    const dates = dateLabel.format(p.start * 60000) + " – " + dateLabel.format(p.end * 60000);
+    for (const text of [(net > 0 ? "+" : "") + fmt(net) + "%",fmt(p.drawdown) + "%",dates,
+      fmt(p.initial),fmt(p.stop),fmt(p.signals,0),fmt(p.fills,0),fmt(p.opened,0),fmt(p.closed,0),
+      p.closed ? fmt(100*p.wins/p.closed) + "%" : "—"]) row.insertCell().textContent = text;
+    row.cells[1].className = net >= 0 ? "up" : "down";
+    row.cells[2].className = "down";
+  }
+  const p = periods[year];
+  $("period").textContent = year + " replay · " + (p.end-p.start)/1440 + " days · " +
+    kst(p.start*60) + " – " + kst(p.end*60) + " KST";
+  $("basis").textContent = year === "2024" ? "Opening equity carries over from 2023." :
+    year === "2023" ? "The closing balance continues into 2024." : "Independent test starting with 1,000 USDT.";
+  if (isHold && (year === "2023" || year === "2024")) {
+    $("basis").textContent += " One BTC position spans New Year. Its P&L is split at the boundary mark without an extra fill.";
+  }
+  updateLinks(requestedCoin || "ETH");
+  document.querySelector(".annual").hidden = false;
+}
 
 function render(data) {
-  const trades = Object.values(data.coins).flatMap(c => c.trades);
-  const closed = trades.filter(t => !t[11]);
-  $("net").textContent = fmt(data.stop / 10 - 100) + "%";
-  $("balance").textContent = fmt(data.stop);
-  $("signals").textContent = fmt(data.allvotes, 0);
-  $("fills").textContent = fmt(data.count, 0);
-  $("positions").textContent = fmt(trades.length, 0);
-  $("win").textContent = fmt(100 * closed.filter(t => t[8] > 0).length / closed.length) + "%";
-
   const coin = $("coin");
   for (const name of Object.keys(data.coins)) coin.add(new Option(name, name));
-  const requested = new URLSearchParams(location.search).get("coin");
-  coin.value = Object.hasOwn(data.coins, requested) ? requested : "ETH";
+  coin.value = Object.hasOwn(data.coins, requestedCoin) ? requestedCoin : "ETH";
   const chart = LightweightCharts.createChart($("chart"), {
     autoSize:true,
     layout:{background:{color:"#0b1521"}, textColor:"#9fb4c9"},
     grid:{vertLines:{color:"#192738"}, horzLines:{color:"#192738"}},
     localization:{timeFormatter:kst},
-    timeScale:{timeVisible:true, secondsVisible:false, minBarSpacing:.05, fixLeftEdge:true, fixRightEdge:true,
+    timeScale:{timeVisible:true, secondsVisible:false, minBarSpacing:.01, fixLeftEdge:true, fixRightEdge:true,
       tickMarkFormatter:(time, type) => type === 0 ? kst(time).slice(0,4) : type >= 3 ? kst(time).slice(11) : kst(time).slice(5,10)},
     rightPriceScale:{scaleMargins:{top:.07,bottom:.32}},
     leftPriceScale:{visible:true,scaleMargins:{top:.78,bottom:.04}}
@@ -42,7 +74,7 @@ function render(data) {
   const scale = chart.timeScale();
   const timestamp = offset => data.start * 60 + offset * 300;
   const at = index => timestamp(data.first + 12 * index);
-  // The archive includes both exact portfolio endpoints outside the complete hourly bars.
+  // The 2023 end mark coincides with its last bar. Other periods include a partial final hour.
   equity.setData(data.equity.map((value,i) => ({
     time:i === 0 ? timestamp(0) : i === data.equity.length-1 ? data.end * 60 : at(i-1), value
   })));
@@ -51,6 +83,7 @@ function render(data) {
   // Draw in series coordinates, including fractional hours for the simulated fills.
   // The chart repaints primitives on both horizontal and vertical scale changes.
   function draw(ctx) {
+    if (!asset) return;
     // Lightweight Charts v4 only accepts integer indices. Interpolate
     // between real points, including the two partial endpoint intervals.
     const lastBar = asset.bars.length;
@@ -67,7 +100,7 @@ function render(data) {
     };
     const y = value => price.priceToCoordinate(value);
     const range = scale.getVisibleLogicalRange();
-    if (!range || !asset) return;
+    if (!range) return;
     const first = data.first + (range.from - 2) * 12, last = data.first + range.to * 12;
     if ($("triangles").checked) asset.trades.forEach((t, i) => {
       if (t[0] > last || t[1] < first) return;
@@ -114,6 +147,7 @@ function render(data) {
   };
 
   function quote(bar) {
+    if (!bar) return;
     const index = Math.round((bar.time - at(0)) / 3600);
     const cells = [coin.value, kst(bar.time) + " KST", ...["open","high","low","close"].map(k => k[0].toUpperCase()+" "+fmt(bar[k], precision))];
     if ($("averages").checked) averages.forEach((line,i) => {
@@ -127,12 +161,20 @@ function render(data) {
 
   function setDays(days) {
     const end = data.equity.length-1;
-    scale.setVisibleLogicalRange({from:Math.max(0,end-days*24),to:end});
+    scale.setVisibleLogicalRange({from:days === "all" ? 0 : Math.max(0,end-Number(days)*24),to:end});
   }
-  for (const button of document.querySelectorAll("[data-days]")) button.onclick = () => setDays(Number(button.dataset.days));
+  const ranges = document.querySelectorAll("[data-days]");
+  for (const button of ranges) button.onclick = () => setDays(button.dataset.days);
+  scale.subscribeVisibleLogicalRangeChange(range => {
+    for (const button of ranges) {
+      const end = data.equity.length-1;
+      const start = button.dataset.days === "all" ? 0 : end - Number(button.dataset.days)*24;
+      button.setAttribute("aria-pressed", String(!!range && Math.abs(range.from-start)<1 && Math.abs(range.to-end)<1));
+    }
+  });
 
   function switchCoin() {
-    $("compare").href = otherReplay + "?coin=" + coin.value;
+    updateLinks(coin.value);
     const range = scale.getVisibleLogicalRange();
     selected = -1;
     asset = data.coins[coin.value];
@@ -142,11 +184,14 @@ function render(data) {
     price.applyOptions({priceFormat:{type:"price",precision,minMove:10 ** -precision}});
     price.setData(bars);
     chart.priceScale("right").applyOptions({autoScale:true});
+    const warmup = asset.warmup || [];
+    const closes = warmup.concat(bars.map(bar => bar.close));
     spans.forEach((n,i) => {
-      let sum = 0;
+      let sum = warmup.slice(1-n).reduce((s,v) => s+v,0);
       averages[i].setData(bars.map(({time,close},j) => {
-        sum += close - (j >= n ? bars[j-n].close : 0);
-        return j < n-1 ? {time} : {time,value:sum/n};
+        const index = j + warmup.length;
+        sum += close - (j > 0 && index >= n ? closes[index-n] : 0);
+        return index < n-1 ? {time} : {time,value:sum/n};
       }));
     });
     if (range && range.to > range.from) scale.setVisibleLogicalRange(range);
@@ -154,12 +199,12 @@ function render(data) {
     $("title").textContent = coin.value + " · " + asset.trades.length + " simulated positions";
     $("tally").textContent = asset.entry_signals.length + " independent entry signals · " + asset.fills +
       " simulated fills · Net " + fmt(asset.net) + " USDT";
-    const body = document.querySelector("tbody");
+    const body = $("positions");
     body.replaceChildren();
     asset.trades.forEach(([open,exit,dir,p,q,qty,fees,funding,net,pct,count,marked],i) => {
       const row = body.insertRow(0);
       const focus = document.createElement("button");
-      focus.textContent = kst(timestamp(open));
+      focus.textContent = asset.trades[i][14] ? "Carried in · " + kst(timestamp(open)) : kst(timestamp(open));
       row.insertCell().append(focus);
       for (const text of [marked ? "Open · marked" : kst(timestamp(exit)), dir > 0 ? "Long" : "Short",
         fmt(p,precision), fmt(q,precision), count, fmt(fees,3), fmt(funding,3), fmt(net), fmt(pct)+"%"]) {
@@ -180,10 +225,10 @@ function render(data) {
   }
 
   switchCoin();
-  setDays(30);
+  setDays("all");
   coin.onchange = () => {
     switchCoin();
-    history.replaceState(null, "", "?coin=" + coin.value);
+    history.replaceState(null, "", query(year, coin.value));
   };
 }
 
@@ -191,9 +236,22 @@ async function load() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30000);
   try {
-    const response = await fetch(isHold ? "hold-360.json" : "confirmed-turns-360.json", {signal:controller.signal});
-    if (!response.ok) throw new Error("HTTP " + response.status);
-    const data = await response.json();
+    async function read(file) {
+      const response = await fetch(file, {signal:controller.signal});
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return response.json();
+    }
+    const [periods,archive] = await Promise.all([
+      read("burst-years.json").then(index => { showYears(index[strategy]); return index[strategy]; }),
+      read(year === "2026" ? strategy+"-360.json" : "burst-"+year+".json")
+    ]);
+    const data = year === "2026" ? archive : archive[strategy];
+    if (year !== "2026") {
+      for (const [coin,asset] of Object.entries(data.coins)) asset.bars = archive.bars[coin];
+    }
+    const period = periods[year];
+    if (data.start !== period.start || data.end !== period.end || data.stop !== period.stop ||
+        data.equity[0] !== period.initial) throw new Error("Replay period mismatch");
     document.querySelector("main").hidden = false;
     render(data);
   } catch (error) {

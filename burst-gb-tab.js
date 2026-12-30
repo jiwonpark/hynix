@@ -427,7 +427,7 @@
               <option value="hold_frequency_retrace_one">Confirmed turns · shared · 6 coins</option>
             </select></label>
             <span id="bgbPreviewNote" style="flex:1;min-width:180px">Loading live strategy…</span>
-            <a id="bgbArchive" hidden style="color:#1763ba;font-weight:600">360-day backtest →</a>
+            <a id="bgbArchive" hidden style="color:#1763ba;font-weight:600">Yearly backtest →</a>
             <button id="bgbReplace" type="button" class="bgb-btn bgb-btn-primary" hidden>Replace live strategy</button>
           </div>
           <div id="bgbHoldInfo" class="bgb-banner" style="display:none">
@@ -1128,7 +1128,7 @@
         if (!archive.hidden) {
           const page = this.preview === HOLD ? "hold" : "confirmed-turns";
           archive.href = page + "-replay.html?coin=" + this.selectedSymbol.replace(/USDT$/, "");
-          archive.title = strategyName(this.preview) + " · Archived settings, 14 Dec 2025 – 9 Dec 2026 KST";
+          archive.title = strategyName(this.preview) + " · Archived settings · 2023–2026 research periods";
         }
       }
       const tbody = document.getElementById("bgbScannerBody");

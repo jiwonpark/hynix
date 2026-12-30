@@ -4,6 +4,21 @@
 
 [Interactive replay](http://127.0.0.1:60192/archive?s=257&e=0&w=2&c=1&risk=dd&year=2026#chart) · [33 qualifiers and their rules](index.md) · [Monthly results](all-months.csv) · [Full screen](screen.csv) · [Detailed comparisons](tested.csv) · [December paper trades](december-trades.csv)
 
+## Published yearly replays
+
+[Hold · All idle hours](https://control.jiwonova.com/skhynix/hold-replay.html) and [Confirmed turns · shared](https://control.jiwonova.com/skhynix/confirmed-turns-replay.html) use base-case rows 182 and 257. The four replay periods match the [annual study](../burst-yearly-replay/README.md). They are selected historical tests with simulated costs. They do not represent live results or four complete calendar years.
+
+| Hold period | Days | Start USDT | End USDT | Net | Worst adverse drawdown | Opened | Closed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2023 | 365 | 1,000.00 | 6,115.50 | +511.55% | −27.01% | 336 | 335 |
+| 2024 | 335 | 6,115.50 | 20,656.96 | +237.78% | −31.39% | 348 | 349 |
+| 2025 | 335 | 1,000.00 | 4,488.09 | +348.81% | −26.42% | 328 | 326 |
+| 2026 | 360 | 1,000.00 | 5,634.46 | +463.45% | −30.79% | 350 | 348 |
+
+The first two rows share a 700-day account. One BTC position spans the boundary at 2024-01-01 09:00 KST. Its P&L through the boundary equals the account gain less all closed positions. The exporter derives its funding from that amount, actual simulated fill cash flows and commissions. The next period starts with that marked inventory. Neither side adds a fill or entry signal. The running drawdown peak and moving-average history continue across this boundary. The other two rows each start a new account.
+
+With the original local study running on port 60192, run `python3 -B research/hold-frequency-2026-12-28/export_turns.py` from the repository root. The exporter shares candles for 2023–2025 between strategies and preserves the existing 360-day files. Run `node tests/test_strategy_home.js` to reconcile the portfolio marks, fees, funding, trade counts and signals. The static web pages work without the local research server.
+
 ## Terminal rollout · December 29
 
 **Confirmed turns · shared** is replay row 257 and terminal strategy `hold_frequency_retrace_one`. Select it in Burst HistGB to preview it. The authenticated replacement flow checks that the six markets are flat and free of working orders. It preserves the previous configuration and starts with signals from completed hours after activation. Publishing this option leaves the running strategy unchanged.
