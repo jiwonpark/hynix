@@ -1,6 +1,11 @@
 """Causal pre-move forecasting for the Upbit KRW universe."""
+import asyncio
+import json
 import math
+import os
 import statistics
+import sys
+from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
 HORIZON_HOURS = 6
@@ -25,8 +30,12 @@ def _feature_at(candles: List[Dict[str, Any]], index: int) -> Optional[Dict[str,
     """Build features using data at or before index only."""
     if index < 30:
         return None
-    window = candles[:index + 1]
+    # 24 log returns need 25 closes. Retain the longer history when a
+    # non-positive close would cause a return to be skipped.
+    window = candles[index - 24:index + 1]
     closes = [float(row["close"]) for row in window]
+    if not all(price > 0 for price in closes):
+        closes = [float(row["close"]) for row in candles[:index + 1]]
     volumes = [float(row.get("volume", 0.0)) for row in window]
     returns = [math.log(b / a) for a, b in zip(closes[:-1], closes[1:]) if a > 0 and b > 0]
     vol6 = statistics.pstdev(returns[-6:]) if len(returns) >= 6 else 0.0
@@ -206,3 +215,66 @@ def rank_universe(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for index, row in enumerate(ranked, 1):
         row["rank"] = index
     return ranked
+
+
+@asynccontextmanager
+async def forecast_worker():
+    """One low-priority interpreter per universe scan, separate from the API's GIL."""
+    # Running this stdlib-only module directly avoids importing another server,
+    # account clients, market histories, or credentials in the child.
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", "-S", "-B", "-u", os.path.abspath(__file__),
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        env={"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {},
+    )
+    slot = asyncio.Lock()
+    broken = False
+
+    async def compute(ticker, candles):
+        nonlocal broken
+        async with slot:
+            if broken:
+                raise BrokenPipeError("Forecast worker interrupted")
+            payload = json.dumps([ticker, candles], allow_nan=False).encode()
+            # A cancelled or late reply must never be delivered to the next market.
+            broken = True
+            try:
+                proc.stdin.write(payload + b"\n")
+                await proc.stdin.drain()
+                line = await asyncio.wait_for(proc.stdout.readline(), timeout=45)
+                if not line:
+                    raise BrokenPipeError("Forecast worker stopped")
+                reply = json.loads(line)
+            except (OSError, asyncio.TimeoutError, ValueError) as exc:
+                raise BrokenPipeError("Forecast worker failed") from exc
+            broken = False
+            if "error" in reply:
+                raise ValueError(reply["error"])
+            return reply["result"]
+
+    try:
+        yield compute
+    finally:
+        proc.stdin.close()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=2)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+
+
+if __name__ == "__main__":
+    if hasattr(os, "nice"):
+        try:
+            os.nice(10)
+        except OSError:
+            # Some sandboxes disallow priority changes. The worker still
+            # runs in its own interpreter with no live API clients.
+            pass
+    for line in sys.stdin:
+        try:
+            ticker, candles = json.loads(line)
+            output = json.dumps({"result": forecast_coin(ticker, candles)}, allow_nan=False)
+        except (ValueError, ArithmeticError, TypeError, KeyError) as exc:
+            output = json.dumps({"error": str(exc)})
+        print(output, flush=True)

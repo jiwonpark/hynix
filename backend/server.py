@@ -87,7 +87,7 @@ from .upbit_client import UpbitClient
 from .terminal_auth import router as terminal_auth_router, authorized as terminal_authorized
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from .strategy_lab import run_ma_stack_backtest, strategy_execution_engine
-from .upbit_scanner import forecast_coin, rank_universe, walk_forward_trades
+from .upbit_scanner import forecast_worker, rank_universe, walk_forward_trades
 from .upbit_book_monitor import UpbitBookMonitor, accepted_market
 from .upbit_arb_scanner import ArbStrategyConfig, UpbitArbScanner
 from .polymarket_arb_scanner import PolyStrategyConfig, PolymarketArbScanner
@@ -5900,25 +5900,30 @@ async def get_upbit_coin_rankings(refresh: bool = False) -> Dict[str, Any]:
         ticker_rows = await upbit_client.get_tickers(symbols)
         tickers = {row.get("market"): row for row in ticker_rows}
         candles_by_market = {}
-        # A full-universe forecast can take minutes on the production host.
-        # Queue one market at a time, leaving the API loop and the other
-        # workers free for account reads, hourly decisions and chart requests.
-        forecast_slot = asyncio.Lock()
-
-        async def inspect(market: str):
+        async def inspect(market: str, compute):
             try:
                 candles = await upbit_client.get_minute_candles(market, 60, 200)
                 candles_by_market[market] = candles
-                async with forecast_slot:
-                    factors = await asyncio.to_thread(forecast_coin, tickers.get(market, {}), candles)
                 ticker = tickers.get(market, {})
+                factors = await compute(ticker, candles)
                 return {"market": market, "symbol": market.removeprefix("KRW-"),
                         **names[market], "price_krw": float(ticker.get("trade_price", 0.0)), **factors}
+            except BrokenPipeError:
+                raise
             except Exception as exc:
                 logger.debug("Upbit scanner skipped %s: %s", market, exc)
                 return None
 
-        inspected = await asyncio.gather(*(inspect(market) for market in symbols))
+        # A thread still monopolizes the interpreter during the hourly scan.
+        # Keep network requests here, and serialize forecasts in a separate process.
+        async with forecast_worker() as compute:
+            tasks = [asyncio.create_task(inspect(market, compute)) for market in symbols]
+            try:
+                inspected = await asyncio.gather(*tasks)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
         rows = rank_universe([row for row in inspected if row is not None])
         forward_validation = update_forward_validation(rows, candles_by_market)
         rows = rank_universe(rows)

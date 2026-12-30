@@ -1,7 +1,6 @@
 import asyncio
 import json
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -105,36 +104,47 @@ class ExecutionRegressions(unittest.IsolatedAsyncioTestCase):
                                low['LONG_SPREAD']['stretch_pts'])
 
     async def test_rankings_keep_api_loop_available_and_serialize_cpu_work(self):
-        loop = asyncio.get_running_loop()
         started = asyncio.Event()
-        release = threading.Event()
-        calls = []
+        release = asyncio.Event()
+        spawn = asyncio.create_subprocess_exec
+        workers = []
 
-        def forecast(ticker, candles):
-            calls.append(threading.get_ident())
-            loop.call_soon_threadsafe(started.set)
-            release.wait(2)
-            return {"score": 61, "expected_return_6h_pct": 1, "trade_value_24h_krw": 1}
+        async def observe(*args, **kwargs):
+            worker = await spawn(*args, **kwargs)
+            workers.append(worker)
+            read = worker.stdout.readline
+
+            async def blocked_read():
+                started.set()
+                await release.wait()
+                return await read()
+
+            worker.stdout.readline = AsyncMock(side_effect=blocked_read)
+            return worker
 
         client = AsyncMock()
         client.get_markets.return_value = [{"market": f"KRW-{i}"} for i in range(4)]
         client.get_tickers.return_value = []
-        client.get_minute_candles.return_value = []
+        client.get_minute_candles.return_value = [
+            {"close": 100+i, "high": 101+i, "low": 99+i, "volume": 1} for i in range(80)
+        ]
         with patch.object(server, "upbit_client", client), \
                 patch.object(server, "upbit_scanner_cache", {}), \
                 patch.object(server, "upbit_scanner_lock", asyncio.Lock()), \
-                patch.object(server, "forecast_coin", forecast), \
+                patch.object(asyncio, "create_subprocess_exec", observe), \
                 patch.object(server, "update_forward_validation", return_value={}):
             task = asyncio.create_task(server.get_upbit_coin_rankings(refresh=True))
             try:
-                await asyncio.wait_for(started.wait(), 1)
-                self.assertEqual(len(calls), 1)
-                self.assertNotIn(threading.get_ident(), calls)
+                await asyncio.wait_for(started.wait(), 3)
+                self.assertEqual(len(workers), 1)
+                self.assertEqual(workers[0].stdout.readline.await_count, 1)
+                self.assertIsNone(workers[0].returncode)
             finally:
                 release.set()
             result = await task
             self.assertEqual(result["ranked_count"], 4)
-            self.assertNotIn(threading.get_ident(), calls)
+            self.assertEqual(workers[0].stdout.readline.await_count, 4)
+            self.assertEqual(workers[0].returncode, 0)
 
     def test_burst_ownership_checks_skip_public_histories(self):
         crypto = {"selected_symbol": "BTCUSDT"}

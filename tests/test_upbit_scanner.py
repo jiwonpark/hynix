@@ -1,6 +1,7 @@
+import asyncio
 import unittest
 
-from backend.upbit_scanner import forecast_coin, rank_universe, walk_forward_trades
+from backend.upbit_scanner import forecast_coin, forecast_worker, rank_universe, walk_forward_trades
 
 
 def candles(count=200, drift=0.001, volume_boost=False):
@@ -51,6 +52,16 @@ class UpbitScannerTests(unittest.TestCase):
         for trade in trades:
             self.assertIn(trade["exit_reason"], {"TARGET", "STOP", "HORIZON"})
             self.assertGreaterEqual(trade["exit_time"], trade["entry_time"])
+
+
+class ForecastIsolationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_one_worker_preserves_each_market_and_recovers_after_bad_input(self):
+        inputs = [({"acc_trade_price_24h": i}, candles(200, drift=i * .001)) for i in (-1, 0, 1)]
+        async with forecast_worker() as compute:
+            with self.assertRaisesRegex(ValueError, "At least 60"):
+                await compute({}, [])
+            results = await asyncio.gather(*(compute(*row) for row in inputs))
+        self.assertEqual(results, [forecast_coin(*row) for row in inputs])
 
 
 if __name__ == "__main__":
