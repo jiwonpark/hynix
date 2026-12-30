@@ -3694,7 +3694,7 @@
     startPolling() {
       if (this.pollTimer) return;
       this.pollTimer = setInterval(() => {
-        if (this.active && !this.refreshing && !this.intervalChartController) {
+        if (this.active && !root.document?.hidden && !this.refreshing && !this.intervalChartController) {
           this.refresh({
             includeReplay: false,
             background: true,
@@ -3761,7 +3761,7 @@
       if (this.marketPollTimer) return;
       this.inspector.start();
       this.marketPollTimer = setInterval(() => {
-        if (this.active && !this.fullRefreshOwnsMarket && !this.marketRefreshPromise) {
+        if (this.active && !root.document?.hidden && !this.fullRefreshOwnsMarket && !this.marketRefreshPromise) {
           this.refreshMarket().catch(() => false);
         }
       }, this.marketPollIntervalMs);

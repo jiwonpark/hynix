@@ -298,7 +298,7 @@
         if (!this.active) return false;
         return this.refresh();
       })();
-      this.pollTimer = setInterval(() => { if (this.active) this.refresh(); }, REFRESH_MS);
+      this.pollTimer = setInterval(() => { if (this.active && !root.document?.hidden) this.refresh(); }, REFRESH_MS);
       return startup;
     }
 

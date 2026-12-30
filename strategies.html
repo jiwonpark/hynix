@@ -37,16 +37,28 @@
     .orange { --ink:#a55512; --tint:#fef0df }
     .aqua { --ink:#096f88; --tint:#e2f4f8 }
     .reports { gap:15px }
-    .reports a { min-height:140px; padding:17px 22px; overflow:hidden; isolation:isolate; background:linear-gradient(105deg,#fff 45%,var(--tint)) }
+    .reports a { min-height:147px; padding:17px 22px; overflow:hidden; isolation:isolate; background:linear-gradient(105deg,#fff 45%,var(--tint)) }
+    .status { display:inline-block; vertical-align:2px; margin-left:8px; padding:2px 7px; border-radius:5px; font:600 11px/1.35 -apple-system,BlinkMacSystemFont,sans-serif; color:#56656b; background:#edf1f2 }
+    .status[data-state="on"] { color:#036250; background:#dcf6eb }
+    .status[data-state="warn"] { color:#914e09; background:#ffefd4 }
+    #sync { margin-left:auto; border:0; padding:4px; background:none; color:var(--muted); cursor:pointer; font:500 12px/1.3 -apple-system,BlinkMacSystemFont,sans-serif; font-variant-numeric:tabular-nums }
+    #sync:hover { color:#087564 }
     .reports .arrow { align-self:flex-start; margin-top:4px; color:var(--ink) }
     .reports strong { font-size:20px; line-height:1.2 }
     .tag { display:flex; align-items:center; gap:7px; text-transform:uppercase; font-size:11px; font-weight:700; letter-spacing:.09em; color:var(--ink); margin-bottom:12px }
     .tag svg { width:16px; height:16px }
     .art { z-index:-1; position:absolute; width:36%; max-width:165px; bottom:-2px; right:-3px; color:var(--ink); opacity:.64; stroke-width:1.4 }
-    @media(min-width:791px) and (max-height:790px) {
+    @media(min-width:791px) and (max-height:900px) {
       .mast { padding:16px 0 }
       h1 { padding:23px 0 29px; font-size:42px }
-      main.wrap { padding:24px 0 }
+      main.wrap { padding:20px 0 }
+      h2 { margin-bottom:12px }
+      nav { gap:7px }
+      a { min-height:clamp(62px,calc(14vh - 39px),80px) }
+      .glyph { width:40px; height:40px; padding:8px }
+      .reports { gap:10px; height:calc(100% - 41px); grid-template-rows:repeat(4,1fr) }
+      .reports a { min-height:108px; padding:12px 18px }
+      .tag { margin-bottom:7px }
     }
     @media(max-width:1000px) {
       .art { width:26% }
@@ -57,6 +69,8 @@
       #wave { right:-120px }
     }
     @media(max-width:790px) {
+      #sync { font-size:11px }
+      .status { margin-left:5px }
       .wrap { width:min(92%,600px) }
       main.wrap { grid-template-columns:1fr; gap:28px; padding:22px 0 32px }
       .mast { padding:16px 0 }
@@ -97,8 +111,18 @@
   </header>
   <main class="wrap">
     <section>
-      <h2 id="live">Dashboards <span>5</span></h2>
+      <h2 id="live">Dashboards <span>7</span><button id="sync" type="button" title="Refresh daemon switches. Enabled bots may still be waiting for a signal or an execution check.">Checking…</button></h2>
       <nav aria-labelledby="live">
+        <a class="mint" href="./?desk=hold">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 18h5v-5h6V8h8M2 22h20M16 3l5 5-5 5"/></svg>
+          <div><strong id="binanceName">Hold · All idle hours</strong><span class="status" id="binance">Checking</span><small>Binance Futures · Hourly strategy and paper replay</small></div>
+          <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
+        </a>
+        <a class="aqua" href="./?desk=lighter-ou">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12h22" stroke-dasharray="2 3"/><path d="M1 17C6-12 10 34 15 15S20 14 23 12"/></svg>
+          <div><strong id="pairName">Lighter · OU mean reversion</strong><span class="status" id="pair">Checking</span><small>SKHY / SKHYNIXUSD · Pair trading and paper replay</small></div>
+          <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
+        </a>
         <a class="mint" href="./?desk=btc-scalping">
           <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12h5l4-9 4 18 4-9h5"/></svg>
           <div><strong>Lighter BTC Scalping</strong><small>Order flow and lead-lag paper trades</small></div>
@@ -111,7 +135,7 @@
         </a>
         <a class="purple" href="./?desk=quant-4h">
           <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6v4m0 7v3m7-17v2m0 8v4m7-10v3m0 5v4"/><rect x="3" y="10" width="4" height="7" rx=".6"/><rect x="10" y="5" width="4" height="8" rx=".6"/><rect x="17" y="10" width="4" height="5" rx=".6"/></svg>
-          <div><strong>4h Quant Trader</strong><small>Ridge forecasts and daily trend filter</small></div>
+          <div><strong>4h Quant Trader</strong><span class="status" id="quant">Checking</span><small>Ridge forecasts and daily trend filter</small></div>
           <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
         </a>
         <a class="orange" href="./?desk=kimchi-squeeze">
@@ -127,8 +151,13 @@
       </nav>
     </section>
     <section>
-      <h2 id="historical">Historical replays <span>3</span></h2>
+      <h2 id="historical">Historical replays <span>4</span></h2>
       <nav class="reports" aria-labelledby="historical">
+        <a class="mint" href="hold-replay.html">
+          <div><span class="tag"><svg aria-hidden="true"><use href="#play"/></svg>360 days</span><strong>Hold · All idle hours</strong><small>Dec 2025 – Dec 2026 · 6 coins</small></div>
+          <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
+          <svg class="art" viewBox="0 0 160 100" aria-hidden="true"><path d="M1 97h19V81h28V62h26V43h34V19h35V5h20"/><path d="M1 107h27V91h28V72h26V53h34V29h35V15h20M1 117h35v-16h28V82h26V63h34V39h35V25h20" opacity=".4"/></svg>
+        </a>
         <a class="blue" href="ema-trend-yearly-replay.html?from=strategies">
           <div><span class="tag"><svg aria-hidden="true"><use href="#play"/></svg>5 years</span><strong>EMA Trend</strong><small>2022–2026 · Year by year</small></div>
           <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
@@ -164,6 +193,56 @@
       line.setAttribute("opacity", .65-i*.015);
       mesh.append(line);
     }
+  </script>
+  <script>
+    const byId = id => document.getElementById(id);
+    const sync = byId("sync");
+    const hourly = new Map([
+      ["release_hold_pool", "Hold · All idle hours"],
+      ["hold_frequency_retrace_one", "Confirmed turns · shared"],
+      ["sz_r48_gb_percoin_cv", "Burst HistGB"]
+    ]);
+    function paintSwitches(data) {
+      byId("binanceName").textContent = hourly.get(data?.binance?.strategy) || "Binance Futures · Hourly";
+      const pair = data?.pair;
+      byId("pairName").textContent = pair?.strategy === "ou_quant" ? "Lighter · OU mean reversion"
+        : pair?.name ? "Lighter · " + pair.name : "Lighter · Pair trading";
+      for (const id of ["binance","pair","quant"]) {
+        const status = byId(id);
+        const bot = data?.[id];
+        const known = typeof bot?.enabled === "boolean";
+        const flag = bot?.attention ? "Check" : bot?.enabled && bot.retrying ? "Retrying" : "";
+        status.textContent = known ? (bot.enabled ? "Enabled" : "Off") + (flag ? " · " + flag : "") : "Unavailable";
+        status.dataset.state = !known || flag ? "warn" : bot.enabled ? "on" : "off";
+      }
+      sync.textContent = data ? "↻  " + time.format(data.server_time_ms) + " KST" : "↻  Retry status";
+    }
+    async function checkSwitches() {
+      if (sync.disabled || document.hidden) return;
+      sync.disabled = true;
+      const request = new AbortController();
+      const timeout = setTimeout(() => request.abort(), 10000);
+      try {
+        const response = await fetch("./api/strategy-desk/status", {cache:"no-store", signal:request.signal});
+        if (!response.ok) throw new Error("Status unavailable");
+        const data = await response.json();
+        if (!Number.isFinite(data.server_time_ms) || Math.abs(Date.now() - data.server_time_ms) > 30000)
+          throw new Error("Stale status");
+        paintSwitches(data);
+      } catch {
+        paintSwitches(null);
+      } finally {
+        clearTimeout(timeout);
+        sync.disabled = false;
+      }
+    }
+    sync.onclick = checkSwitches;
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) paintSwitches(null);
+      else checkSwitches();
+    });
+    window.addEventListener("pageshow", checkSwitches);
+    setInterval(checkSwitches, 30000);
   </script>
 </body>
 </html>

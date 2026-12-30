@@ -5,6 +5,8 @@ const fmt = (n, digits = 2) => n.toLocaleString("en-US", {minimumFractionDigits:
 const kst = seconds => new Date((seconds + 9 * 3600) * 1000).toISOString().slice(0,16).replace("T"," ");
 const colors = ["#f2bd54", "#92a8ff", "#d38cef"];
 const spans = [7, 24, 60];
+const otherReplay = isHold ? "confirmed-turns-replay.html" : "hold-replay.html";
+$("compare").href = otherReplay;
 
 function render(data) {
   const trades = Object.values(data.coins).flatMap(c => c.trades);
@@ -130,6 +132,7 @@ function render(data) {
   for (const button of document.querySelectorAll("[data-days]")) button.onclick = () => setDays(Number(button.dataset.days));
 
   function switchCoin() {
+    $("compare").href = otherReplay + "?coin=" + coin.value;
     const range = scale.getVisibleLogicalRange();
     selected = -1;
     asset = data.coins[coin.value];
@@ -188,7 +191,7 @@ async function load() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30000);
   try {
-    const response = await fetch("confirmed-turns-360.json", {signal:controller.signal});
+    const response = await fetch(isHold ? "hold-360.json" : "confirmed-turns-360.json", {signal:controller.signal});
     if (!response.ok) throw new Error("HTTP " + response.status);
     const data = await response.json();
     document.querySelector("main").hidden = false;

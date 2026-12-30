@@ -3,8 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Confirmed turns · shared — Hyperion replay</title>
+  <title>Historical replay · Hyperion</title>
+  <script>
+    const isHold = location.pathname.endsWith("/hold-replay.html");
+    document.documentElement.className = isHold ? "hold" : "turns";
+    document.title = (isHold ? "Hold · All idle hours" : "Confirmed turns · shared") + " — Hyperion replay";
+  </script>
   <style>
+    html.hold .turns,html.turns .hold { display:none }
+    #compare { margin-left:auto }
     * { box-sizing:border-box }
     body { margin:auto; max-width:1560px; padding:20px clamp(12px,3vw,40px) 40px; background:#0b1521; color:#ebf1f6; font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-variant-numeric:tabular-nums; color-scheme:dark }
     nav,section,.tools,.ranges { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px }
@@ -37,16 +44,20 @@
   </style>
 </head>
 <body>
-  <nav><a href="strategies.html">← Strategies</a>HYPERION &nbsp; / &nbsp; HISTORICAL REPLAY</nav>
-  <h1>Confirmed turns · shared</h1>
+  <nav><a href="strategies.html">← Strategies</a>HYPERION &nbsp; / &nbsp; HISTORICAL REPLAY
+    <a id="compare"><span class="hold">Confirmed turns · shared →</span><span class="turns">Hold · All idle hours →</span></a>
+  </nav>
+  <h1 class="hold">Hold · All idle hours</h1>
+  <h1 class="turns">Confirmed turns · shared</h1>
   <p>Six-coin simulation · 14 Dec 2025 – 9 Dec 2026 KST · Binance USDT perpetuals · Trading fees and funding included</p>
   <details>
     <summary>How the strategy works</summary>
-    <p>Hourly breakout signals use four-hour price moves and turnover. Three extra setups look for a reversal after a quiet shock, a pullback after a broad breakout, or a high-volume turn aligned with the weekly move. Supplemental calls share 10% of equity within spare capacity. A primary call takes priority.</p>
+    <p class="hold">Each hour, Hold looks for a four-hour move above two normalized units in either direction and turnover above twice its baseline. A 30-day risk check limits direction. The original trade request ends after an 8% favorable five-minute close or 48 hours. During idle hours, Hold can keep an existing position if the 24-hour price channel or forecast supports it.</p>
+    <p class="turns">Hourly breakout signals use four-hour price moves and turnover. Three extra setups look for a reversal after a quiet shock, a pullback after a broad breakout, or a high-volume turn aligned with the weekly move. Supplemental calls share 10% of equity within spare capacity. A primary call takes priority.</p>
     <p>Rules determine direction. Supervised trees and a neural network size positions, with trees alone for XRP. Ridge forecasts help decide when to keep a position. This study used no reinforcement learning. The same history was used to select the strategy.</p>
   </details>
   <p id="loading" role="status">Loading the archived simulation…</p>
-  <p id="error" role="alert" hidden>Replay unavailable. <a href="confirmed-turns-replay.html">Retry</a></p>
+  <p id="error" role="alert" hidden>Replay unavailable. <a href="">Retry</a></p>
   <main hidden>
     <section aria-label="Shared portfolio">
       <div>Portfolio net return<b id="net"></b></div>
@@ -65,7 +76,7 @@
     </div>
     <div id="quote" aria-live="off"></div>
     <div id="chart" aria-label="Hourly candles, moving averages and shared portfolio equity"></div>
-    <p>1h closes · KST · <span class="up">▲ Long</span> and <span class="down">▼ short</span> signals, hollow for supplemental calls. Shaded triangles show simulated positions by net profit or loss. The blue line tracks all six coins from 1,000 USDT.</p>
+    <p>1h closes · KST · <span class="up">▲ Long</span> and <span class="down">▼ short</span> signals<span class="turns">, hollow for supplemental calls</span>. Shaded triangles show simulated positions by net profit or loss. The blue line tracks all six coins from 1,000 USDT.</p>
     <h2 id="title"></h2>
     <p id="tally"></p>
     <div class="ledger">
@@ -77,6 +88,6 @@
     <p>Open positions use the final mark. Returns use total entry notional. Fill timestamps use the original five-minute simulation clock.</p>
   </main>
   <script src="lightweight-charts.standalone.production.js?v=4.2.3"></script>
-  <script src="confirmed-turns-replay.js"></script>
+  <script src="confirmed-turns-replay.js?v=20261230-hold"></script>
 </body>
 </html>
