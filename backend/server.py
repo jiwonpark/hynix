@@ -91,6 +91,7 @@ from .upbit_scanner import forecast_coin, rank_universe, walk_forward_trades
 from .upbit_book_monitor import UpbitBookMonitor, accepted_market
 from .upbit_arb_scanner import ArbStrategyConfig, UpbitArbScanner
 from .polymarket_arb_scanner import PolyStrategyConfig, PolymarketArbScanner
+from .perp_arb_scanner import PerpArbConfig, PerpArbScanner
 from .ema_trend_engine import EmaTrendConfig, EmaTrendEngine
 from .forecast_validation import update_forward_validation
 
@@ -227,6 +228,8 @@ upbit_book_monitor = UpbitBookMonitor()
 upbit_arb_scanner = UpbitArbScanner()
 polymarket_arb_scanner = PolymarketArbScanner()
 polymarket_refresh_lock = asyncio.Lock()
+perp_arb_scanner = PerpArbScanner()
+perp_arb_refresh_lock = asyncio.Lock()
 ema_trend_engine = EmaTrendEngine()
 ema_trend_lock = asyncio.Lock()
 lighter_client = LighterClient()
@@ -5652,6 +5655,83 @@ async def get_polymarket_mispricing(
     snap = polymarket_arb_scanner.snapshot(cfg, show_blocked=show_blocked, limit=limit)
     snap["mode"] = "on_demand"
     return snap
+
+
+@app.get("/api/perp-arb/scan")
+async def get_perp_arb_scan(
+    venue_scope: str = Query("connected"),
+    trade_size_usd: float = Query(1000.0, ge=50.0, le=250000.0),
+    fee_mode: str = Query("taker"),
+    lighter_fee_bps: float = Query(0.0, ge=0.0, le=30.0),
+    binance_fee_bps: float = Query(5.0, ge=0.0, le=30.0),
+    bybit_fee_bps: float = Query(5.5, ge=0.0, le=30.0),
+    hyperliquid_fee_bps: float = Query(4.5, ge=0.0, le=30.0),
+    use_min_net_basis: bool = Query(True),
+    min_net_basis_bps: float = Query(5.0, ge=-500.0, le=5000.0),
+    use_min_funding_apr: bool = Query(False),
+    min_funding_apr: float = Query(25.0, ge=0.0, le=5000.0),
+    use_min_vol_usd: bool = Query(True),
+    min_vol_usd: float = Query(100000.0, ge=0.0, le=1000000000.0),
+    max_oracle_diff_bps: float = Query(50.0, ge=1.0, le=500.0),
+    require_l2_verified: bool = Query(False),
+    show_blocked: bool = Query(True),
+    limit: int = Query(40, ge=1, le=100),
+    refresh: bool = Query(False),
+) -> Dict[str, Any]:
+    """On-demand cross-exchange perpetual basis, L2 depth, and funding scanner. Read only: never places orders."""
+    needs_scan = refresh or perp_arb_scanner._last_markets is None
+    if needs_scan:
+        async with perp_arb_refresh_lock:
+            still_needs = refresh or perp_arb_scanner._last_markets is None
+            if still_needs:
+                try:
+                    await asyncio.to_thread(perp_arb_scanner.poll_once)
+                except Exception as exc:
+                    logger.warning("On-demand PerpArbScanner poll error: %s", exc)
+                    with perp_arb_scanner._lock:
+                        perp_arb_scanner._last_error = str(exc)
+                        perp_arb_scanner._connected = False
+    cfg = PerpArbConfig(
+        venue_scope=venue_scope,
+        trade_size_usd=trade_size_usd,
+        fee_mode=fee_mode,
+        lighter_fee_bps=lighter_fee_bps,
+        binance_fee_bps=binance_fee_bps,
+        bybit_fee_bps=bybit_fee_bps,
+        hyperliquid_fee_bps=hyperliquid_fee_bps,
+        use_min_net_basis=use_min_net_basis,
+        min_net_basis_bps=min_net_basis_bps,
+        use_min_funding_apr=use_min_funding_apr,
+        min_funding_apr=min_funding_apr,
+        use_min_vol_usd=use_min_vol_usd,
+        min_vol_usd=min_vol_usd,
+        max_oracle_diff_bps=max_oracle_diff_bps,
+        require_l2_verified=require_l2_verified,
+    )
+    return perp_arb_scanner.snapshot(cfg, show_blocked=show_blocked, limit=limit)
+
+
+@app.get("/api/perp-arb/history")
+async def get_perp_arb_history(
+    asset: str = Query("SKHY"),
+    long_venue: str = Query("Lighter"),
+    short_venue: str = Query("Binance"),
+    lookback_days: int = Query(7, ge=1, le=14),
+    trade_size_usd: float = Query(1000.0, ge=50.0, le=250000.0),
+) -> Dict[str, Any]:
+    """On-demand 7-day spread history, realized funding prints, and simultaneous L2 ladder. Read only."""
+    try:
+        return await asyncio.to_thread(
+            perp_arb_scanner.fetch_pair_history,
+            asset,
+            long_venue,
+            short_venue,
+            lookback_days=lookback_days,
+            trade_size_usd=trade_size_usd,
+        )
+    except Exception as exc:
+        logger.warning("PerpArbScanner history error (%s %s->%s): %s", asset, long_venue, short_venue, exc)
+        return {"ok": False, "read_only": True, "error": str(exc)}
 
 
 @app.get("/api/ema-trend/replay")
