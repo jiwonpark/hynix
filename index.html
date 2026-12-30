@@ -885,7 +885,7 @@
 
     /* --- Top-Level Hamburger Navigation Bar & Slide-Over Drawer --- */
     html:not(.strategy-view) .strategy-home-link,
-    .strategy-view :is(#mainMenuToggle, #mainNavCountHint, #mainNavLiveBots, #mainNavDrawer, #tabContentBacktest) {
+    .strategy-view :is(#mainMenuToggle, #mainNavCountHint, #mainNavLiveBots, #mainNavDrawer, #tabContentBacktest, #position, #topEyebrow) {
       display: none !important;
     }
     .strategy-home-link {
@@ -6043,10 +6043,10 @@
       const assetKey = "skhynix_arb";
       const lang = window.currentLang === "ko" ? "ko" : "en";
       const copy = ASSET_UI_COPY.skhynix_arb[lang] || ASSET_UI_COPY.skhynix_arb.en;
-      if ($("topTitle")) $("topTitle").textContent = copy[0];
+      if ($("topTitle")) $("topTitle").textContent = strategyView ? "HYPERION · Strategy desk" : copy[0];
       if ($("secNewsCatalyst")) $("secNewsCatalyst").textContent = copy[1];
       if ($("subNewsCatalyst")) $("subNewsCatalyst").textContent = copy[2];
-      document.title = "HYPERION // Dual-Leg Quant Terminal";
+      if (!strategyView) document.title = "HYPERION // Dual-Leg Quant Terminal";
     }
     function updateStrategyDropdown() {
       const select = $("strategyMode");
@@ -12075,6 +12075,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       if (!target) return;
       const iconEl = target.querySelector(".navBtnIcon");
       const titleEl = target.querySelector(".navBtnText strong");
+      if (strategyView && titleEl) document.title = titleEl.textContent.trim() + " · Hyperion";
       const subEl = target.querySelector(".navBtnText small");
       const pillEl = target.querySelector(".navLivePill");
       if ($("mainActiveViewIcon")) $("mainActiveViewIcon").textContent = iconEl ? iconEl.textContent : "📊";
