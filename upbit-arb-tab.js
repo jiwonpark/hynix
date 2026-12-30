@@ -346,8 +346,8 @@
       wrap.innerHTML = `
         <div class="uab-head">
           <div>
-            <h2>Upbit Open-Wallet Arb Scanner <span class="uab-badge-ro">READ ONLY · NO ORDERS</span></h2>
-            <div class="uab-sub">Live L1–L15 exact-sweep Upbit KRW ↔ Binance Spot premium monitor with token-identity, wallet, withdrawal-gas, and empirical survival rules.</div>
+            <h2>🌶️ Kimchi Squeeze <span class="uab-badge-ro">READ ONLY · NO ORDERS</span></h2>
+            <div class="uab-sub">Empirical Upbit KRW ↔ Binance Spot open-wallet dislocation engine — separates transfer-survivable backwardation squeezes from inventory-only micro-bursts.</div>
           </div>
           <div class="uab-meta" id="upbitArbMeta">Connecting…</div>
         </div>

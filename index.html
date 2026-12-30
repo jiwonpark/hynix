@@ -871,15 +871,250 @@
     }
     code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
-    /* --- Top-Level Navigation Tabs --- */
-    .mainNavTabs {
-      display: grid;
-      grid-template-columns: repeat(6, minmax(0, 1fr));
-      gap: var(--terminal-space-min);
+    /* --- Top-Level Hamburger Navigation Bar & Slide-Over Drawer --- */
+    .mainNavBar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
       margin: var(--terminal-space-min) 0;
-      border-bottom: 2px solid #cbd5e1;
-      padding-bottom: 0;
+      padding: 7px 10px;
+      background: #ffffff;
+      border: 1.5px solid #cbd5e1;
+      border-radius: 10px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
       width: 100%;
+      box-sizing: border-box;
+    }
+    .mainMenuToggle {
+      width: auto !important;
+      min-width: 0 !important;
+      height: 36px !important;
+      padding: 0 12px !important;
+      flex: 0 0 auto !important;
+      display: inline-flex !important;
+      align-items: center;
+      gap: 8px;
+      background: #0f172a !important;
+      color: #ffffff !important;
+      border: 1px solid #0f172a !important;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease, transform 0.12s ease;
+    }
+    .mainMenuToggle:hover {
+      background: #1e293b !important;
+    }
+    .hamburgerIcon {
+      display: inline-flex;
+      flex-direction: column;
+      justify-content: space-between;
+      width: 16px;
+      height: 12px;
+      flex-shrink: 0;
+    }
+    .hamburgerIcon span {
+      display: block;
+      height: 2px;
+      width: 100%;
+      background: currentColor;
+      border-radius: 2px;
+    }
+    .mainActiveViewSummary {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      flex: 1 1 auto;
+      padding: 3px 8px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .mainActiveViewSummary:hover {
+      background: #f1f5f9;
+    }
+    .mainActiveViewIcon {
+      font-size: 18px;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+    .mainActiveViewText {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      gap: 1px;
+    }
+    .mainActiveViewText strong {
+      font-size: 13.5px;
+      font-weight: 800;
+      color: #0f172a;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mainActiveViewText small {
+      font-size: 11px;
+      color: #64748b;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mainNavLiveBots {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+    .mainNavBotChip {
+      width: auto !important;
+      height: auto !important;
+      display: inline-flex !important;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px !important;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 800;
+      background: #059669 !important;
+      color: #ffffff !important;
+      border: 1px solid #047857 !important;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .mainNavBotChip.recovery {
+      background: #d97706 !important;
+      border-color: #b45309 !important;
+    }
+    .mainNavCountHint {
+      font-size: 11px;
+      font-weight: 700;
+      color: #475569;
+      background: #f1f5f9;
+      border: 1px solid #e2e8f0;
+      border-radius: 999px;
+      padding: 4px 10px;
+      white-space: nowrap;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .mainNavCountHint:hover {
+      background: #e2e8f0;
+      color: #0f172a;
+    }
+    .mainNavBackdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      backdrop-filter: blur(2px);
+      z-index: 1190;
+      opacity: 0;
+      transition: opacity 0.18s ease;
+    }
+    .mainNavBackdrop.open {
+      opacity: 1;
+    }
+    .mainNavDrawer {
+      position: fixed;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      width: 368px;
+      max-width: 90vw;
+      background: #ffffff;
+      border-right: 1px solid #cbd5e1;
+      box-shadow: 12px 0 32px rgba(15, 23, 42, 0.18);
+      z-index: 1200;
+      display: flex;
+      flex-direction: column;
+      transform: translateX(-104%);
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+      visibility: hidden;
+    }
+    .mainNavDrawer.open {
+      transform: translateX(0);
+      visibility: visible;
+    }
+    .mainNavDrawerHead {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 14px 14px 10px;
+      border-bottom: 1px solid #e2e8f0;
+      background: #f8fafc;
+      flex-shrink: 0;
+    }
+    .mainMenuClose {
+      width: 32px !important;
+      min-width: 32px !important;
+      height: 32px !important;
+      padding: 0 !important;
+      display: inline-flex !important;
+      align-items: center;
+      justify-content: center;
+      background: #ffffff !important;
+      color: #334155 !important;
+      border: 1px solid #cbd5e1 !important;
+      border-radius: 7px;
+      font-size: 14px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .mainMenuClose:hover {
+      background: #e2e8f0 !important;
+      color: #0f172a !important;
+    }
+    .mainNavSearchWrap {
+      padding: 8px 12px;
+      border-bottom: 1px solid #e2e8f0;
+      background: #ffffff;
+      flex-shrink: 0;
+    }
+    .mainNavSearchWrap input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 7px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      font-size: 12.5px;
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    .mainNavSearchWrap input:focus {
+      outline: none;
+      border-color: #0284c7;
+      background: #ffffff;
+    }
+    .mainNavTabs {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 10px 24px;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      flex: 1 1 auto;
+      width: 100%;
+      box-sizing: border-box;
+      margin: 0;
+      border-bottom: 0;
+    }
+    .mainNavGroupLabel {
+      font-size: 10.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #64748b;
+      padding: 10px 6px 4px;
+      margin-top: 2px;
+    }
+    .mainNavGroupLabel:first-child {
+      padding-top: 4px;
+      margin-top: 0;
     }
 
     /* Unified compact density across every main tab. Keep component padding intact,
@@ -935,33 +1170,34 @@
     .mainNavBtn {
       display: flex;
       align-items: center;
-      gap: 8px;
-      padding: 9px 12px;
-      border-radius: 8px 8px 0 0;
-      background: #f1f5f9;
-      border: 1.5px solid #cbd5e1;
-      border-bottom: 0;
-      color: #64748b;
+      gap: 9px;
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      color: #334155;
       cursor: pointer;
       position: relative;
-      bottom: -2px;
-      transition: all 0.15s ease;
+      transition: all 0.14s ease;
       height: auto;
       text-align: left;
       min-width: 0;
       overflow: hidden;
+      box-sizing: border-box;
+      flex-shrink: 0;
     }
     .mainNavBtn:hover {
-      background: #e2e8f0;
+      background: #eff6ff;
+      border-color: #93c5fd;
       color: #0f172a;
     }
     .mainNavBtn.active {
-      background: #ffffff;
+      background: #eff6ff;
       color: #0284c7;
       border-color: #0284c7;
-      border-top: 3.5px solid #0284c7;
-      border-bottom: 2px solid #ffffff;
-      box-shadow: 0 -2px 8px rgba(2, 132, 199, 0.12);
+      border-left: 4px solid #0284c7;
+      box-shadow: 0 1px 4px rgba(2, 132, 199, 0.14);
       font-weight: 800;
     }
     .navBtnIcon {
@@ -987,7 +1223,7 @@
       display: block;
     }
     .navBtnText small {
-      font-size: 10px;
+      font-size: 10.5px;
       color: #64748b;
       font-weight: 600;
       white-space: nowrap;
@@ -1000,7 +1236,7 @@
       font-weight: 800;
       background: #e0f2fe;
       color: #0369a1;
-      padding: 2px 5px;
+      padding: 2px 6px;
       border-radius: 4px;
       margin-left: auto;
       border: 1px solid #bae6fd;
@@ -1013,25 +1249,29 @@
       color: #ffffff;
       border-color: #0284c7;
     }
-    .mainNavBtn .navLivePill.active {
+    .mainNavBtn .navLivePill.active,
+    #mainActiveViewPill.active {
       background: #059669 !important;
       color: #ffffff !important;
       border-color: #047857 !important;
       box-shadow: 0 0 8px rgba(5, 150, 105, 0.5) !important;
       animation: navPillGlow 2s infinite ease-in-out;
     }
-    .mainNavBtn .navLivePill.paused {
+    .mainNavBtn .navLivePill.paused,
+    #mainActiveViewPill.paused {
       background: #64748b !important;
       color: #ffffff !important;
       border-color: #475569 !important;
     }
-    .mainNavBtn .navLivePill.recovery {
+    .mainNavBtn .navLivePill.recovery,
+    #mainActiveViewPill.recovery {
       background: #d97706 !important;
       color: #ffffff !important;
       border-color: #b45309 !important;
       animation: navPillGlow 1.2s infinite ease-in-out;
     }
-    .mainNavBtn .navLivePill.blocked {
+    .mainNavBtn .navLivePill.blocked,
+    #mainActiveViewPill.blocked {
       background: #d97706 !important;
       color: #ffffff !important;
       border-color: #b45309 !important;
@@ -1042,25 +1282,14 @@
       50% { opacity: 0.85; transform: scale(1.05); }
     }
 
-    @media (max-width: 1024px) {
-      .mainNavTabs {
-        display: flex;
-        overflow-x: auto;
-        -webkit-overflow-scrolling: touch;
-        scrollbar-width: thin;
-        gap: 6px;
-      }
-      .mainNavBtn {
-        flex: 0 0 auto;
-        min-width: 210px;
-      }
-    }
     @media (max-width: 640px) {
-      .mainNavBtn {
-        min-width: 160px;
-        padding: 8px 10px;
+      .mainNavCountHint {
+        display: none;
       }
-      .navBtnText small {
+      .mainActiveViewText small {
+        display: none;
+      }
+      .mainMenuLabel {
         display: none;
       }
     }
@@ -2789,26 +3018,21 @@
         align-items: center;
         justify-content: center;
       }
-      .mainNavTabs {
-        width: 100%;
-        max-width: 100%;
-        gap: var(--terminal-space-min);
-        margin: var(--terminal-space-min) 0;
-        padding: 0 0 3px;
-        overscroll-behavior-inline: contain;
-        scroll-snap-type: inline proximity;
+      .mainNavBar {
+        padding: 6px 8px;
+        gap: 8px;
+      }
+      .mainNavDrawer {
+        width: 320px;
+        max-width: 90vw;
       }
       .mainNavBtn {
-        width: 150px;
-        min-width: 150px;
-        max-width: none;
-        flex: 0 0 150px;
-        min-height: 50px;
-        padding: 8px 9px;
-        scroll-snap-align: start;
+        width: 100%;
+        min-height: 44px;
+        padding: 8px 10px;
       }
-      .navBtnText strong { font-size: 11.5px; }
-      .navLivePill { font-size: 8px; padding: 2px 4px; }
+      .navBtnText strong { font-size: 12px; }
+      .navLivePill { font-size: 8.5px; padding: 2px 5px; }
 
       .controls,
       .controlSection,
@@ -3019,164 +3243,211 @@
       <h1 id="topTitle" style="letter-spacing: -0.5px; font-weight: 900;">HYPERION · Dual-Leg Quant Terminal</h1>
     </section>
 
-    <!-- Top Primary Navigation Tabs -->
-    <nav class="mainNavTabs" aria-label="Primary Navigation">
-      <button id="navTabBacktest" class="mainNavBtn active" type="button">
-        <span class="navBtnIcon">📊</span>
-        <div class="navBtnText">
-          <strong id="lblNavBacktest">Backtest & Strategy Research</strong>
-          <small id="subNavBacktest">Tuning & Simulation</small>
+    <!-- Top Primary Hamburger Navigation Bar & Slide-Over Drawer -->
+    <div class="mainNavBar" role="navigation" aria-label="Primary Navigation">
+      <button id="mainMenuToggle" class="mainMenuToggle" type="button" aria-expanded="false" aria-controls="mainNavDrawer" aria-label="Open navigation menu">
+        <span class="hamburgerIcon" aria-hidden="true"><span></span><span></span><span></span></span>
+        <span class="mainMenuLabel">Menu</span>
+      </button>
+      <div id="mainActiveViewSummary" class="mainActiveViewSummary" role="button" tabindex="0" title="Click to switch terminal or scanner">
+        <span id="mainActiveViewIcon" class="mainActiveViewIcon">📊</span>
+        <div class="mainActiveViewText">
+          <strong id="mainActiveViewTitle">Backtest &amp; Strategy Research</strong>
+          <small id="mainActiveViewSub">Tuning &amp; Simulation</small>
         </div>
-      </button>
-      <button id="navTabTrading" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">⚡</span>
-        <div class="navBtnText">
-          <strong id="lblNavTrading">Live & Paper Execution Terminal</strong>
-          <small id="subNavTrading">Autonomous Bot & Orders</small>
+        <span id="mainActiveViewPill" class="navLivePill" style="display:none;"></span>
+      </div>
+      <div id="mainNavLiveBots" class="mainNavLiveBots" aria-label="Running live bots"></div>
+      <span id="mainNavCountHint" class="mainNavCountHint" title="Open navigation drawer (21 views)">21 Views ▾</span>
+    </div>
+
+    <div id="mainNavBackdrop" class="mainNavBackdrop" hidden></div>
+    <aside id="mainNavDrawer" class="mainNavDrawer" aria-label="All Terminals and Scanners" aria-hidden="true">
+      <div class="mainNavDrawerHead">
+        <div>
+          <strong style="font-size:15px;color:#0f172a;">HYPERION Navigation</strong>
+          <div style="font-size:11.5px;color:#64748b;">21 terminals, arb engines &amp; research labs</div>
         </div>
-        <span id="navLivePill" class="navLivePill paused">○ AUTO PAUSED</span>
-      </button>
-      <button id="navTabLighter" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">🏛️</span>
-        <div class="navBtnText">
-          <strong>Institutional Grid Engine</strong>
-          <small>Multi-Tier Parity Bands · Auto-Rebalance</small>
-        </div>
-        <span id="navLighterLivePill" class="navLivePill paused">○ GRID PAUSED</span>
-      </button>
-      <button id="navTabCrypto" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">🪙</span>
-        <div class="navBtnText">
-          <strong id="lblNavCrypto">Single-Leg Crypto Terminal</strong>
-          <small id="subNavCrypto">Autonomous Multi-Regime Quantitative Engine</small>
-        </div>
-        <span id="navCryptoLivePill" class="navLivePill paused">○ AUTO PAUSED</span>
-      </button>
-      <button id="navTabLighterCrypto" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">◈</span>
-        <div class="navBtnText">
-          <strong>Lighter Crypto Terminal</strong>
-          <small>Single-Leg Perpetuals · Independent Bot</small>
-        </div>
-        <span id="navLighterCryptoLivePill" class="navLivePill paused">○ AUTO PAUSED</span>
-      </button>
-      <button id="navTabLighterMicro" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">≋</span>
-        <div class="navBtnText">
-          <strong>Lighter Order-Flow Lab</strong>
-          <small>Live L2 + Tape · Causal Paper Replay</small>
-        </div>
-        <span id="navLighterMicroLivePill" class="navLivePill paused">○ SHADOW ONLY</span>
-      </button>
-      <button id="navTabPairs" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">⚖️</span>
-        <div class="navBtnText">
-          <strong id="lblNavPairs">Hedge-Worthy Pairs Explorer</strong>
-          <small id="subNavPairs">Cointegration Screener</small>
-        </div>
-        <span id="navPairsPill" class="navLivePill" style="background:#0284c7;color:#fff;">SCANNER</span>
-      </button>
-      <button id="navTabCompound" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">🔁</span>
-        <div class="navBtnText">
-          <strong id="lblNavCompound">Micro-Compounding Engine</strong>
-          <small id="subNavCompound">Safe Geometric Compounding</small>
-        </div>
-        <span id="navCompoundPill" class="navLivePill" style="background:#10b981;color:#fff;">COMPOUND</span>
-      </button>
-      <button id="navTabStrategyLab" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">🧪</span>
-        <div class="navBtnText">
-          <strong>Strategy Lab</strong>
-          <small>Multi-market Backtesting</small>
-        </div>
-        <span class="navLivePill" style="background:#7c3aed;color:#fff;">NEW</span>
-      </button>
-      <button id="navTabUpbitScanner" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">🚀</span>
-        <div class="navBtnText">
-          <strong>Upbit Coin Radar</strong>
-          <small>All KRW Markets Ranked</small>
-        </div>
-        <span class="navLivePill" style="background:#059669;color:#fff;">RANK</span>
-      </button>
-      <button id="navTabMultiSpan" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">🔭</span>
-        <div class="navBtnText">
-          <strong>Multi-Span Matrix</strong>
-          <small>1s · 5m · 15m · 1h · 1d Synced</small>
-        </div>
-        <span class="navLivePill" style="background:#0284c7;color:#fff;">SYNC</span>
-      </button>
-      <button id="navTabPriceForecast" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">⌁</span>
-        <div class="navBtnText">
-          <strong>4h Quant Trader</strong>
-          <small>4h Causal Ridge + completed 1d trend</small>
-        </div>
-        <span id="navPillForecastTrader" class="navLivePill" style="background:#0891b2;color:#fff;">4H</span>
-      </button>
-      <button id="navTabReversalTransformer" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">⟲</span>
-        <div class="navBtnText">
-          <strong>ETH Alignment</strong>
-          <small>5m · 1h · 1D · research only</small>
-        </div>
-        <span class="navLivePill" style="background:#7c3aed;color:#fff;">RESEARCH</span>
-      </button>
-      <button id="navTabLighterSpread" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">∿</span>
-        <div class="navBtnText">
-          <strong>Lighter Spread</strong>
-          <small>ETH touch · research only</small>
-        </div>
-        <span class="navLivePill" style="background:#7c3aed;color:#fff;">RESEARCH</span>
-      </button>
-      <button id="navTabUpbitBook" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">▤</span>
-        <div class="navBtnText">
-          <strong>Upbit Book</strong>
-          <small>KRW flow · 24h, 09:00 marked</small>
-        </div>
-        <span class="navLivePill" style="background:#0f766e;color:#fff;">READ</span>
-      </button>
-      <button id="navTabUpbitArb" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">⇄</span>
-        <div class="navBtnText">
-          <strong>Upbit Arb</strong>
-          <small>Open-wallet · $1k exact sweep</small>
-        </div>
-        <span class="navLivePill" style="background:#0f766e;color:#fff;">READ</span>
-      </button>
-      <button id="navTabPolymarketArb" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">◈</span>
-        <div class="navBtnText">
-          <strong>Polymarket</strong>
-          <small>Dutch book · 0% maker rebates</small>
-        </div>
-        <span class="navLivePill" style="background:#0f766e;color:#fff;">READ</span>
-      </button>
-      <button id="navTabEmaTrend" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">↗</span>
-        <div class="navBtnText">
-          <strong>EMA Trend</strong>
-          <small>4H EMA 50/200 · 0bp Lighter</small>
-        </div>
-        <span class="navLivePill" style="background:#4338ca;color:#fff;">PAPER</span>
-      </button>
-      <button id="navTabHistoricalMatches" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">⌕</span><div class="navBtnText"><strong>Historical Matches</strong><small>MACD setup · historical analogs</small></div>
-        <span class="navLivePill" style="background:#7c3aed;color:#fff;">RESEARCH</span>
-      </button>
-      <button id="navTabBurstGb" class="mainNavBtn" type="button">
-        <span class="navBtnIcon">⚡</span><div class="navBtnText"><strong>Burst HistGB</strong><small>Hold / Confirmed turns · 1h</small></div>
-        <span id="navPillBurstGb" class="navLivePill" style="background:#64748b;color:#fff;">—</span>
-      </button>
-      <a href="stream-rl.html" class="mainNavBtn" style="text-decoration:none">
-        <span class="navBtnIcon">≋</span><div class="navBtnText"><strong>Real-time RL</strong><small>ETH depth &amp; trades</small></div>
-        <span class="navLivePill" style="background:#0f766e;color:white">PAPER ONLY</span>
-      </a>
-    </nav>
+        <button id="mainMenuClose" class="mainMenuClose" type="button" aria-label="Close navigation menu">✕</button>
+      </div>
+      <div class="mainNavSearchWrap">
+        <input id="mainNavSearch" type="search" placeholder="Filter views (e.g. Kimchi, EMA, Lighter, Crypto)…" autocomplete="off" aria-label="Filter navigation views">
+      </div>
+      <nav class="mainNavTabs" aria-label="Primary Navigation List">
+        <div class="mainNavGroupLabel">Live Execution Terminals</div>
+        <button id="navTabTrading" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">⚡</span>
+          <div class="navBtnText">
+            <strong id="lblNavTrading">Live &amp; Paper Execution Terminal</strong>
+            <small id="subNavTrading">Autonomous Bot &amp; Orders</small>
+          </div>
+          <span id="navLivePill" class="navLivePill paused">○ AUTO PAUSED</span>
+        </button>
+        <button id="navTabLighter" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">🏛️</span>
+          <div class="navBtnText">
+            <strong>Institutional Grid Engine</strong>
+            <small>Multi-Tier Parity Bands · Auto-Rebalance</small>
+          </div>
+          <span id="navLighterLivePill" class="navLivePill paused">○ GRID PAUSED</span>
+        </button>
+        <button id="navTabCrypto" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">🪙</span>
+          <div class="navBtnText">
+            <strong id="lblNavCrypto">Single-Leg Crypto Terminal</strong>
+            <small id="subNavCrypto">Autonomous Multi-Regime Quantitative Engine</small>
+          </div>
+          <span id="navCryptoLivePill" class="navLivePill paused">○ AUTO PAUSED</span>
+        </button>
+        <button id="navTabLighterCrypto" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">◈</span>
+          <div class="navBtnText">
+            <strong>Lighter Crypto Terminal</strong>
+            <small>Single-Leg Perpetuals · Independent Bot</small>
+          </div>
+          <span id="navLighterCryptoLivePill" class="navLivePill paused">○ AUTO PAUSED</span>
+        </button>
+        <button id="navTabPriceForecast" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">⌁</span>
+          <div class="navBtnText">
+            <strong>4h Quant Trader</strong>
+            <small>4h Causal Ridge + completed 1d trend</small>
+          </div>
+          <span id="navPillForecastTrader" class="navLivePill" style="background:#0891b2;color:#fff;">4H</span>
+        </button>
+
+        <div class="mainNavGroupLabel">Arb, Signals &amp; Paper Labs</div>
+        <button id="navTabUpbitArb" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">🌶️</span>
+          <div class="navBtnText">
+            <strong>Kimchi Squeeze</strong>
+            <small>Empirical K-premium · Squeeze &amp; Burst</small>
+          </div>
+          <span class="navLivePill" style="background:#0f766e;color:#fff;">READ</span>
+        </button>
+        <button id="navTabEmaTrend" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">↗</span>
+          <div class="navBtnText">
+            <strong>EMA Trend</strong>
+            <small>4H EMA 50/200 · 0bp Lighter</small>
+          </div>
+          <span class="navLivePill" style="background:#4338ca;color:#fff;">PAPER</span>
+        </button>
+        <button id="navTabPolymarketArb" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">◈</span>
+          <div class="navBtnText">
+            <strong>Polymarket</strong>
+            <small>Dutch book · 0% maker rebates</small>
+          </div>
+          <span class="navLivePill" style="background:#0f766e;color:#fff;">READ</span>
+        </button>
+        <button id="navTabUpbitBook" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">▤</span>
+          <div class="navBtnText">
+            <strong>Upbit Book</strong>
+            <small>KRW flow · 24h, 09:00 marked</small>
+          </div>
+          <span class="navLivePill" style="background:#0f766e;color:#fff;">READ</span>
+        </button>
+        <button id="navTabUpbitScanner" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">🚀</span>
+          <div class="navBtnText">
+            <strong>Upbit Coin Radar</strong>
+            <small>All KRW Markets Ranked</small>
+          </div>
+          <span class="navLivePill" style="background:#059669;color:#fff;">RANK</span>
+        </button>
+        <button id="navTabLighterMicro" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">≋</span>
+          <div class="navBtnText">
+            <strong>Lighter Order-Flow Lab</strong>
+            <small>Live L2 + Tape · Causal Paper Replay</small>
+          </div>
+          <span id="navLighterMicroLivePill" class="navLivePill paused">○ SHADOW ONLY</span>
+        </button>
+        <button id="navTabMultiSpan" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">🔭</span>
+          <div class="navBtnText">
+            <strong>Multi-Span Matrix</strong>
+            <small>1s · 5m · 15m · 1h · 1d Synced</small>
+          </div>
+          <span class="navLivePill" style="background:#0284c7;color:#fff;">SYNC</span>
+        </button>
+        <a href="stream-rl.html" class="mainNavBtn" style="text-decoration:none">
+          <span class="navBtnIcon">≋</span>
+          <div class="navBtnText">
+            <strong>Real-time RL</strong>
+            <small>ETH depth &amp; trades</small>
+          </div>
+          <span class="navLivePill" style="background:#0f766e;color:white">PAPER ONLY</span>
+        </a>
+
+        <div class="mainNavGroupLabel">Research &amp; Backtesting</div>
+        <button id="navTabBacktest" class="mainNavBtn active" type="button">
+          <span class="navBtnIcon">📊</span>
+          <div class="navBtnText">
+            <strong id="lblNavBacktest">Backtest &amp; Strategy Research</strong>
+            <small id="subNavBacktest">Tuning &amp; Simulation</small>
+          </div>
+        </button>
+        <button id="navTabPairs" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">⚖️</span>
+          <div class="navBtnText">
+            <strong id="lblNavPairs">Hedge-Worthy Pairs Explorer</strong>
+            <small id="subNavPairs">Cointegration Screener</small>
+          </div>
+          <span id="navPairsPill" class="navLivePill" style="background:#0284c7;color:#fff;">SCANNER</span>
+        </button>
+        <button id="navTabCompound" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">🔁</span>
+          <div class="navBtnText">
+            <strong id="lblNavCompound">Micro-Compounding Engine</strong>
+            <small id="subNavCompound">Safe Geometric Compounding</small>
+          </div>
+          <span id="navCompoundPill" class="navLivePill" style="background:#10b981;color:#fff;">COMPOUND</span>
+        </button>
+        <button id="navTabStrategyLab" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">🧪</span>
+          <div class="navBtnText">
+            <strong>Strategy Lab</strong>
+            <small>Multi-market Backtesting</small>
+          </div>
+          <span class="navLivePill" style="background:#7c3aed;color:#fff;">NEW</span>
+        </button>
+        <button id="navTabReversalTransformer" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">⟲</span>
+          <div class="navBtnText">
+            <strong>ETH Alignment</strong>
+            <small>5m · 1h · 1D · research only</small>
+          </div>
+          <span class="navLivePill" style="background:#7c3aed;color:#fff;">RESEARCH</span>
+        </button>
+        <button id="navTabLighterSpread" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">∿</span>
+          <div class="navBtnText">
+            <strong>Lighter Spread</strong>
+            <small>ETH touch · research only</small>
+          </div>
+          <span class="navLivePill" style="background:#7c3aed;color:#fff;">RESEARCH</span>
+        </button>
+        <button id="navTabHistoricalMatches" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">⌕</span>
+          <div class="navBtnText">
+            <strong>Historical Matches</strong>
+            <small>MACD setup · historical analogs</small>
+          </div>
+          <span class="navLivePill" style="background:#7c3aed;color:#fff;">RESEARCH</span>
+        </button>
+        <button id="navTabBurstGb" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">⚡</span>
+          <div class="navBtnText">
+            <strong>Burst HistGB</strong>
+            <small>Hold / Confirmed turns · 1h</small>
+          </div>
+          <span id="navPillBurstGb" class="navLivePill" style="background:#64748b;color:#fff;">—</span>
+        </button>
+      </nav>
+    </aside>
 
     <!-- ======================================================= -->
     <!-- TAB 1: BACKTEST & QUANTITATIVE RESEARCH                 -->
@@ -5548,7 +5819,7 @@
   <script src="mtf-alignment-tab.js?v=20261201_mtf_alignment"></script>
   <script src="lighter-spread-tab.js?v=20261201_lighter_spread_kst"></script>
   <script src="upbit-book-tab.js?v=20261204_book_pressure"></script>
-  <script src="upbit-arb-tab.js?v=20261230_upbit_arb_v4b"></script>
+  <script src="upbit-arb-tab.js?v=20261230_kimchi_squeeze_v1"></script>
   <script src="polymarket-arb-tab.js?v=20261229_poly_arb_v2"></script>
   <script src="ema-trend-tab.js?v=20261230_ema_trend_v3"></script>
   <script src="historical-matches-tab.js?v=20261209_gallery_feed"></script>
@@ -11453,7 +11724,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       reversaltransformer: { id: "tabContentReversalTransformer", title: "ETH Alignment Research", parts: () => [progressPart("5m alignment tape", window.reversalTransformerTab?.artifact?.bars_5m?.length, `${window.reversalTransformerTab?.artifact?.bars_5m?.length || 0} bars`, Boolean(window.reversalTransformerTab?.errors?.artifact)), progressPart("Price + sign charts", Boolean(window.reversalTransformerTab?.priceSeries && window.reversalTransformerTab?.sign5Series && window.reversalTransformerTab?.equitySeries)), progressPart("Replay + signals", Boolean(window.reversalTransformerTab?.replay), window.reversalTransformerTab?.errors?.artifact || "", Boolean(window.reversalTransformerTab?.errors?.artifact))] },
       lighterspread: { id: "tabContentLighterSpread", title: "Lighter Spread Research", parts: () => [progressPart("Lighter ETH tape", window.lighterSpreadTab?.artifact?.prints?.length, `${window.lighterSpreadTab?.artifact?.prints?.length || 0} prints`, Boolean(window.lighterSpreadTab?.errors?.artifact)), progressPart("Price + equity charts", Boolean(window.lighterSpreadTab?.priceSeries && window.lighterSpreadTab?.equitySeries)), progressPart("Replay + signals", Boolean(window.lighterSpreadTab?.replay), window.lighterSpreadTab?.errors?.artifact || "", Boolean(window.lighterSpreadTab?.errors?.artifact))] },
       upbitbook: { id: "tabContentUpbitBook", title: "Upbit Book", parts: () => [progressPart("Order book stream", window.upbitBookTab?.connected && window.upbitBookTab?.watched > 0, `${window.upbitBookTab?.watched || 0} markets`, Boolean(window.upbitBookTab?.streamError)), progressPart("Live flow", window.upbitBookTab?.flowCount > 0, `${window.upbitBookTab?.flowCount || 0} names`), progressPart("Selected book", Boolean(window.upbitBookTab?.detailReady))] },
-      upbitarb: { id: "tabContentUpbitArb", title: "Upbit Arb", parts: () => [progressPart("Open-wallet scan", Boolean(window.upbitArbTab?.connected && window.upbitArbTab?.openCount > 0), `${window.upbitArbTab?.openCount || 0} verified`, Boolean(window.upbitArbTab?.streamError)), progressPart("Safeguard audit", (window.upbitArbTab?.blockedCount || 0) >= 0 && Boolean(window.upbitArbTab?.payload), `${window.upbitArbTab?.blockedCount || 0} blocked`)] },
+      upbitarb: { id: "tabContentUpbitArb", title: "Kimchi Squeeze", parts: () => [progressPart("Open-wallet scan", Boolean(window.upbitArbTab?.connected && window.upbitArbTab?.openCount > 0), `${window.upbitArbTab?.openCount || 0} verified`, Boolean(window.upbitArbTab?.streamError)), progressPart("Safeguard audit", (window.upbitArbTab?.blockedCount || 0) >= 0 && Boolean(window.upbitArbTab?.payload), `${window.upbitArbTab?.blockedCount || 0} blocked`)] },
       polymarketarb: { id: "tabContentPolymarketArb", title: "Polymarket", parts: () => [progressPart("Gamma scan", Boolean(window.polymarketArbTab?.connected && window.polymarketArbTab?.eventsScanned > 0), `${window.polymarketArbTab?.marketsScanned || 0} markets`, Boolean(window.polymarketArbTab?.streamError)), progressPart("Maker & safeguards", Boolean(window.polymarketArbTab?.payload), `${window.polymarketArbTab?.makerCount || 0} maker · ${window.polymarketArbTab?.blockedCount || 0} blocked`)] },
       ematrend: { id: "tabContentEmaTrend", title: "EMA Trend", parts: () => [progressPart("4H EMA + 3-TF MACD replay", Boolean(window.emaTrendTab?.loaded), `${window.emaTrendTab?.payload?.summary?.entry_signal_count || 0} signals · ${window.emaTrendTab?.payload?.summary?.simulated_trade_count || 0} trades`, Boolean(window.emaTrendTab?.streamError))] },
       historicalmatches: { id: "tabContentHistoricalMatches", title: "Historical Matches", parts: () => [progressPart("Historical search + chart", Boolean(window.historicalMatchesTab?.loaded && !window.historicalMatchesTab?.loading && !window.historicalMatchesTab?.rendering), window.historicalMatchesTab?.error || "", Boolean(window.historicalMatchesTab?.error))] },
@@ -11621,16 +11892,11 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
         : isPolymarketArb ? $("navTabPolymarketArb")
         : isEmaTrend ? $("navTabEmaTrend")
         : $("navTabUpbitScanner");
-      if (activeNav && window.matchMedia("(max-width: 1024px)").matches) {
-        // Center the tab only inside the horizontal navigation strip. Native
-        // scrollIntoView also moves the page vertically and caused tab entry to
-        // jump back to the prior screen position.
-        requestAnimationFrame(() => {
-          const nav = activeNav.parentElement;
-          if (!nav) return;
-          const targetLeft = activeNav.offsetLeft - (nav.clientWidth - activeNav.offsetWidth) / 2;
-          nav.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
-        });
+      if (typeof syncMainNavSummary === "function") {
+        syncMainNavSummary(activeNav);
+      }
+      if (typeof closeMainNavDrawer === "function") {
+        closeMainNavDrawer();
       }
       if (previousTab && previousTab !== normalized) {
         // Each terminal is a separate screen; do not inherit a deep scroll
@@ -11754,6 +12020,175 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
     if ($("navTabEmaTrend")) $("navTabEmaTrend").addEventListener("click", () => switchMainTab("emaTrend"));
     if ($("navTabHistoricalMatches")) $("navTabHistoricalMatches").addEventListener("click", () => switchMainTab("historicalMatches"));
     if ($("navTabBurstGb")) $("navTabBurstGb").addEventListener("click", () => switchMainTab("burstGb"));
+
+    // --- Hamburger Menu Drawer & Compact Active-View Bar Controller ---
+    function syncMainNavSummary(navEl) {
+      const target = navEl || document.querySelector("#mainNavDrawer .mainNavBtn.active") || $("navTabBacktest");
+      if (!target) return;
+      const iconEl = target.querySelector(".navBtnIcon");
+      const titleEl = target.querySelector(".navBtnText strong");
+      const subEl = target.querySelector(".navBtnText small");
+      const pillEl = target.querySelector(".navLivePill");
+      if ($("mainActiveViewIcon")) $("mainActiveViewIcon").textContent = iconEl ? iconEl.textContent : "📊";
+      if ($("mainActiveViewTitle")) $("mainActiveViewTitle").textContent = titleEl ? titleEl.textContent : "";
+      if ($("mainActiveViewSub")) $("mainActiveViewSub").textContent = subEl ? subEl.textContent : "";
+      const barPill = $("mainActiveViewPill");
+      if (barPill) {
+        if (pillEl && (pillEl.textContent || "").trim()) {
+          barPill.textContent = pillEl.textContent;
+          barPill.className = pillEl.className;
+          barPill.style.cssText = pillEl.style.cssText;
+          barPill.style.display = "inline-block";
+        } else {
+          barPill.style.display = "none";
+        }
+      }
+      syncRunningBotChips();
+    }
+
+    function syncRunningBotChips() {
+      const host = $("mainNavLiveBots");
+      if (!host) return;
+      const defs = [
+        { pillId: "navLivePill", tab: "trading", short: "T2 Arb" },
+        { pillId: "navLighterLivePill", tab: "lighter", short: "T3 Grid" },
+        { pillId: "navCryptoLivePill", tab: "crypto", short: "T4 Crypto" },
+        { pillId: "navLighterCryptoLivePill", tab: "lighterCrypto", short: "T5 Lighter" },
+      ];
+      const activeChips = [];
+      for (const d of defs) {
+        const p = $(d.pillId);
+        if (!p) continue;
+        const isLive = p.classList.contains("active");
+        const isRec = p.classList.contains("recovery");
+        if (!isLive && !isRec) continue;
+        activeChips.push(`<button type="button" class="mainNavBotChip${isRec ? " recovery" : ""}" data-quick-tab="${d.tab}" title="${(p.textContent || "").trim()}">● ${d.short}</button>`);
+      }
+      const nextHtml = activeChips.join("");
+      if (host.innerHTML !== nextHtml) host.innerHTML = nextHtml;
+    }
+
+    function openMainNavDrawer() {
+      const drawer = $("mainNavDrawer");
+      const backdrop = $("mainNavBackdrop");
+      const toggle = $("mainMenuToggle");
+      if (!drawer) return;
+      if (backdrop) {
+        backdrop.hidden = false;
+        requestAnimationFrame(() => backdrop.classList.add("open"));
+      }
+      drawer.classList.add("open");
+      drawer.setAttribute("aria-hidden", "false");
+      if (toggle) toggle.setAttribute("aria-expanded", "true");
+      const search = $("mainNavSearch");
+      if (search && window.matchMedia("(min-width: 769px)").matches) {
+        setTimeout(() => { try { search.focus({ preventScroll: true }); } catch (e) {} }, 60);
+      }
+    }
+
+    function closeMainNavDrawer() {
+      const drawer = $("mainNavDrawer");
+      const backdrop = $("mainNavBackdrop");
+      const toggle = $("mainMenuToggle");
+      if (!drawer) return;
+      drawer.classList.remove("open");
+      drawer.setAttribute("aria-hidden", "true");
+      if (toggle) toggle.setAttribute("aria-expanded", "false");
+      if (backdrop) {
+        backdrop.classList.remove("open");
+        setTimeout(() => {
+          if (!drawer.classList.contains("open")) backdrop.hidden = true;
+        }, 190);
+      }
+      const search = $("mainNavSearch");
+      if (search && search.value) {
+        search.value = "";
+        filterMainNavItems("");
+      }
+    }
+
+    function toggleMainNavDrawer() {
+      const drawer = $("mainNavDrawer");
+      if (drawer && drawer.classList.contains("open")) closeMainNavDrawer();
+      else openMainNavDrawer();
+    }
+
+    function filterMainNavItems(rawQuery) {
+      const q = String(rawQuery || "").trim().toLowerCase();
+      const nav = document.querySelector("#mainNavDrawer .mainNavTabs");
+      if (!nav) return;
+      const children = Array.from(nav.children);
+      let currentLabel = null;
+      let groupVisibleCount = 0;
+      const flushGroup = () => {
+        if (currentLabel) currentLabel.style.display = (!q || groupVisibleCount > 0) ? "" : "none";
+      };
+      for (const el of children) {
+        if (el.classList.contains("mainNavGroupLabel")) {
+          flushGroup();
+          currentLabel = el;
+          groupVisibleCount = 0;
+        } else if (el.classList.contains("mainNavBtn")) {
+          const match = !q || (el.textContent || "").toLowerCase().includes(q);
+          el.style.display = match ? "" : "none";
+          if (match) groupVisibleCount++;
+        }
+      }
+      flushGroup();
+    }
+
+    window.openMainNavDrawer = openMainNavDrawer;
+    window.closeMainNavDrawer = closeMainNavDrawer;
+    window.toggleMainNavDrawer = toggleMainNavDrawer;
+
+    if ($("mainMenuToggle")) $("mainMenuToggle").addEventListener("click", toggleMainNavDrawer);
+    if ($("mainMenuClose")) $("mainMenuClose").addEventListener("click", closeMainNavDrawer);
+    if ($("mainNavBackdrop")) $("mainNavBackdrop").addEventListener("click", closeMainNavDrawer);
+    if ($("mainNavCountHint")) $("mainNavCountHint").addEventListener("click", toggleMainNavDrawer);
+    if ($("mainActiveViewSummary")) {
+      $("mainActiveViewSummary").addEventListener("click", toggleMainNavDrawer);
+      $("mainActiveViewSummary").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          toggleMainNavDrawer();
+        }
+      });
+    }
+    if ($("mainNavLiveBots")) {
+      $("mainNavLiveBots").addEventListener("click", (ev) => {
+        const chip = ev.target && ev.target.closest ? ev.target.closest("[data-quick-tab]") : null;
+        if (chip) switchMainTab(chip.getAttribute("data-quick-tab"));
+      });
+    }
+    if ($("mainNavSearch")) {
+      $("mainNavSearch").addEventListener("input", (ev) => filterMainNavItems(ev.target.value));
+    }
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        const drawer = $("mainNavDrawer");
+        if (drawer && drawer.classList.contains("open")) closeMainNavDrawer();
+      }
+    });
+    const drawerNavList = document.querySelector("#mainNavDrawer .mainNavTabs");
+    if (drawerNavList && typeof MutationObserver === "function") {
+      let navSyncQueued = false;
+      const navObserver = new MutationObserver(() => {
+        if (navSyncQueued) return;
+        navSyncQueued = true;
+        requestAnimationFrame(() => {
+          navSyncQueued = false;
+          syncMainNavSummary();
+        });
+      });
+      navObserver.observe(drawerNavList, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ["class", "style"],
+      });
+    }
+    syncMainNavSummary();
 
     // Restore saved tab on load
     try {

@@ -88,4 +88,14 @@ assert.ok(pbSq.includes("TRANSFER SQUEEZE") && pbSq.includes("15%"));
 const pbInv = tab.playbookBadgeHtml({ playbook: "INVENTORY_BURST", empirical_survival_120s_pct: 0.0, rationale: "test" });
 assert.ok(pbInv.includes("INVENTORY ONLY") && pbInv.includes("0%"));
 
+// 7. Kimchi Squeeze branding & Hamburger Menu drawer contract in index.html
+const fs = require("fs");
+const path = require("path");
+const html = fs.readFileSync(path.join(__dirname, "../index.html"), "utf8");
+assert.ok(html.includes('id="mainMenuToggle"'), "Hamburger toggle button must exist");
+assert.ok(html.includes('id="mainNavDrawer"'), "Slide-over navigation drawer must exist");
+assert.ok(html.includes("<strong>Kimchi Squeeze</strong>"), "Nav item must be renamed to Kimchi Squeeze");
+assert.ok(html.includes("function openMainNavDrawer()"), "Drawer open handler must exist");
+assert.ok(html.includes("function closeMainNavDrawer()"), "Drawer close handler must exist");
+
 console.log("test_upbit_arb_tab.js: ALL PASSED");
