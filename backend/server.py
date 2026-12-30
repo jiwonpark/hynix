@@ -58,6 +58,11 @@ from .lighter_client import LighterClient
 from .lighter_crypto_bot import LighterCryptoBot, MARKETS as LIGHTER_CRYPTO_MARKETS
 from .lighter_bot import LighterPairBot
 from .lighter_micro_runtime import LighterMicroRuntime
+from .lighter_btc_scalp import (
+    BtcScalpCollector,
+    BtcScalpRuntime,
+    capture_enabled_from_environment,
+)
 from .lighter_strategy import (
     _macro_trend_aligned,
     hourly_macro_alignment,
@@ -228,6 +233,12 @@ lighter_client = LighterClient()
 lighter_pair_bot = LighterPairBot(lighter_client)
 lighter_crypto_bot = LighterCryptoBot(lighter_client)
 lighter_micro_runtime = LighterMicroRuntime(lighter_client)
+lighter_btc_scalp_runtime = BtcScalpRuntime()
+lighter_btc_scalp_collector = BtcScalpCollector(
+    lighter_btc_scalp_runtime,
+    lighter_client,
+    enabled=capture_enabled_from_environment(),
+)
 
 def _forecast_conflict_checker(venue: str, symbol: str) -> Optional[str]:
     sym = forecast_canonical_symbol(venue, symbol)
@@ -948,6 +959,7 @@ async def lifespan(app: FastAPI):
     try:
         await lighter_client.start_streams()
         await lighter_micro_runtime.start_collector()
+        await lighter_btc_scalp_collector.start()
         await crypto_bot.verify_startup()
         await lighter_crypto_bot.verify_startup()
         await forecast_bot.verify_startup()
@@ -982,6 +994,10 @@ async def lifespan(app: FastAPI):
             lighter_micro_runtime.flush()
         except Exception:
             logger.exception("Failed to flush Lighter micro runtime during shutdown")
+        try:
+            await lighter_btc_scalp_collector.stop()
+        except Exception:
+            logger.exception("Failed to stop Lighter BTC scalp collector during shutdown")
         await asyncio.gather(
             binance_client.close(), upbit_client.close(), lighter_client.close(),
             return_exceptions=True,
@@ -1009,6 +1025,7 @@ async def authorize_strategy_lab(request: Request, call_next):
         "/api/lighter-crypto/reduce_tranche", "/api/lighter-crypto/flatten",
         "/api/forecast-trader/",
         "/api/lighter-micro/",
+        "/api/lighter-btc-scalp/",
         "/api/trade/update_scaling", "/api/trade/update_entry_rate",
     )
     if (request.url.path.startswith(protected_prefixes)
@@ -1025,6 +1042,76 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+LIGHTER_BTC_SCALP_CONDITION_FIELDS = {
+    "entry_reference_direction": ("use_reference_direction", "reference_move_bps"),
+    "entry_lag_gap": ("use_lag_gap", "min_lag_gap_bps"),
+    "entry_reference_agreement": ("use_reference_agreement", "max_reference_disagreement_bps"),
+    "entry_ratio_shock_guard": ("use_ratio_shock_guard", "max_ratio_move_bps"),
+}
+
+
+@app.get("/api/lighter-btc-scalp/status")
+async def get_lighter_btc_scalp_status() -> Dict[str, Any]:
+    return lighter_btc_scalp_runtime.status()
+
+
+@app.get("/api/lighter-btc-scalp/config")
+async def get_lighter_btc_scalp_config() -> Dict[str, Any]:
+    return {"success": True, "config": lighter_btc_scalp_runtime.config_schema()}
+
+
+@app.get("/api/lighter-btc-scalp/replay")
+async def get_lighter_btc_scalp_replay(
+    limit: int = Query(10_000, ge=1, le=120_000),
+) -> Dict[str, Any]:
+    return await asyncio.to_thread(lighter_btc_scalp_runtime.replay, limit)
+
+
+@app.post("/api/lighter-btc-scalp/config")
+async def configure_lighter_btc_scalp(request: Request) -> JSONResponse:
+    if not terminal_authorized(request):
+        return JSONResponse(
+            {"success": False, "error": "Unlock the terminal first"},
+            status_code=401,
+        )
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("configuration body must be an object")
+        if body.get("strategy_enabled") is True:
+            raise ValueError("Live execution is locked: this strategy is paper-only")
+        updates: Dict[str, Any] = {}
+        for row in body.get("conditions") or ():
+            if not isinstance(row, dict):
+                raise ValueError("each condition must be an object")
+            key = str(row.get("key") or "")
+            fields = LIGHTER_BTC_SCALP_CONDITION_FIELDS.get(key)
+            if fields is None:
+                raise ValueError(f"Unsupported Lighter BTC scalp condition: {key}")
+            enabled_field, threshold_field = fields
+            if "enabled" in row:
+                updates[enabled_field] = bool(row["enabled"])
+            if "threshold" in row:
+                threshold = row["threshold"]
+                if isinstance(threshold, dict):
+                    threshold = threshold.get("value")
+                if threshold in (None, ""):
+                    raise ValueError(f"Missing threshold for {key}")
+                updates[threshold_field] = float(threshold)
+        direct = body.get("settings")
+        if isinstance(direct, dict):
+            updates.update(direct)
+        schema = lighter_btc_scalp_runtime.update_config(updates)
+        return JSONResponse({
+            "success": True,
+            "message": "Paper strategy conditions saved; live order submission remains unavailable",
+            "config": schema,
+            "order_submission_implemented": False,
+        })
+    except Exception as error:
+        return JSONResponse({"success": False, "error": str(error)}, status_code=400)
 
 
 def _lighter_book_summary(book: Dict[str, Any]) -> Dict[str, Any]:

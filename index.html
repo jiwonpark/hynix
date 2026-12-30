@@ -5542,6 +5542,7 @@
   <script src="crypto-tab.js?v=20261228_active_tab"></script>
   <script src="lighter-crypto-tab.js?v=20261228_active_tab"></script>
   <script src="lighter-micro-tab.js?v=20261228_diagrams"></script>
+  <script src="lighter-btc-scalp-tab.js?v=20261230_lead_lag_paper"></script>
   <script src="multi-span-tab.js?v=20261124_rsi_strategy"></script>
   <script src="price-forecast-tab.js?v=20261127_4h_quant_trader_v1"></script>
   <script src="mtf-alignment-tab.js?v=20261201_mtf_alignment"></script>
@@ -11682,7 +11683,9 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
         activateEngineWhenReady(() => window.cryptoEngine, isCrypto, "tabContentCrypto");
         activateEngineWhenReady(() => window.lighterCryptoEngine, isLighterCrypto, "tabContentLighterCrypto");
         activateEngineWhenReady(() => window.lighterMicroEngine, isLighterMicro, "tabContentLighterMicro");
+        activateEngineWhenReady(() => window.lighterBtcScalpEngine, isLighterMicro, "tabContentLighterMicro");
         if (!isLighterMicro) window.lighterMicroEngine?.onTabDeactivated?.();
+        if (!isLighterMicro) window.lighterBtcScalpEngine?.onTabDeactivated?.();
         if (typeof pairsExplorer !== "undefined" && isPairs) {
           pairsExplorer.onTabActivated();
         }

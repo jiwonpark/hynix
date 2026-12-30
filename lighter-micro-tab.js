@@ -1290,6 +1290,7 @@
       this.intervalChartController = null;
       this.chartRanges = {};
       this.entryMarkers = [];
+      this.externalEntryMarkers = [];
       this.entryMarkerPrimitive = null;
       this.resizeObserver = null;
       this.readiness = {cycle: 0, startedAt: null, accountMs: null, chartMs: null};
@@ -2051,11 +2052,21 @@
 
     renderEntrySignalMarkers() {
       const replayAvailable = !this.replayIsStale();
-      const markers = replayAvailable
+      const replayMarkers = replayAvailable
         ? replayEntrySignalMarkers(this.replay, this.bars, this.interval)
         : [];
+      const markers = [...replayMarkers, ...this.externalEntryMarkers]
+        .filter((marker) => marker && marker.time !== undefined)
+        .sort((left, right) => Number(left.time) - Number(right.time));
       this.applyEntryMarkers(markers);
       return markers;
+    }
+
+    setExternalEntryMarkers(markers) {
+      this.externalEntryMarkers = Array.isArray(markers)
+        ? markers.filter((marker) => marker && marker.time !== undefined)
+        : [];
+      return this.renderEntrySignalMarkers();
     }
 
     renderChartSeries(bars, ma7, ma24, interval) {
@@ -2068,11 +2079,14 @@
       this.chartDataInterval = interval;
       if (remembered) this.chart.timeScale?.().setVisibleLogicalRange?.(remembered);
       else this.chart.timeScale?.().fitContent?.();
-      this.applyEntryMarkers(replayEntrySignalMarkers(
+      const replayMarkers = replayEntrySignalMarkers(
         !this.replayIsStale() ? this.replay : null,
         bars,
         interval,
-      ));
+      );
+      this.applyEntryMarkers([...replayMarkers, ...this.externalEntryMarkers]
+        .filter((marker) => marker && marker.time !== undefined)
+        .sort((left, right) => Number(left.time) - Number(right.time)));
       this.resizeChart();
       return true;
     }
@@ -3861,6 +3875,7 @@
       this.chart?.remove?.();
       this.chart = null;
       this.entryMarkers = [];
+      this.externalEntryMarkers = [];
       this.entryMarkerPrimitive = null;
       this.host.replaceChildren?.();
       this.mounted = false;
