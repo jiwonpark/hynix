@@ -39,7 +39,8 @@ LOOKBACK_MS = 500
 RATIO_LOOKBACK_MS = 60_000
 MAX_FRAME_HISTORY = 120_000
 RAW_QUEUE_LIMIT = 10_000
-LIVE_EVALUATION_MIN_INTERVAL_MS = 250
+LIVE_EVALUATION_MIN_INTERVAL_MS = 1_000
+LIVE_EVALUATION_FRAME_LIMIT = 1_500
 PASS = "PASS"
 WAITING = "WAITING"
 OFF = "OFF"
@@ -979,6 +980,7 @@ class BtcScalpRuntime:
         self._queue: queue.Queue[Optional[Dict[str, Any]]] = queue.Queue(maxsize=RAW_QUEUE_LIMIT)
         self._writer: Optional[threading.Thread] = None
         self._writer_stop = threading.Event()
+        self._evaluation_inflight = False
         self._lock = threading.RLock()
         self._load()
         self._state: Dict[str, Any] = {
@@ -1040,6 +1042,35 @@ class BtcScalpRuntime:
             self._writer.join(timeout=5)
         self._writer = None
 
+    def _schedule_live_evaluation_locked(self, timestamp_ms: int, *, force: bool = False) -> None:
+        if self._evaluation_inflight:
+            return
+        if (
+            not force
+            and self._latest_evaluation is not None
+            and timestamp_ms - self._last_evaluation_at_ms < LIVE_EVALUATION_MIN_INTERVAL_MS
+        ):
+            return
+        frames = list(self.frames)[-LIVE_EVALUATION_FRAME_LIMIT:]
+        config = BtcScalpConfig(**asdict(self.config))
+        self._evaluation_inflight = True
+
+        def run() -> None:
+            try:
+                evaluation = evaluate_entry(frames, config)
+                with self._lock:
+                    self._latest_evaluation = evaluation
+                    self._last_evaluation_at_ms = timestamp_ms
+            except Exception as error:
+                with self._lock:
+                    self._state["latest_error"] = str(error)
+                    self._state["latest_error_timestamp_ms"] = timestamp_ms
+            finally:
+                with self._lock:
+                    self._evaluation_inflight = False
+
+        threading.Thread(target=run, name="lighter-btc-scalp-evaluator", daemon=True).start()
+
     def record_raw_event(self, venue: str, received_at_ms: int, payload: Mapping[str, Any]) -> None:
         try:
             self._queue.put_nowait({"venue": venue, "received_at_ms": int(received_at_ms), "payload": payload})
@@ -1063,17 +1094,7 @@ class BtcScalpRuntime:
             for venue, quote in frame.quotes.items():
                 row = self._state["venues"][venue]
                 row.update({"connected": True, "book_valid": bool(quote.book_valid), "last_received_at_ms": quote.received_at_ms, "last_error": None, "last_sequence": quote.sequence})
-            if (
-                self._latest_evaluation is None
-                or frame.timestamp_ms - self._last_evaluation_at_ms >= LIVE_EVALUATION_MIN_INTERVAL_MS
-            ):
-                try:
-                    self._latest_evaluation = evaluate_entry(list(self.frames)[-min(len(self.frames), 2_000):], self.config)
-                    self._last_evaluation_at_ms = frame.timestamp_ms
-                except Exception as error:
-                    self._latest_evaluation = None
-                    self._state["latest_error"] = str(error)
-                    self._state["latest_error_timestamp_ms"] = frame.timestamp_ms
+            self._schedule_live_evaluation_locked(frame.timestamp_ms)
             return {"accepted": True, "evaluation": copy.deepcopy(self._latest_evaluation)}
 
     def set_venue_status(self, venue: str, **updates: Any) -> None:
@@ -1091,11 +1112,7 @@ class BtcScalpRuntime:
             self.config = BtcScalpConfig(**{**asdict(self.config), **dict(updates)})
             self._save()
             if self.frames:
-                try:
-                    self._latest_evaluation = evaluate_entry(list(self.frames)[-2_000:], self.config)
-                    self._last_evaluation_at_ms = self.frames[-1].timestamp_ms
-                except Exception:
-                    self._latest_evaluation = None
+                self._schedule_live_evaluation_locked(self.frames[-1].timestamp_ms, force=True)
             return self.config_schema()
 
     def config_schema(self) -> Dict[str, Any]:
