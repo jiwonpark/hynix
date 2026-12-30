@@ -29,7 +29,6 @@ read-only top-of-book research estimates; this module contains no order path.
 from __future__ import annotations
 
 import asyncio
-import gc
 import gzip
 import json
 import logging
@@ -734,7 +733,6 @@ class PolymarketArbScanner:
             self._connected = True
             self.recorder.update(structural_all, now_ms)
 
-        gc.collect()
         return self.snapshot(canonical_cfg, now_ms=now_ms)
 
     def snapshot(

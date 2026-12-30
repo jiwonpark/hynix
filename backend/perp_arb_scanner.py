@@ -26,7 +26,6 @@ Key quantitative safeguards
 from __future__ import annotations
 
 import concurrent.futures
-import gc
 import gzip
 import json
 import logging
@@ -1144,7 +1143,6 @@ class PerpArbScanner:
         markets, usdc_usdt, venue_status = self._build_markets_from_raw(raw)
         raw.clear()
         del raw
-        gc.collect()
 
         ok_venues = [v for v, st in venue_status.items() if st.get("ok")]
         if len(ok_venues) < 2:
@@ -1186,7 +1184,6 @@ class PerpArbScanner:
             self._connected = True
             self._loaded_all_venues = bool(include_all_venues)
 
-        gc.collect()
         return self.snapshot(PerpArbConfig(venue_scope="all" if include_all_venues else "connected"), now_ms=now_ms)
 
     def seed_state_for_test(

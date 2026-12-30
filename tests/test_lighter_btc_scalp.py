@@ -1,9 +1,11 @@
 import asyncio
+from dataclasses import replace
 
 import pytest
 
 from backend.lighter_btc_scalp import (
     BtcScalpConfig,
+    BtcScalpCollector,
     BtcScalpRuntime,
     BookLevel,
     BybitBookBuilder,
@@ -14,6 +16,9 @@ from backend.lighter_btc_scalp import (
     evaluate_entry,
     simulate_scenario,
     walk_book,
+    _first_after,
+    _quote_asof,
+    _quote_for_execution,
 )
 
 
@@ -122,3 +127,56 @@ def test_binance_and_bybit_builders_fail_closed_on_book_gaps():
     assert bybit.apply({"type": "snapshot", "data": {"u": 1, "b": [["100", "1"]], "a": [["101", "1"]]}})
     assert bybit.quote(1_000, 1) is not None
     assert not bybit.apply({"type": "delta", "data": {"b": [["102", "1"]], "a": []}})
+
+
+def test_reference_books_keep_bbo_without_materializing_reference_ladders():
+    b, y = BinanceBookBuilder(), BybitBookBuilder()
+    bids, asks = [[99, 2], [100, 1]], [[102, 1], [101, 3]]
+    b.apply_snapshot(9, bids, asks)
+    assert b.apply_event({"U": 10, "u": 10, "pu": 9, "b": [], "a": []})
+    assert y.apply({"type": "snapshot", "data": {"u": 10, "b": bids, "a": asks}})
+    for builder in (b, y):
+        full = builder.quote(1000, 987)
+        compact = builder.quote(1000, 987, depth=0)
+        assert compact == replace(full, bids=(), asks=(), depth_valid=False)
+
+
+def test_packed_live_frames_preserve_signals_levels_and_simulated_fills(tmp_path, monkeypatch):
+    runtime = BtcScalpRuntime(tmp_path / "state.json", tmp_path / "tape")
+    collector = BtcScalpCollector(runtime, None)
+    monkeypatch.setattr(runtime, "_schedule_live_evaluation_locked", lambda *a: None)
+    original = frames_until_signal()
+
+    async def record():
+        for frame in original:
+            # Live collection records once per grid tick. Stage the reference
+            # feeds first so this fixture has the same observation clock.
+            for venue in ("binance", "bybit"):
+                collector._latest[venue] = replace(frame.quotes[venue], bids=(), asks=(), depth_valid=False)
+            await collector._publish("lighter", frame.quotes["lighter"], {"seq": frame.timestamp_ms})
+
+    asyncio.run(record())
+    compact = runtime._recent_frames_locked(len(original))
+    assert runtime._recent_frames_locked(3) == compact[-3:]
+    assert runtime._queue.qsize() == len(original)
+    for row, old in zip(compact, original):
+        assert row.quotes["lighter"].json() == old.quotes["lighter"].json()
+    cfg = BtcScalpConfig()
+    base = build_entry_signal_stream(original, cfg)
+    packed = build_entry_signal_stream(compact, cfg)
+    assert packed["entry_signals"] == base["entry_signals"] != []
+    for scenario in ("base", "moderate", "severe", "size_250", "size_5000"):
+        assert simulate_scenario(compact, cfg, scenario, entry_stream=packed) == simulate_scenario(
+            original, cfg, scenario, entry_stream=base)
+
+
+def test_quote_search_handles_sparse_timestamps_and_execution_boundary():
+    first = quote("lighter", 5, 100)
+    last = quote("lighter", 110, 101)
+    frames = [QuoteFrame(5, {"lighter": first}), QuoteFrame(110, {"lighter": last}), QuoteFrame(202, {})]
+    assert [_first_after(frames, t) for t in (4, 5, 109, 110, 222)] == [0, 1, 1, 2, 3]
+    assert _quote_asof(frames, "lighter", 4) is None
+    assert _quote_asof(frames, "lighter", 222) == last
+    assert _quote_for_execution(frames, 9, side=1, conservative=True) == (first, True)
+    assert _quote_for_execution(frames, 10, side=1, conservative=True) == (last, False)
+    assert _quote_for_execution(frames, 10, side=1, conservative=False) == (first, False)

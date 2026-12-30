@@ -20,11 +20,13 @@ import logging
 import math
 import os
 import queue
+import struct
 import threading
 import time
 from collections import deque
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 from statistics import median
 from typing import Any, Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -121,6 +123,32 @@ class BookLevel:
         _number(self.size, positive=True)
 
 
+class _PackedLevels(Sequence[BookLevel]):
+    """Retain the exact Lighter ladder without millions of tracked objects.
+
+    Every price and quantity stays a binary64. Most observations only need
+    the BBO and a nonempty depth check. Expand levels on simulated fills.
+    """
+
+    __slots__ = ("_data",)
+    _pair = struct.Struct("<dd")
+
+    def __init__(self, levels: Sequence[BookLevel]):
+        self._data = b"".join(self._pair.pack(v.price, v.size) for v in levels)
+
+    def __len__(self):
+        return len(self._data) // self._pair.size
+
+    def __iter__(self):
+        return (BookLevel(*pair) for pair in self._pair.iter_unpack(self._data))
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return tuple(self)[index]
+        offset = range(len(self))[index] * self._pair.size
+        return BookLevel(*self._pair.unpack_from(self._data, offset))
+
+
 @dataclass(frozen=True)
 class VenueQuote:
     """A quote as observed by this host, never an interpolated price."""
@@ -131,8 +159,8 @@ class VenueQuote:
     ask: float
     source_timestamp_ms: Optional[int] = None
     sequence: Optional[str] = None
-    bids: Tuple[BookLevel, ...] = field(default_factory=tuple)
-    asks: Tuple[BookLevel, ...] = field(default_factory=tuple)
+    bids: Sequence[BookLevel] = field(default_factory=tuple)
+    asks: Sequence[BookLevel] = field(default_factory=tuple)
     ticker_mid: Optional[float] = None
     book_valid: bool = True
     depth_valid: bool = True
@@ -328,18 +356,22 @@ def _validate_frames(frames: Sequence[QuoteFrame]) -> None:
         previous = frame.timestamp_ms
 
 
-def _frame_asof(frames: Sequence[QuoteFrame], timestamp_ms: int) -> Optional[QuoteFrame]:
-    match = None
-    for frame in frames:
-        if frame.timestamp_ms > timestamp_ms:
-            break
-        match = frame
-    return match
+def _first_after(frames: Sequence[QuoteFrame], timestamp_ms: int) -> int:
+    """Right insertion point in the validated availability timeline."""
+    lo, hi = 0, len(frames)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if frames[mid].timestamp_ms <= timestamp_ms:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
 
 
 def _quote_asof(frames: Sequence[QuoteFrame], venue: str, timestamp_ms: int) -> Optional[VenueQuote]:
-    for frame in reversed(frames):
-        if frame.timestamp_ms <= timestamp_ms and venue in frame.quotes:
+    for i in range(_first_after(frames, timestamp_ms) - 1, -1, -1):
+        frame = frames[i]
+        if venue in frame.quotes:
             return frame.quotes[venue]
     return None
 
@@ -807,15 +839,19 @@ def _round_up(value: float, step: float) -> float:
 
 
 def _quote_for_execution(frames: Sequence[QuoteFrame], timestamp_ms: int, *, side: int, conservative: bool) -> Tuple[Optional[VenueQuote], bool]:
-    base_frame = _frame_asof(frames, timestamp_ms)
+    after = _first_after(frames, timestamp_ms)
+    base_frame = frames[after - 1] if after else None
     if not base_frame or "lighter" not in base_frame.quotes:
         return None, False
     base = base_frame.quotes["lighter"]
     if not conservative:
         return base, False
     next_quote = None
-    for frame in frames:
-        if frame.timestamp_ms > timestamp_ms and frame.timestamp_ms <= timestamp_ms + 100 and "lighter" in frame.quotes:
+    for i in range(after, len(frames)):
+        frame = frames[i]
+        if frame.timestamp_ms > timestamp_ms + 100:
+            break
+        if "lighter" in frame.quotes:
             next_quote = frame.quotes["lighter"]
             break
     if next_quote is None:
@@ -970,7 +1006,10 @@ def simulate_scenario(
         # Find the first adverse executable move or use the fixed 3 s exit.
         exit_decision_ms = attempt["entry_report_ms"] + config.exit_after_report_ms
         risk_trigger_ms = None
-        for future in grid:
+        for j in range(index, len(grid)):
+            future = grid[j]
+            if future.timestamp_ms >= exit_decision_ms:
+                break
             if future.timestamp_ms < attempt["entry_report_ms"] or "lighter" not in future.quotes:
                 continue
             executable = future.quotes["lighter"].bid if side > 0 else future.quotes["lighter"].ask
@@ -1031,8 +1070,11 @@ def simulate_scenario(
         exit_timestamp_ms = exit_parts[-1]["timestamp_ms"] if exit_parts else exit_arrival_ms
         funding_usd = 0.0
         funding_hours: set[int] = set()
-        for future in grid:
-            if future.timestamp_ms <= attempt["entry_arrival_ms"] or future.timestamp_ms > exit_timestamp_ms:
+        for j in range(index, len(grid)):
+            future = grid[j]
+            if future.timestamp_ms > exit_timestamp_ms:
+                break
+            if future.timestamp_ms <= attempt["entry_arrival_ms"]:
                 continue
             if _utc_seconds_into_hour(future.timestamp_ms) != 0 or future.funding_rate is None:
                 continue
@@ -1182,6 +1224,13 @@ class BtcScalpRuntime:
             self._writer.join(timeout=5)
         self._writer = None
 
+    def _recent_frames_locked(self, limit: int) -> List[QuoteFrame]:
+        # Start at the right end of the deque. The old list(deque)[-n:]
+        # touched all 120k frames every second, even on a short live read.
+        frames = list(islice(reversed(self.frames), limit))
+        frames.reverse()
+        return frames
+
     def _schedule_live_evaluation_locked(self, timestamp_ms: int, *, force: bool = False) -> None:
         if self._evaluation_inflight:
             return
@@ -1191,7 +1240,7 @@ class BtcScalpRuntime:
             and timestamp_ms - self._last_evaluation_at_ms < LIVE_EVALUATION_MIN_INTERVAL_MS
         ):
             return
-        frames = list(self.frames)[-LIVE_EVALUATION_FRAME_LIMIT:]
+        frames = self._recent_frames_locked(LIVE_EVALUATION_FRAME_LIMIT)
         config = BtcScalpConfig(**asdict(self.config))
         self._evaluation_inflight = True
 
@@ -1292,7 +1341,7 @@ class BtcScalpRuntime:
         requested_limit = max(1, min(int(limit), MAX_FRAME_HISTORY))
         with self._replay_lock:
             with self._lock:
-                frames = list(self.frames)[-requested_limit:]
+                frames = self._recent_frames_locked(requested_limit)
                 config = BtcScalpConfig(**asdict(self.config))
             cache_key = (
                 requested_limit,
@@ -1359,6 +1408,15 @@ class BtcScalpRuntime:
         }
 
 
+def _reference_quote(venue, received_at_ms, source_timestamp_ms, sequence, bids, asks):
+    # The two reference venues contribute only mid/age/sequence to the
+    # strategy. Their complete updates are still journaled and applied by
+    # the builders. Only Lighter is walked for simulated execution.
+    bid, ask = max(bids), min(asks)
+    return VenueQuote(venue, received_at_ms, bid, ask, source_timestamp_ms, sequence,
+                      ticker_mid=(bid + ask) / 2.0, depth_valid=False)
+
+
 class BinanceBookBuilder:
     """Sequenced Binance USD-M depth builder for the public research feed."""
 
@@ -1418,6 +1476,9 @@ class BinanceBookBuilder:
     def quote(self, received_at_ms: int, source_timestamp_ms: Optional[int], depth: int = 20) -> Optional[VenueQuote]:
         if not self.synced or not self._valid():
             return None
+        if depth == 0:
+            return _reference_quote("binance", received_at_ms, source_timestamp_ms,
+                                    str(self.last_update_id), self.bids, self.asks)
         bids = tuple(BookLevel(price, size) for price, size in sorted(self.bids.items(), reverse=True)[:depth])
         asks = tuple(BookLevel(price, size) for price, size in sorted(self.asks.items())[:depth])
         return VenueQuote("binance", received_at_ms, bids[0].price, asks[0].price, source_timestamp_ms, str(self.last_update_id), bids, asks, (bids[0].price + asks[0].price) / 2.0)
@@ -1469,6 +1530,9 @@ class BybitBookBuilder:
     def quote(self, received_at_ms: int, source_timestamp_ms: Optional[int], depth: int = 20) -> Optional[VenueQuote]:
         if not self.synced or not self._valid():
             return None
+        if depth == 0:
+            return _reference_quote("bybit", received_at_ms, source_timestamp_ms,
+                                    self.sequence, self.bids, self.asks)
         bids = tuple(BookLevel(price, size) for price, size in sorted(self.bids.items(), reverse=True)[:depth])
         asks = tuple(BookLevel(price, size) for price, size in sorted(self.asks.items())[:depth])
         return VenueQuote("bybit", received_at_ms, bids[0].price, asks[0].price, source_timestamp_ms, self.sequence, bids, asks, (bids[0].price + asks[0].price) / 2.0)
@@ -1529,6 +1593,8 @@ class BtcScalpCollector:
                 delay = min(30.0, delay * 2.0)
 
     async def _publish(self, venue: str, quote: VenueQuote, raw: Mapping[str, Any]) -> None:
+        if venue == "lighter":
+            quote = replace(quote, bids=_PackedLevels(quote.bids), asks=_PackedLevels(quote.asks))
         self._latest[venue] = quote
         now_ms = quote.received_at_ms
         self.runtime.record_raw_event(venue, now_ms, raw)
@@ -1648,7 +1714,7 @@ class BtcScalpCollector:
                             if not valid:
                                 self.runtime.set_venue_status("binance", connected=True, book_valid=False, last_error="depth sequence gap; waiting for snapshot")
                                 raise RuntimeError("Binance depth sequence gap")
-                            quote = builder.quote(buffered_received_at_ms, buffered_data.get("E"))
+                            quote = builder.quote(buffered_received_at_ms, buffered_data.get("E"), depth=0)
                             if quote:
                                 await self._publish("binance", quote, buffered_raw)
                         pending.clear()
@@ -1657,7 +1723,7 @@ class BtcScalpCollector:
                     if not valid:
                         self.runtime.set_venue_status("binance", connected=True, book_valid=False, last_error="depth sequence gap; waiting for snapshot")
                         raise RuntimeError("Binance depth sequence gap")
-                    quote = builder.quote(received_at_ms, data.get("E"))
+                    quote = builder.quote(received_at_ms, data.get("E"), depth=0)
                     if quote:
                         await self._publish("binance", quote, raw)
 
@@ -1690,7 +1756,7 @@ class BtcScalpCollector:
                         self.runtime.set_venue_status("bybit", connected=True, book_valid=False, last_error="order book invalid; waiting for snapshot")
                         continue
                     received_at_ms = int(time.time() * 1000)
-                    quote = builder.quote(received_at_ms, raw.get("ts"))
+                    quote = builder.quote(received_at_ms, raw.get("ts"), depth=0)
                     if quote:
                         await self._publish("bybit", quote, raw)
 

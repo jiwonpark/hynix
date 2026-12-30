@@ -21,7 +21,6 @@ This module is strictly read-only and contains no order-execution path.
 from __future__ import annotations
 
 import asyncio
-import gc
 import json
 import logging
 import math
@@ -997,7 +996,6 @@ class UpbitArbScanner:
             self._upbit_meta_at = now_mono
 
     def _refresh_external_metadata(self, now_mono: float, overlap_syms: Sequence[str]) -> None:
-        refreshed_big = False
         if (
             overlap_syms
             and (now_mono - self._binance_exinfo_at >= BINANCE_EXCHANGE_INFO_TTL_SECONDS or not self._binance_trading_syms)
@@ -1014,7 +1012,6 @@ class UpbitArbScanner:
             if trading:
                 self._binance_trading_syms = trading
             self._binance_exinfo_at = now_mono
-            refreshed_big = True
 
         if now_mono - self._binance_net_at >= BINANCE_NETWORK_TTL_SECONDS or not self._binance_coins:
             bapi = _http_get_json(
@@ -1044,7 +1041,6 @@ class UpbitArbScanner:
             if coins:
                 self._binance_coins = coins
             self._binance_net_at = now_mono
-            refreshed_big = True
 
         if now_mono - self._lighter_meta_at >= LIGHTER_META_TTL_SECONDS or not self._lighter_active_syms:
             try:
@@ -1058,12 +1054,11 @@ class UpbitArbScanner:
                 if active_lt:
                     self._lighter_active_syms = active_lt
                 self._lighter_meta_at = now_mono
-                refreshed_big = True
             except Exception as exc:
                 logger.warning("UpbitArbScanner Lighter metadata refresh skipped: %s", exc)
 
-        if refreshed_big:
-            gc.collect()
+        # The plain JSON trees are released by reference counting. Forcing
+        # full GC here also sweeps every other bot's history under the GIL.
 
     def poll_once(self) -> Dict[str, Any]:
         """Run one full two-stage poll synchronously (safe for thread or CLI smoke test)."""
