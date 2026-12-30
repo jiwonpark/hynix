@@ -260,6 +260,41 @@ def test_switch_reads_run_together_and_reject_timeout_and_hedge_mode(tmp_path):
     run_in_loop(run())
 
 
+@pytest.mark.parametrize("strategy", [STRATEGY_ID, h.ID, h.turns.ID])
+def test_account_poll_skips_scanner_and_keeps_snapshot_time(tmp_path, strategy):
+    async def run():
+        client = AsyncMock()
+        bot = BurstGbBot(client, state_path=tmp_path / "bot.json")
+        if strategy in h.IDS:
+            bot.state.update(strategy_id=strategy, config=h.config({"strategy_id": strategy}))
+        bot.get_status = bot.hold_decisions = bot.fetch_live_features = AsyncMock(side_effect=AssertionError)
+        snapshot = live()
+        snapshot["summary"].update(total_wallet_balance_usd=990, total_unrealized_pnl_usd=10)
+        snapshot.update(timestamp=snapshot["timestamp"]-2000, positions=[{"notional": -150}])
+        client.get_detailed_account_telemetry.return_value = dict(snapshot, stale=True)
+        client.get_detailed_account_overview.return_value = snapshot
+        async with bot._hold_lock, bot._hold_replay_lock:
+            data = await asyncio.wait_for(bot.get_account_status(), 1)
+        assert data["strategy_id"] == strategy and data["config"] == bot.state["config"]
+        assert data["account"]["timestamp_ms"] == snapshot["timestamp"]
+        assert data["account"]["gross_notional_usd"] == 150
+        assert data["account"]["unrealized_pnl_usd"] == 10
+        assert not data["account"]["stale"] and data["server_elapsed_ms"] >= 0
+        assert data["safeguards"][0]["status"] == "PASS"
+        assert not {"history", "events", "scanner", "saved_configs"}.intersection(data)
+        client.get_detailed_account_overview.return_value = dict(snapshot, timestamp=1)
+        assert (await bot.get_account_status())["account"]["stale"]
+        client.get_detailed_account_overview.return_value = dict(snapshot, positions=None)
+        assert (await bot.get_account_status())["account"]["equity_usd"] is None
+        client.get_detailed_account_telemetry.return_value = {"authenticated": False, "error": "timed out"}
+        failed = await bot.get_account_status()
+        assert not failed["account"]["authenticated"] and failed["account"]["equity_usd"] is None
+        assert client.get_detailed_account_overview.await_count == 3
+        client.create_order.assert_not_awaited()
+        bot.get_status.assert_not_awaited()
+    run_in_loop(run())
+
+
 def test_status_retries_only_timed_out_account_reads_once(tmp_path, monkeypatch):
     async def run():
         client = AsyncMock()

@@ -49,6 +49,7 @@
   const holdInputs = (fields,cfg) => fields.map(([k,unit]) =>
     `<label><input id="bgbThr_${k}" class="bgb-num" type="number" step="any" value="${Number(cfg[k])}" /> ${unit}</label>`).join(" ");
   const STATUS_POLL_MS = 60000;
+  const ACCOUNT_POLL_MS = 6000;
   // Match the execution service's maximum age for an authenticated snapshot.
   const ACCOUNT_TTL_MS = 15000;
   const API_TIMEOUT_MS = 45000;
@@ -113,11 +114,10 @@
     return "bgb-badge bgb-unavail";
   }
 
-  async function apiGet(path, timeoutMs = API_TIMEOUT_MS) {
-    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  async function apiGet(path, timeoutMs = API_TIMEOUT_MS, ctrl = typeof AbortController !== "undefined" ? new AbortController() : null) {
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
-      const resp = await fetch(`${getApiPrefix()}${path}`, { signal: ctrl?.signal });
+      const resp = await fetch(`${getApiPrefix()}${path}`, { signal: ctrl?.signal, cache: "no-store" });
       const data = await resp.json().catch(() => null);
       if (!resp.ok) throw new Error((data && (data.error || data.detail)) || `HTTP ${resp.status}`);
       if (!data) throw new Error("Invalid JSON response");
@@ -343,7 +343,14 @@
       this.statusPayload = null;
       this.replayPayload = null;
       this.draftConfig = null;
-      this.errors = { status: null, replay: null };
+      this.errors = { status: null, replay: null, account: null };
+      this._onVisibility = () => {
+        if (document.hidden) return this._stopAccountPoll();
+        if (!this.active) return;
+        this._renderAccountUpdate();
+        this.loadAccount();
+        if (!this.statusPayload || Date.now() - this._statusClock >= STATUS_POLL_MS) this.loadStatus();
+      };
       this.loadingStatus = false;
       this.loadingReplay = false;
       this.busyAction = false;
@@ -567,6 +574,7 @@
       const byId = (id) => document.getElementById(id);
       byId("bgbBtnRefresh")?.addEventListener("click", () => {
         this._setToast("");
+        this.loadAccount();
         this.loadStatus(true);
         if (!this.replayPayload || this.errors.replay) this.loadReplay();
       });
@@ -657,11 +665,13 @@
       this.mount();
       this._initChartsIfNeeded();
       this.renderAll();
+      document.addEventListener("visibilitychange", this._onVisibility);
+      this.loadAccount();
       this.loadStatus(false);
       if (!this.replayPayload) this.loadReplay();
       if (!this._pollTimer) {
         this._pollTimer = setInterval(() => {
-          if (this.active) this.loadStatus(false);
+          if (this.active && !document.hidden) this.loadStatus(false);
         }, STATUS_POLL_MS);
       }
       this._resizeCharts();
@@ -670,6 +680,8 @@
 
     onTabDeactivated() {
       this.active = false;
+      document.removeEventListener("visibilitychange", this._onVisibility);
+      this._stopAccountPoll();
       clearTimeout(this._accountExpiry);
       if (this._pollTimer) {
         clearInterval(this._pollTimer);
@@ -679,6 +691,62 @@
         clearTimeout(this._replayRetryTimer);
         this._replayRetryTimer = null;
       }
+    }
+
+    _stopAccountPoll() {
+      clearTimeout(this._accountTimer);
+      this._accountRequest?.abort();
+      this._accountRequest = null;
+    }
+
+    async loadAccount() {
+      if (!this.active || document.hidden || this._accountRequest) return;
+      clearTimeout(this._accountTimer);
+      const request = this._accountRequest = new AbortController();
+      const startedAt = Date.now();
+      const previous = this.accountSnapshot;
+      try {
+        const data = await apiGet("/api/burst-gb/account", ACCOUNT_TTL_MS, request);
+        if (this._accountRequest !== request) return;
+        if (data?.success !== true || !data.account || !Number.isFinite(data.server_time_ms)) {
+          throw new Error(data?.error || "Account refresh failed");
+        }
+        const a = data.account;
+        if (a.authenticated && (!Array.isArray(a.positions) ||
+            ![a.timestamp_ms, a.equity_usd, a.wallet_balance_usd, a.available_margin_usd, a.unrealized_pnl_usd]
+              .every(Number.isFinite))) throw new Error("Incomplete Binance account response");
+        if (this._newerAccount(data)) {
+          this._accountUpdate = data;
+          this._accountClock = this._responseClock(data, startedAt);
+          this.errors.account = null;
+          if (this.statusPayload && !this._matchesStatus()) this.loadStatus();
+        }
+      } catch (err) {
+        // A failed older request must not invalidate a newer scanner read.
+        if (this._accountRequest === request && previous === this.accountSnapshot) {
+          this.errors.account = String(err?.message || err);
+        }
+      } finally {
+        if (this._accountRequest === request) {
+          this._accountRequest = null;
+          const now = Date.now();
+          const delay = this._verifiedAccount()
+            ? Math.max(2000, Math.min(startedAt + ACCOUNT_POLL_MS, this._accountDeadline() - ACCOUNT_POLL_MS) - now)
+            : 3000;
+          this._accountTimer = setTimeout(() => this.loadAccount(), delay);
+          this._renderAccountUpdate();
+          this._notifyLoading();
+        }
+      }
+    }
+
+    _renderAccountUpdate() {
+      if (!this.mounted) return;
+      this.renderHeaderAndAccount();
+      this.renderScanner();
+      this.renderSafeguards();
+      if (this.activeSubTab === "positions") this.renderSubTable();
+      else this._renderPositionCount();
     }
 
     async loadStatus(refresh = false) {
@@ -828,28 +896,64 @@
 
     get statusPayload() { return this._statusPayload; }
     set statusPayload(value) {
+      if (!value || this._newerAccount(value)) {
+        this._accountUpdate = null;
+        if (this.errors) this.errors.account = null;
+      } else if (!this._accountUpdate) {
+        this._accountUpdate = this._statusPayload;
+        this._accountClock = this._statusClock;
+      }
       this._statusPayload = value;
       this._statusClock = Date.now();
     }
 
-    _setResponseClock(startedAt) {
+    get accountSnapshot() { return this._accountUpdate || this.statusPayload; }
+
+    _newerAccount(next) {
+      const prev = this.accountSnapshot;
+      if (!prev) return true;
+      if (next.server_time_ms < prev.server_time_ms) return false;
+      // HistGB can take its snapshot before the slow part of a full scan.
+      return !(next.account?.authenticated && prev.account?.authenticated &&
+        next.account.timestamp_ms < prev.account.timestamp_ms);
+    }
+
+    _matchesStatus() {
+      const st = this.statusPayload, update = this._accountUpdate;
+      return !update || (st && update.strategy_id === st.strategy_id && update.enabled === st.enabled &&
+        JSON.stringify(update.config) === JSON.stringify(st.config) &&
+        JSON.stringify(update.positions) === JSON.stringify(st.positions));
+    }
+
+    _responseClock(data, startedAt) {
       // Server work is already covered by server_time_ms - timestamp_ms.
       // Charge all additional time in transit against the same 15s deadline.
-      const elapsed = this.statusPayload?.server_elapsed_ms;
+      const elapsed = data?.server_elapsed_ms;
       const work = Number.isFinite(elapsed) ? Math.max(0, elapsed) : 0;
-      this._statusClock = Math.min(this._statusClock, startedAt + work);
+      return Math.min(Date.now(), startedAt + work);
+    }
+
+    _setResponseClock(startedAt) {
+      this._statusClock = Math.min(this._statusClock, this._responseClock(this.statusPayload, startedAt));
     }
 
     _accountDeadline() {
-      const st = this.statusPayload;
-      const age = (st?.server_time_ms ?? this._statusClock) - st?.account?.timestamp_ms;
+      const st = this.accountSnapshot;
+      const clock = this._accountUpdate ? this._accountClock : this._statusClock;
+      const age = (st?.server_time_ms ?? clock) - st?.account?.timestamp_ms;
       if (!Number.isFinite(age) || age < -2000) return 0;
-      return this._statusClock + ACCOUNT_TTL_MS - Math.max(0, age);
+      return clock + ACCOUNT_TTL_MS - Math.max(0, age);
+    }
+
+    _verifiedAccount() {
+      const a = this.accountSnapshot?.account;
+      return !!a?.authenticated && !a.stale && !this.errors.account && Date.now() < this._accountDeadline();
     }
 
     _freshAccount() {
-      const a = this.statusPayload?.account;
-      return !!a?.authenticated && !a.stale && !this.errors.status && Date.now() < this._accountDeadline();
+      // Fresh exchange balances can be displayed while the scanner loads.
+      // Live actions still require a matching, successful strategy read.
+      return !!this.statusPayload && !this.errors.status && this._matchesStatus() && this._verifiedAccount();
     }
 
     async _replace() {
@@ -1003,12 +1107,8 @@
       const known = typeof st?.enabled === "boolean" && !this.errors.status;
       const fresh = this._freshAccount();
       clearTimeout(this._accountExpiry);
-      if (fresh && this.active) {
-        this._accountExpiry = setTimeout(() => {
-          this.renderHeaderAndAccount();
-          this.renderScanner();
-          this.renderSubTable();
-        },
+      if (this._verifiedAccount() && this.active) {
+        this._accountExpiry = setTimeout(() => this._renderAccountUpdate(),
           Math.max(1, this._accountDeadline() - Date.now()));
       }
       const sel = document.getElementById("bgbStrategy");
@@ -1078,24 +1178,25 @@
       }
 
       if (!strip) return;
-      const acc = st?.account;
-      const cfg = st?.config || {};
-      if (!st && !this.errors.status) {
+      const snapshot = this.accountSnapshot;
+      const acc = snapshot?.account;
+      const cfg = snapshot?.config || {};
+      if (!acc && !this.errors.status && !this.errors.account) {
         strip.innerHTML = `<div class="bgb-kpi"><div class="bgb-kpi-lbl">Binance Futures Account</div><div class="bgb-kpi-val">Loading…</div></div>`;
         return;
       }
-      if (!acc || !acc.authenticated || this.errors.status) {
+      if (!acc?.authenticated) {
         strip.innerHTML = `
           <div class="bgb-kpi" style="grid-column:1/-1;border-color:#fecaca;background:#fef2f2;">
             <div class="bgb-kpi-lbl" style="color:#991b1b;">Binance Futures Account Unavailable (Not Zero)</div>
-            <div class="bgb-kpi-sub" style="color:#991b1b;font-size:12px;">${esc(this.errors.status || "Could not verify balances and positions.")} Refresh to retry.</div>
+            <div class="bgb-kpi-sub" style="color:#991b1b;font-size:12px;">${esc(this.errors.account || acc?.error || this.errors.status || "Could not verify balances and positions.")} Retrying automatically.</div>
           </div>
         `;
         return;
       }
-      const staleNote = fresh ? '<span class="bgb-badge bgb-pass">FRESH</span>' : '<span class="bgb-badge bgb-wait">STALE · Refresh</span>';
-      const upnl = Number(acc.unrealized_pnl_usd || 0);
-      const trackedCnt = Object.keys(st.positions || {}).length;
+      const staleNote = this._verifiedAccount() ? '<span class="bgb-badge bgb-pass">FRESH</span>' : '<span class="bgb-badge bgb-wait">STALE · Retrying</span>';
+      const upnl = acc.unrealized_pnl_usd;
+      const trackedCnt = Object.keys(snapshot.positions || {}).length;
       const allPosCnt = (acc.positions || []).length;
       strip.innerHTML = `
         <div class="bgb-kpi">
@@ -1106,7 +1207,7 @@
         <div class="bgb-kpi">
           <div class="bgb-kpi-lbl">Available Margin</div>
           <div class="bgb-kpi-val">${fmtUsd(acc.available_margin_usd)}</div>
-          <div class="bgb-kpi-sub">Updated: ${fmtKstShort((acc.timestamp_ms || 0) / 1000)}</div>
+          <div class="bgb-kpi-sub">Updated: ${acc.timestamp_ms ? fmtKstFull(acc.timestamp_ms / 1000) : "Time unavailable"}</div>
         </div>
         <div class="bgb-kpi">
           <div class="bgb-kpi-lbl">Account Gross Exposure</div>
@@ -1274,17 +1375,22 @@
     renderSafeguards() {
       const el = document.getElementById("bgbSafeguards");
       if (!el) return;
-      const items = this.statusPayload?.safeguards || [];
+      const items = this.accountSnapshot?.safeguards || [];
       if (!items.length) {
         el.innerHTML = `<div style="font-size:11px;color:#64748b;">Loading safeguards…</div>`;
         return;
       }
-      el.innerHTML = items.map((it) => `
-        <div class="bgb-safe-row" title="${esc(it.rule)}">
-          <span><b>${esc(it.label)}</b> <span style="color:#64748b;font-size:10.5px;">· ${esc(it.measured)}</span></span>
-          <span class="${badgeClass(it.status)}">${esc(it.status)}</span>
-        </div>
-      `).join("");
+      const verified = this._verifiedAccount();
+      el.innerHTML = items.map((item) => {
+        const it = !verified && ["account_fresh","margin_buffer","gross_cap","reconciliation"].includes(item.key)
+          ? {...item, status:"UNAVAILABLE", measured:"Awaiting fresh account"} : item;
+        return `
+          <div class="bgb-safe-row" title="${esc(it.rule)}">
+            <span><b>${esc(it.label)}</b> <span style="color:#64748b;font-size:10.5px;">· ${esc(it.measured)}</span></span>
+            <span class="${badgeClass(it.status)}">${esc(it.status)}</span>
+          </div>
+        `;
+      }).join("");
     }
 
     _initChartsIfNeeded() {
@@ -1859,6 +1965,11 @@
       }
     }
 
+    _renderPositionCount() {
+      const count = document.getElementById("bgbCntPos");
+      if (count) count.textContent = this._verifiedAccount() ? String(this.accountSnapshot.account.positions.length) : "—";
+    }
+
     renderSubTable() {
       const body = document.getElementById("bgbSubBody");
       const meta = document.getElementById("bgbSubMeta");
@@ -1866,13 +1977,14 @@
       const st = this.statusPayload;
       const sigs = rep?.entry_signals || [];
       const trades = [...(rep?.open_trades || []), ...((rep?.trades || []).slice().reverse())];
-      const exPos = st?.account?.positions || [];
+      const snapshot = this.accountSnapshot;
+      const exPos = snapshot?.account?.positions || [];
       const logs = st?.events || [];
 
       const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
       setTxt("bgbCntSig", sigs.length);
       setTxt("bgbCntTrd", trades.length);
-      setTxt("bgbCntPos", this._freshAccount() ? exPos.length : "—");
+      this._renderPositionCount();
       setTxt("bgbCntLog", logs.length);
       if (!body) return;
 
@@ -1919,15 +2031,15 @@
         `).join("") + `</tbody></table>`;
       } else if (this.activeSubTab === "positions") {
         if (meta) meta.textContent = "Live open Binance Futures positions (all symbols on account).";
-        if (!this._freshAccount()) {
+        if (!this._verifiedAccount()) {
           body.innerHTML = '<p style="padding:12px;color:#64748b;font-size:12px;">Refresh to verify current positions.</p>';
           return;
         }
         if (!exPos.length) {
-          body.innerHTML = `<p style="padding:12px;color:#64748b;font-size:12px;">${st?.account?.authenticated ? "No open Binance Futures positions." : "Account telemetry unavailable."}</p>`;
+          body.innerHTML = '<p style="padding:12px;color:#64748b;font-size:12px;">No open Binance Futures positions.</p>';
           return;
         }
-        const botPos = st?.positions || {};
+        const botPos = snapshot.positions || {};
         body.innerHTML = `<table class="bgb-tbl"><thead><tr>
           <th>Symbol</th><th>Side</th><th>Qty</th><th>Entry</th><th>Mark</th><th>Notional</th><th>Lev</th><th>uPnL</th><th>Owner</th>
         </tr></thead><tbody>` + exPos.map((p) => {
@@ -1938,7 +2050,7 @@
               <td>${Number(p.size).toPrecision(5)}</td><td>${fmtPx(p.entry_price)}</td><td>${fmtPx(p.mark_price)}</td>
               <td>${fmtUsd(p.notional)}</td><td>${p.leverage}×</td>
               <td class="${p.unrealized_pnl >= 0 ? "bgb-pos" : "bgb-neg"}">${p.unrealized_pnl >= 0 ? "+" : ""}${fmtUsd(p.unrealized_pnl)}</td>
-              <td><span class="${badgeClass(owned ? "PASS" : "OFF")}">${owned ? strategyName(st.strategy_id) : "OTHER"}</span></td>
+              <td><span class="${badgeClass(owned ? "PASS" : "OFF")}">${owned ? strategyName(snapshot.strategy_id) : "OTHER"}</span></td>
             </tr>
           `;
         }).join("") + `</tbody></table>`;

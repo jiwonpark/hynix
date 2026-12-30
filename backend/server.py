@@ -2816,6 +2816,12 @@ async def get_strategy_desk_status() -> JSONResponse:
 
 # ---- Burst HistGB (sz_r48_gb_percoin_cv, 5-coin Binance Futures) ----
 
+@app.get("/api/burst-gb/account")
+async def get_burst_gb_account() -> JSONResponse:
+    """Binance Futures account only. Never queue behind hourly model work."""
+    return JSONResponse(await burst_gb_bot.get_account_status(), headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/burst-gb/status")
 async def get_burst_gb_status(refresh: bool = False) -> Dict[str, Any]:
     """Read-only live 5-coin scanner, per-condition verdicts, safeguards, and account telemetry."""

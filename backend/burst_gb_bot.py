@@ -976,12 +976,36 @@ class BurstGbBot(HoldExecution):
                 account.update(stale=True, cache_age_seconds=age / 1000)
         return status
 
-    async def _status_overview(self):
+    async def get_account_status(self) -> Dict[str, Any]:
+        """A read-only refresh independent of model fits, scanner locks and replay."""
+        started = time.monotonic()
+        # The dashboard polls again on failure. Don't wait for a second
+        # exchange timeout here. Other callers retain their one retry.
+        account = self._account_summary(await self._status_overview(retry=False))
+        cfg = self.state["config"]
+        now = _now_ms()
+        if account["authenticated"]:
+            age = now - account["timestamp_ms"]
+            account.update(cache_age_seconds=max(0, age) / 1000,
+                           stale=account["stale"] or not -2000 <= age < 15000)
+        return {
+            "success": True,
+            "server_time_ms": now,
+            "server_elapsed_ms": int(1000 * (time.monotonic() - started)),
+            "strategy_id": self.state["strategy_id"],
+            "enabled": self.state["enabled"],
+            "config": copy.deepcopy(cfg),
+            "positions": copy.deepcopy(self.state["positions"]),
+            "account": account,
+            "safeguards": self._build_safeguards(account, cfg),
+        }
+
+    async def _status_overview(self, *, retry=True):
         try:
             overview = await self.binance_client.get_detailed_account_telemetry()
             if overview.get("stale"):
                 overview = await self.binance_client.get_detailed_account_overview()
-            if not overview.get("authenticated") and str(overview.get("error", "")).endswith("timed out"):
+            if retry and not overview.get("authenticated") and str(overview.get("error", "")).endswith("timed out"):
                 # One read-only retry after the client's one-second failure
                 # cache. Concurrent polls share the same in-flight refresh.
                 await asyncio.sleep(1.05)

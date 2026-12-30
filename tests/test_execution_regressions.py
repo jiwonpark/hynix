@@ -14,6 +14,14 @@ from backend.nominal_signal import nominal_premium
 
 
 class ExecutionRegressions(unittest.IsolatedAsyncioTestCase):
+    async def test_hourly_account_never_requires_scanner_or_http_cache(self):
+        result = {"success": True, "account": {"authenticated": False, "equity_usd": None}}
+        with patch.object(server.burst_gb_bot, "get_account_status", return_value=result), \
+                patch.object(server.burst_gb_bot, "get_status", side_effect=AssertionError):
+            response = await server.get_burst_gb_account()
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(json.loads(response.body), result)
+
     async def test_strategy_desk_is_a_small_read_only_daemon_snapshot(self):
         burst = {"strategy_id": "release_hold_pool", "enabled": True, "positions": {"private": 1}}
         pair = {"strategy_mode": "ou_quant", "enabled": True, "transient_error_count": 1,
