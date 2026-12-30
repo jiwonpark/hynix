@@ -32,10 +32,14 @@ async function check() {
     await request;
   };
   try {
+    ui.active = false;
+    ui.primeAccount();
+    assert.equal(requests.length,1, "Start the read before the dashboard mounts");
+    ui.active = true;
     ui.loadingStatus = true;
     const initial = ui.loadAccount();
     await ui.loadAccount();
-    assert.equal(requests.length, 1, "Only one account request may be pending");
+    assert.equal(requests.length, 1, "Reuse the early read without a second request");
     requests[0].finish(sample(now,101));
     await initial;
     assert.ok(ui._verifiedAccount());

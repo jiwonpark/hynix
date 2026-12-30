@@ -5838,6 +5838,11 @@
   <!-- Universal Floating Tooltip for Truncated & Ellipsized Texts -->
   <div id="ellipsisHoverTooltip" class="ellipsisTooltip" style="display: none;" role="tooltip"></div>
 
+  <!-- Start the hourly account read before the chart libraries and other terminals. -->
+  <script src="burst-gb-tab.js?v=20261230-early-account"></script>
+  <script>
+    if (strategyView === "burstGb") window.burstGbTab?.primeAccount?.();
+  </script>
   <script src="lightweight-charts.standalone.production.js?v=4.2.3"></script>
   <script>
     if (!window.LightweightCharts) {
@@ -5863,7 +5868,6 @@
   <script src="perp-arb-tab.js?v=20261230_perp_arb_v4"></script>
   <script src="ema-trend-tab.js?v=20261230_ema_trend_v5"></script>
   <script src="historical-matches-tab.js?v=20261209_gallery_feed"></script>
-  <script src="burst-gb-tab.js?v=20261230-account"></script>
   <script>
     // scripts/deploy_frontend.sh stamps these two fields in the deployed copy.
     // Keep one metadata source so the header, footer, and translations cannot drift.

@@ -425,10 +425,11 @@
             </div>
           </div>
           <div id="bgbTimeBanner" class="bgb-banner">
-            <span>Loading latest completed 1h candle &amp; account status…</span>
+            <span>Loading latest completed 1h candle…</span>
           </div>
           <div class="bgb-banner" style="gap:12px;align-items:center">
             <label>Replay strategy <select id="bgbStrategy" class="bgb-sel" disabled>
+              <option value="" disabled hidden>Checking strategy…</option>
               <option value="sz_r48_gb_percoin_cv">Burst HistGB · 5 coins</option>
               <option value="release_hold_pool">Hold · All idle hours · 6 coins</option>
               <option value="hold_frequency_retrace_one">Confirmed turns · shared · 6 coins</option>
@@ -693,8 +694,22 @@
       }
     }
 
+    primeAccount() {
+      if (document.hidden || this._primedRead || this._accountRequest) return;
+      const request = new AbortController();
+      // The direct dashboard can start this before the rest of the terminal
+      // has loaded. Keep the initial clock and deadline when the tab mounts.
+      this._primedRead = {
+        startedAt: Date.now(), request,
+        result: apiGet("/api/burst-gb/account", ACCOUNT_TTL_MS, request)
+          .catch(err => ({success:false, error:String(err?.message || err)}))
+      };
+    }
+
     _stopAccountPoll() {
       clearTimeout(this._accountTimer);
+      this._primedRead?.request.abort();
+      this._primedRead = null;
       this._accountRequest?.abort();
       this._accountRequest = null;
     }
@@ -702,11 +717,13 @@
     async loadAccount() {
       if (!this.active || document.hidden || this._accountRequest) return;
       clearTimeout(this._accountTimer);
-      const request = this._accountRequest = new AbortController();
-      const startedAt = Date.now();
+      this.primeAccount();
+      const {request, startedAt, result} = this._primedRead;
+      this._primedRead = null;
+      this._accountRequest = request;
       const previous = this.accountSnapshot;
       try {
-        const data = await apiGet("/api/burst-gb/account", ACCOUNT_TTL_MS, request);
+        const data = await result;
         if (this._accountRequest !== request) return;
         if (data?.success !== true || !data.account || !Number.isFinite(data.server_time_ms)) {
           throw new Error(data?.error || "Account refresh failed");
@@ -1139,6 +1156,10 @@
           (previewing && review ? " Tab 4 has a saved "+review.qty+" "+review.symbol+" entry. Archiving it requires verified fills and a separate confirmation." : "") +
           (previewing && conflict ? " "+conflict+"." : "");
       } else {
+        const reported = this.accountSnapshot?.strategy_id;
+        sel.value = reported || "";
+        document.getElementById("bgbActiveTitle").textContent = reported
+          ? strategyName(reported)+" · 1h" : "Binance Futures · 1h";
         document.getElementById("bgbReplace").style.display = "none";
         document.getElementById("bgbBtnSaveCfg").disabled = true;
         document.getElementById("bgbPreviewNote").textContent = this.errors.status ? "Live strategy unavailable. Refresh to retry." : "Loading live strategy…";
