@@ -54,6 +54,16 @@ function verifyMissingStatus() {
     assert.equal(get("bgbStateBadge").textContent,"UNKNOWN");
     assert.equal(get("bgbBtnToggle").disabled,true);
     assert.match(get("bgbAccountStrip").innerHTML,/Unavailable/);
+    instance.renderScanner();
+    assert.equal(get("bgbArchive").hidden,true);
+    instance.draftConfig = {strategy_id:"release_hold_pool"};
+    instance.renderScanner();
+    assert.equal(get("bgbArchive").hidden,false);
+    assert.equal(get("bgbArchive").href,"hold-replay.html?coin=ETH");
+    instance.draftConfig = {strategy_id:"hold_frequency_retrace_one"};
+    instance.selectedSymbol = "XRPUSDT";
+    instance.renderScanner();
+    assert.equal(get("bgbArchive").href,"confirmed-turns-replay.html?coin=XRP");
     instance.statusPayload = {enabled:true, strategy_id:"release_hold_pool",account:{authenticated:false}};
     instance.renderHeaderAndAccount();
     assert.equal(get("bgbStateBadge").textContent,"UNKNOWN");
