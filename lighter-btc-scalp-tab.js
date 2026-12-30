@@ -272,9 +272,27 @@
       this.mount();
       if (this.active) return this.refresh();
       this.active = true;
-      this.refresh();
+      // This panel shares the Order-Flow Lab screen with the micro terminal.
+      // Wait for that terminal's critical account/L2/chart cycle and any
+      // initial replay before starting another CPU-heavy replay. Otherwise a
+      // cold tab opens both replays at once and starves the single API worker.
+      const micro = root.lighterMicroEngine;
+      const waitForMicro = async () => {
+        const deadline = Date.now() + 45_000;
+        while (this.active && micro && Date.now() < deadline) {
+          const pending = micro.refreshPromise;
+          if (pending) await pending.catch(() => false);
+          if (!micro.refreshPromise && !micro.replayLoading) break;
+          await new Promise((resolve) => root.setTimeout?.(resolve, 50));
+        }
+      };
+      const startup = (async () => {
+        await waitForMicro();
+        if (!this.active) return false;
+        return this.refresh();
+      })();
       this.pollTimer = setInterval(() => { if (this.active) this.refresh(); }, REFRESH_MS);
-      return true;
+      return startup;
     }
 
     onTabDeactivated() {

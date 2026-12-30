@@ -1073,7 +1073,11 @@ async def get_lighter_btc_scalp_config() -> Dict[str, Any]:
 async def get_lighter_btc_scalp_replay(
     limit: int = Query(10_000, ge=1, le=120_000),
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(lighter_btc_scalp_runtime.replay, limit)
+    # The BTC replay is pure-Python work.  Keep it behind the same gate as the
+    # microstructure replay so two panels/reloads cannot occupy the executor
+    # and contend for the GIL while account and market reads are waiting.
+    async with backtest_compute_lock:
+        return await asyncio.to_thread(lighter_btc_scalp_runtime.replay, limit)
 
 
 @app.post("/api/lighter-btc-scalp/config")
