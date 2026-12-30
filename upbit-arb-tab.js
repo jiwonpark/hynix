@@ -288,6 +288,8 @@
       this.qualifiedCount = 0;
       this.streamError = "";
       this.inflight = false;
+      this._requestSeq = 0;
+      this._abortController = null;
       this.timer = 0;
       this.mounted = false;
       this.chimeSeenIds = new Set();
@@ -421,7 +423,7 @@
       if (field === "use_max_withdraw_fee" || field === "use_min_vol_krw_b") {
         this.renderControls();
       }
-      this.refresh();
+      this.refresh(true);
     }
 
     onClick(event) {
@@ -434,7 +436,7 @@
         }));
         saveStoredConfig(this.config);
         this.renderControls();
-        this.refresh();
+        this.refresh(true);
         return;
       }
       const pbBtn = target.closest("[data-playbook]");
@@ -444,7 +446,7 @@
         }));
         saveStoredConfig(this.config);
         this.renderControls();
-        this.refresh();
+        this.refresh(true);
         return;
       }
       if (target.closest("[data-action='apply-empirical']")) {
@@ -456,11 +458,11 @@
         }));
         saveStoredConfig(this.config);
         this.renderControls();
-        this.refresh();
+        this.refresh(true);
         return;
       }
       if (target.closest("[data-action='refresh']")) {
-        this.refresh();
+        this.refresh(true);
         return;
       }
       if (target.closest("[data-action='test-chime']")) {
@@ -498,21 +500,39 @@
       this.checkChime(this.payload);
     }
 
-    async refresh() {
-      if (this.inflight || typeof fetch !== "function") return;
+    async refresh(userTriggered = false) {
+      if (typeof fetch !== "function") return;
+      if (this.inflight && !userTriggered) return;
+      if (this._abortController) {
+        try { this._abortController.abort(); } catch (_) {}
+      }
+      const seq = ++this._requestSeq;
+      const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+      this._abortController = ctrl;
+      let timedOut = false;
+      const timeoutId = ctrl ? setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (_) {} }, 15000) : 0;
       this.inflight = true;
       try {
         const qs = buildQueryParams(this.config);
-        const resp = await fetch(`api/upbit/open-wallet-arb?${qs}`, { signal: AbortSignal.timeout(10000) });
+        const resp = await fetch(`api/upbit/open-wallet-arb?${qs}`, ctrl ? { signal: ctrl.signal } : {});
         if (!resp.ok) throw new Error(`Upbit arb HTTP ${resp.status}`);
-        this.applyPayload(await resp.json());
+        const data = await resp.json();
+        if (seq !== this._requestSeq) return;
+        this.applyPayload(data);
       } catch (error) {
-        this.streamError = error && error.name === "TimeoutError"
-          ? "Scanner request timed out (10s)"
+        if (seq !== this._requestSeq) return;
+        if (!timedOut && error && error.name === "AbortError") return;
+        this.streamError = timedOut || (error && error.name === "TimeoutError")
+          ? "Scanner request timed out (15s)"
           : String((error && error.message) || error);
       } finally {
-        this.inflight = false;
+        if (timeoutId) clearTimeout(timeoutId);
+        if (seq === this._requestSeq) {
+          this.inflight = false;
+          this._abortController = null;
+        }
       }
+      if (seq !== this._requestSeq) return;
       this.renderLive();
       if (typeof window !== "undefined" && window.updateMainTabLoading) {
         window.updateMainTabLoading("upbitArb");
@@ -828,8 +848,8 @@
 
     start() {
       this.stop();
-      this.refresh();
-      this.timer = setInterval(() => this.refresh(), 5000);
+      this.refresh(true);
+      this.timer = setInterval(() => this.refresh(false), 10000);
     }
 
     stop() {
@@ -837,6 +857,11 @@
         clearInterval(this.timer);
         this.timer = 0;
       }
+      if (this._abortController) {
+        try { this._abortController.abort(); } catch (_) {}
+        this._abortController = null;
+      }
+      this.inflight = false;
     }
 
     onTabActivated() {
