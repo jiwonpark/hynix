@@ -268,4 +268,39 @@ assert.match(source, /id="pfShowTrianglesToggle"/, "UI must provide a PnL triang
 assert.match(source, /<details id="pfAdvancedDetails"/, "secondary strategy controls must collapse into a native details disclosure");
 assert.match(source, /if \(!this\.active \|\| this\.loading\) return;/, "polling must not overlap in-flight loads");
 
+// The new desk link can open on a cold status request. Only a complete,
+// authenticated snapshot can assert a flat position, including after retry.
+const nodes = new Map();
+function element(id) {
+  if (!nodes.has(id)) nodes.set(id, {style:{}, classList:{toggle(){}, remove(){}}});
+  return nodes.get(id);
+}
+global.document = {getElementById:element};
+try {
+  const account = {authenticated:true, stale:false, updated_ms:Date.now(), positions:[], equity:100, available_margin:42};
+  const panel = Object.assign(Object.create(forecast), {
+    statusPayload:{success:true, account, bot:{}, symbol:"ETHUSDT", venue:"lighter"},
+    renderConditions(){}, applyExecutionLock(){}, renderHistoryTable(){}
+  });
+  panel.renderStatusAndAccount();
+  assert.equal(element("pfOpenPos").textContent, "0 Open (Flat)");
+  account.positions = [{side:"LONG",size:1,entry_price:2000}];
+  panel.renderStatusAndAccount();
+  assert.match(element("pfOpenPos").textContent, /LONG/);
+  panel.renderStatusError("timeout");
+  assert.equal(element("pfOpenPos").textContent, "Unavailable");
+  assert.equal(element("pfUnrealizedPnl").textContent, "—");
+  assert.equal(element("pfCondGuardBadge").textContent, "UNAVAILABLE");
+  for (const missing of [{authenticated:false}, {stale:true}, {positions:null}, {equity:null}]) {
+    panel.statusPayload.account = {...account, positions:[], ...missing};
+    panel.renderStatusAndAccount();
+    assert.equal(element("pfOpenPos").textContent, "Unavailable");
+    assert.equal(element("pfAcctEquity").textContent, "—");
+  }
+  panel.statusPayload.account = account;
+  panel.renderStatusAndAccount();
+  assert.match(element("pfOpenPos").textContent, /LONG/);
+} finally {
+  delete global.document;
+}
 console.log(`Causal price forecast tab tests passed (V8 360x1000 replay=${replayMs}ms)`);

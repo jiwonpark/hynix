@@ -1420,8 +1420,8 @@
           <div class="pfAcctGrid">
             <div class="pfKpi pos" id="pfPosCard">
               <span>Current Position</span>
-              <strong id="pfOpenPos">0 Open (Flat)</strong>
-              <small id="pfOpenPosSub">No bot-owned tranche</small>
+              <strong id="pfOpenPos">—</strong>
+              <small id="pfOpenPosSub">Awaiting account data</small>
             </div>
             <div class="pfKpi">
               <span>Unrealized PnL</span>
@@ -1441,7 +1441,7 @@
             <div class="pfKpi">
               <span>Verified Realized PnL</span>
               <strong id="pfRealizedPnl">—</strong>
-              <small id="pfRealizedCount">0 verified exits</small>
+              <small id="pfRealizedCount">Awaiting verified exits</small>
             </div>
           </div>
         </section>
@@ -2069,16 +2069,34 @@
         banner.className = "pfErrorBox";
         banner.textContent = `Account/Bot telemetry unavailable: ${msg}`;
       }
-      document.getElementById("pfAcctEquity").textContent = "—";
-      document.getElementById("pfAcctMargin").textContent = "—";
+      this.clearAccountDisplay("Account data unavailable");
+      document.getElementById("pfRealizedPnl").textContent = "—";
+      document.getElementById("pfRealizedCount").textContent = "Exit history unavailable";
+      document.getElementById("pfLastBotAction").textContent = "Bot status unavailable";
+      this.renderHistoryTable();
+    }
+
+    clearAccountDisplay(reason) {
+      for (const id of ["pfAcctEquity", "pfAcctMargin", "pfUnrealizedPnl"]) {
+        document.getElementById(id).textContent = "—";
+      }
       document.getElementById("pfAcctSource").textContent = "UNAVAILABLE";
+      document.getElementById("pfAcctExposure").textContent = "Gross unavailable";
+      document.getElementById("pfPosCard").classList.remove("has-open");
+      const pos = document.getElementById("pfOpenPos");
+      pos.textContent = "Unavailable";
+      pos.style.color = "#92400e";
+      document.getElementById("pfOpenPosSub").textContent = reason;
+      document.getElementById("pfCondGuardBadge").textContent = "UNAVAILABLE";
+      document.getElementById("pfCondGuardBadge").className = "pfState wait";
+      document.getElementById("pfCondGuardDetail").textContent = reason;
     }
 
     renderStatusAndAccount() {
       const data = this.statusPayload;
       const bot = data?.bot;
       const acct = data?.account;
-      if (!data || !bot) return;
+      if (!data?.success || !bot) return this.renderStatusError(data?.error || "Status unavailable");
 
       const isEnabled = Boolean(bot.enabled);
       const blocked = Boolean(bot.execution_blocked || bot.recovery_required);
@@ -2132,18 +2150,16 @@
       const srcEl = document.getElementById("pfAcctSource");
       const expEl = document.getElementById("pfAcctExposure");
       const cur = acct?.currency || "USDT";
-      if (acct?.authenticated && finite(acct.equity)) {
+      const accountReady = acct?.authenticated === true && acct.stale === false && !acct.error
+        && finite(acct.equity) && finite(acct.available_margin) && Array.isArray(acct.positions);
+      const unavailable = acct?.error || (acct?.stale ? "Stale account data" : "Account data unavailable");
+      if (accountReady) {
         eqEl.textContent = `$${Number(acct.equity).toFixed(2)} ${cur}`;
         marEl.textContent = finite(acct.available_margin) ? `$${Number(acct.available_margin).toFixed(2)} ${cur}` : "—";
         const ageSec = acct.updated_ms ? Math.max(0, Math.round((Date.now() - Number(acct.updated_ms)) / 1000)) : null;
-        srcEl.textContent = `${acct.source}${acct.stale ? " (refreshing)" : ""}${ageSec !== null ? ` · ${ageSec}s ago` : ""}`;
+        srcEl.textContent = `${acct.source}${ageSec !== null ? ` · ${ageSec}s ago` : ""}`;
         const otherCnt = (acct.other_positions || []).length;
         expEl.textContent = `Account gross $${Number(acct.account_gross_notional || 0).toFixed(2)}${otherCnt ? ` · +${otherCnt} other bot pos` : ""}`;
-      } else {
-        eqEl.textContent = "—";
-        marEl.textContent = "—";
-        srcEl.textContent = acct?.error || "UNAVAILABLE";
-        expEl.textContent = "Do not rely on cached zero";
       }
 
       const selPos = acct?.positions || [];
@@ -2151,16 +2167,18 @@
       const openPosEl = document.getElementById("pfOpenPos");
       const openPosSub = document.getElementById("pfOpenPosSub");
       const uPnlEl = document.getElementById("pfUnrealizedPnl");
-      if (posCard) posCard.classList.toggle("has-open", selPos.length > 0);
-      if (selPos.length) {
+      if (posCard) posCard.classList.toggle("has-open", accountReady && selPos.length > 0);
+      if (!accountReady) {
+        this.clearAccountDisplay(unavailable);
+      } else if (selPos.length) {
         const p = selPos[0];
         const qty = Number(p.size ?? p.position_amt ?? 0);
         const side = p.side || (qty > 0 ? "LONG" : "SHORT");
         openPosEl.textContent = `${side} ${Math.abs(qty).toFixed(4)} ${activeSymbol}`;
         openPosEl.style.color = side === "LONG" ? "#16a34a" : "#dc2626";
         openPosSub.textContent = `Entry ${formatPrice(p.entry_price, activeSymbol)} · $${Number(p.notional || 0).toFixed(2)}`;
-        const upnl = Number(acct.unrealized_pnl || 0);
-        uPnlEl.textContent = `${upnl >= 0 ? "+" : "-"}$${Math.abs(upnl).toFixed(2)}`;
+        const upnl = Number(acct.unrealized_pnl);
+        uPnlEl.textContent = finite(acct.unrealized_pnl) ? `${upnl >= 0 ? "+" : "-"}$${Math.abs(upnl).toFixed(2)}` : "—";
         uPnlEl.style.color = upnl > 0 ? "#16a34a" : upnl < 0 ? "#dc2626" : "#0f172a";
       } else {
         openPosEl.textContent = "0 Open (Flat)";
@@ -2186,10 +2204,10 @@
           guardBadge.textContent = "BLOCKED";
           guardBadge.className = "pfState err";
           guardDetail.textContent = data.conflict_message || bot.blocked_reason || "Blocked";
-        } else if (!acct?.authenticated) {
+        } else if (!accountReady) {
           guardBadge.textContent = "UNAVAILABLE";
           guardBadge.className = "pfState wait";
-          guardDetail.textContent = acct?.error || "Telemetry unavailable";
+          guardDetail.textContent = unavailable;
         } else if (acct?.warning) {
           guardBadge.textContent = "WAITING";
           guardBadge.className = "pfState wait";
@@ -2710,6 +2728,10 @@
       rows.sort((a, b) => b.time - a.time);
       const sliced = rows.slice(0, 80);
       if (!sliced.length) {
+        if (this.errors.status && this.historyFilter !== "virtual") {
+          body.innerHTML = '<tr><td colspan="8">Live trade history unavailable</td></tr>';
+          return;
+        }
         body.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:24px;">No historical trades for selected filter yet.</td></tr>';
         return;
       }
