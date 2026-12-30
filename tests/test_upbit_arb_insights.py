@@ -226,14 +226,58 @@ def test_insight_journal_throttles_and_persists(tmp_path: Path):
     rec1 = journal.maybe_record(ins1)
     assert rec1 is not None
     assert rec1["total_spikes"] == 7
+    assert isinstance(rec1["assessment_score"], int)
+    assert 0 <= rec1["assessment_score"] <= 100
+    assert rec1["assessment_grade"] in {"A", "B+", "B", "B-", "C+", "C", "WARMING UP"}
+    assert rec1["delta_score"] is None
+    assert rec1["rail_survivable_count"] == 4
 
     # Immediate repeat without enough time or new spikes is skipped
     ins2 = extract_spike_insights(_sample_spikes(), now_ms=1_700_000_060_000)
     assert journal.maybe_record(ins2) is None
 
-    # After 2+ hours, new snapshot persists and reloads cleanly
+    # After 2+ hours, new snapshot persists with delta_score and reloads cleanly
     ins3 = extract_spike_insights(_sample_spikes(), now_ms=1_700_007_500_000)
     rec3 = journal.maybe_record(ins3)
     assert rec3 is not None
+    assert rec3["delta_score"] == 0
     reloaded = InsightJournal(storage_path=jpath)
     assert len(reloaded.entries) == 2
+    assert reloaded.entries[-1]["assessment_score"] == rec3["assessment_score"]
+
+
+def test_fast_rail_hedgeable_edge_and_assessment_score_pillars():
+    spikes = _sample_spikes() + [
+        {
+            "symbol": "TAO",
+            "started_at_ms": 1798608240000,
+            "started_at_kst": "2026-12-30 14:24:00 KST",
+            "duration_sec": 119,
+            "peak_net_pct": 1.74,
+            "cheapest_network": "TAO",
+            "estimated_arrival_min": 1.0,
+            "withdraw_fee_usd": 0.07,
+            "hedge_venue": "LIGHTER_0BP",
+            "bn_funding_8h_pct": 0.005,
+            "bn_fut_basis_pct": -0.30,
+        }
+    ]
+    ins = extract_spike_insights(spikes, now_ms=1798611000000)
+    assert ins["survivable_count"] == 4
+    assert ins["rail_survivable_count"] == 5
+    assert ins["fast_rail_hedgeable_count"] == 1
+
+    keys = {c["key"] for c in ins["insights"]}
+    assert "FAST_RAIL_HEDGEABLE_EDGE" in keys
+
+    tao_prof = next(p for p in ins["symbol_profiles"] if p["symbol"] == "TAO")
+    assert tao_prof["survivable_count"] == 0
+    assert tao_prof["rail_survivable_count"] == 1
+
+    score = ins["assessment_score"]
+    assert score["max"] == 100
+    assert score["pillars"]["regime_separation"]["score"] == 25
+    assert score["pillars"]["execution_readiness"]["score"] == 17  # arrival telemetry present, read-only
+    assert score["total"] == sum(p["score"] for p in score["pillars"].values())
+    assert len(score["gaps"]) >= 2
+

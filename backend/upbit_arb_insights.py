@@ -168,6 +168,119 @@ def _derive_optimal_thresholds(
     }
 
 
+def _spike_rail_target_sec(ev: Mapping[str, Any], default_target_sec: int = TRANSFER_SURVIVAL_TARGET_SEC) -> int:
+    """Return rail-adjusted transfer survival target (arrival_min * 60 + 30s buffer, min 90s)."""
+    arr_min = _finite(ev.get("estimated_arrival_min"))
+    if arr_min is not None and arr_min > 0:
+        return max(90, int(round(arr_min * 60.0 + 30.0)))
+    return int(default_target_sec)
+
+
+def compute_assessment_score(
+    *,
+    total_spikes: int,
+    data_span_hours: float,
+    rail_survivable_count: int,
+    avg_surv_peak_net_pct: float,
+    fast_rail_hedgeable_count: int,
+    survivable_retention_pct: float,
+    fast_burst_rejection_pct: float,
+    has_arrival_telemetry: bool,
+) -> Dict[str, Any]:
+    """Compute transparent, deterministic 0-100 Kimchi Squeeze strategy readiness score."""
+    if total_spikes <= 0:
+        return {
+            "total": 15,
+            "max": 100,
+            "grade": "WARMING UP",
+            "pillars": {
+                "regime_separation": {"score": 0, "max": 25, "detail": "Awaiting logged spikes"},
+                "sample_confidence": {"score": 0, "max": 25, "detail": "0/200 spikes · 0.0h/72h"},
+                "actionable_yield": {"score": 0, "max": 25, "detail": "No survivable spikes yet"},
+                "execution_readiness": {"score": 15, "max": 25, "detail": "6 hard safeguards live · read-only (0/8 execution)"},
+            },
+            "gaps": ["Collect >=200 spikes across >=72h", "Verify live deposit arrival times & execution path (8 pts)"],
+        }
+
+    # 1. Regime Edge Separation (0-25): retention of >=120s spikes (15) + rejection of <45s bursts (10)
+    p_sep_ret = min(15.0, max(0.0, survivable_retention_pct / 100.0 * 15.0))
+    p_sep_rej = min(10.0, max(0.0, min(1.0, fast_burst_rejection_pct / 40.0) * 10.0))
+    p_sep = int(round(p_sep_ret + p_sep_rej))
+
+    # 2. Empirical Sample Confidence (0-25): spike count toward 200 (13) + time span toward 72h (12)
+    p_smp_n = min(13.0, (total_spikes / 200.0) * 13.0)
+    p_smp_h = min(12.0, (max(0.0, data_span_hours) / 72.0) * 12.0)
+    p_smp = int(round(p_smp_n + p_smp_h))
+
+    # 3. Actionable Yield (0-25): rail-survivable/24h toward 6 (12) + avg peak net toward 2.5% (8) + clean hedgeable fast-rail (5)
+    eff_days = max(0.5, data_span_hours / 24.0) if data_span_hours > 0 else 1.0
+    surv_per_24h = rail_survivable_count / eff_days
+    p_yld_freq = min(12.0, (surv_per_24h / 6.0) * 12.0)
+    p_yld_edge = min(8.0, (max(0.0, avg_surv_peak_net_pct) / 2.5) * 8.0)
+    p_yld_hedge = min(5.0, (fast_rail_hedgeable_count / 4.0) * 5.0)
+    p_yld = int(round(p_yld_freq + p_yld_edge + p_yld_hedge))
+
+    # 4. Safeguard & Execution Readiness (0-25): 12 safeguards+playbook + 5 periodic insights/arrival telemetry + 0/8 live execution gap
+    p_exec = 12 + (5 if has_arrival_telemetry else 3)
+
+    total_score = max(0, min(100, p_sep + p_smp + p_yld + p_exec))
+    if total_score >= 85:
+        grade = "A"
+    elif total_score >= 78:
+        grade = "B+"
+    elif total_score >= 70:
+        grade = "B"
+    elif total_score >= 62:
+        grade = "B-"
+    elif total_score >= 52:
+        grade = "C+"
+    else:
+        grade = "C"
+
+    gaps: List[str] = []
+    if p_smp < 25:
+        gaps.append(f"Sample maturity: {total_spikes}/200 spikes & {data_span_hours:.1f}h/72h (-{25 - p_smp} pts)")
+    if p_yld < 25:
+        yld_parts = []
+        if p_yld_freq < 12.0:
+            yld_parts.append(f"{surv_per_24h:.1f}/6.0 daily rail-survivable")
+        if p_yld_edge < 8.0:
+            yld_parts.append(f"+{avg_surv_peak_net_pct:.2f}%/2.50% avg peak")
+        if p_yld_hedge < 5.0:
+            yld_parts.append(f"{fast_rail_hedgeable_count}/4 clean fast-rail hedgeable")
+        gaps.append(f"Actionable yield ({', '.join(yld_parts) or 'headroom'}): -{25 - p_yld} pts")
+    gaps.append("Read-only monitor (actual deposit-arrival calibration & automated execution not live: -8 pts)")
+
+    return {
+        "total": total_score,
+        "max": 100,
+        "grade": grade,
+        "pillars": {
+            "regime_separation": {
+                "score": p_sep,
+                "max": 25,
+                "detail": f"{survivable_retention_pct:.0f}% survivable retained · {fast_burst_rejection_pct:.0f}% bursts filtered",
+            },
+            "sample_confidence": {
+                "score": p_smp,
+                "max": 25,
+                "detail": f"{total_spikes}/200 spikes · {data_span_hours:.1f}h/72h span",
+            },
+            "actionable_yield": {
+                "score": p_yld,
+                "max": 25,
+                "detail": f"{surv_per_24h:.1f}/24h rail-survivable · avg +{avg_surv_peak_net_pct:.2f}% · {fast_rail_hedgeable_count} clean fast-rail",
+            },
+            "execution_readiness": {
+                "score": p_exec,
+                "max": 25,
+                "detail": "6 safeguards + empirical playbook + rail arrival telemetry · read-only (0/8 live exec)",
+            },
+        },
+        "gaps": gaps,
+    }
+
+
 def extract_spike_insights(
     spikes: Sequence[Mapping[str, Any]],
     *,
@@ -187,6 +300,24 @@ def extract_spike_insights(
     survivable_count = sum(1 for d in durs if d >= transfer_target_sec)
     fast_burst_count = sum(1 for d in durs if d < FAST_BURST_MAX_SEC)
     mid_count = total - survivable_count - fast_burst_count
+
+    rail_survivable_spikes = [
+        s for s in clean_spikes
+        if int(round(float(s.get("duration_sec") or 0))) >= _spike_rail_target_sec(s, transfer_target_sec)
+    ]
+    rail_survivable_count = len(rail_survivable_spikes)
+    fast_rail_hedgeable = [
+        s for s in rail_survivable_spikes
+        if (_finite(s.get("estimated_arrival_min")) or 99.0) <= 1.0
+        and (_finite(s.get("bn_fut_basis_pct")) is not None and float(s["bn_fut_basis_pct"]) > -0.5)
+        and str(s.get("hedge_venue") or "NONE") != "NONE"
+    ]
+    has_arrival_telemetry = any(_finite(s.get("estimated_arrival_min")) is not None for s in clean_spikes)
+    avg_surv_peak = (
+        round(sum(float(s.get("peak_net_pct") or 0.0) for s in rail_survivable_spikes) / rail_survivable_count, 2)
+        if rail_survivable_count > 0
+        else 0.0
+    )
 
     starts = [int(s["started_at_ms"]) for s in clean_spikes if _finite(s.get("started_at_ms"))]
     span_hours = round((max(starts) - min(starts)) / 3_600_000.0, 1) if len(starts) >= 2 else 0.0
@@ -280,6 +411,10 @@ def extract_spike_insights(
         srails = sorted({str(r.get("cheapest_network")) for r in rows if r.get("cheapest_network")})
         sfees = [float(r["withdraw_fee_usd"]) for r in rows if _finite(r.get("withdraw_fee_usd")) is not None]
         ssurv = sum(1 for d in sdurs if d >= transfer_target_sec)
+        srail_surv = sum(
+            1 for r in rows
+            if int(round(float(r.get("duration_sec") or 0))) >= _spike_rail_target_sec(r, transfer_target_sec)
+        )
         avg_basis = round(sum(sbases) / len(sbases), 2) if sbases else None
         avg_fr = round(sum(sfrs) / len(sfrs), 3) if sfrs else None
 
@@ -292,6 +427,7 @@ def extract_spike_insights(
             "symbol": sym,
             "count": len(rows),
             "survivable_count": ssurv,
+            "rail_survivable_count": srail_surv,
             "survival_pct": round(ssurv / len(rows) * 100.0, 1),
             "avg_duration_sec": round(sum(sdurs) / len(rows), 1),
             "max_duration_sec": max(sdurs),
@@ -303,7 +439,7 @@ def extract_spike_insights(
             "rails": srails,
             "empirical_playbook": "TRANSFER_SQUEEZE" if is_squeeze_sym else "INVENTORY_BURST",
         })
-    symbol_profiles.sort(key=lambda p: (-p["survivable_count"], -p["max_duration_sec"], -p["count"], p["symbol"]))
+    symbol_profiles.sort(key=lambda p: (-p["rail_survivable_count"], -p["survivable_count"], -p["max_duration_sec"], -p["count"], p["symbol"]))
 
     # 5. Human-readable extracted insights
     insights: List[Dict[str, Any]] = []
@@ -321,7 +457,7 @@ def extract_spike_insights(
                 "key": "SQUEEZE_SURVIVAL_EDGE",
                 "severity": "edge",
                 "title": (
-                    f"{derived['survivable_retention_pct']:.0f}% of transfer-survivable (>={transfer_target_sec}s) "
+                    f"{derived['survivable_retention_pct']:.0f}% of >=120s transfer-survivable "
                     f"spikes match Backwardation <= {opt_basis:.1f}% or 8h FR <= {opt_fr:.2f}%"
                 ),
                 "detail": (
@@ -331,9 +467,24 @@ def extract_spike_insights(
                     f"({derived['clean_regime_survival_pct']:.1f}% >={transfer_target_sec}s, n={derived['clean_regime_count']})."
                 ),
                 "evidence": (
-                    f"{derived['survivable_retained_count']}/{derived['survivable_total_count']} survivable retained · "
+                    f"{derived['survivable_retained_count']}/{derived['survivable_total_count']} >=120s retained · "
                     f"{derived['fast_bursts_rejected_count']}/{derived['fast_bursts_total_count']} short bursts filtered"
                 ),
+            })
+
+        if fast_rail_hedgeable:
+            fr_syms = sorted({str(s["symbol"]) for s in fast_rail_hedgeable})
+            best_fr_ev = max(fast_rail_hedgeable, key=lambda x: float(x.get("peak_net_pct") or 0.0))
+            insights.append({
+                "key": "FAST_RAIL_HEDGEABLE_EDGE",
+                "severity": "edge",
+                "title": f"Fast-rail clean-basis hedgeable setup spotted ({', '.join(fr_syms)})",
+                "detail": (
+                    f"{best_fr_ev['symbol']} held {int(best_fr_ev.get('duration_sec') or 0)}s at +{float(best_fr_ev.get('peak_net_pct') or 0):.2f}% "
+                    f"on a {float(best_fr_ev.get('estimated_arrival_min') or 1.0):.0f}m rail (${float(best_fr_ev.get('withdraw_fee_usd') or 0):.2f} gas) "
+                    f"with clean basis ({float(best_fr_ev.get('bn_fut_basis_pct') or 0):+.2f}%) & {best_fr_ev.get('hedge_venue')} hedge."
+                ),
+                "evidence": f"{len(fast_rail_hedgeable)} rail-survivable (>=90s on <=1m rail) clean-basis event(s)",
             })
 
         if derived["clean_regime_count"] >= 3 and derived["clean_regime_survival_pct"] < 5.0:
@@ -341,10 +492,10 @@ def extract_spike_insights(
             insights.append({
                 "key": "DO_NOT_CHASE_CLEAN_BURSTS",
                 "severity": "warning",
-                "title": f"Do NOT transfer-chase clean-basis bursts ({derived['clean_regime_survival_pct']:.0f}% >={transfer_target_sec}s survival)",
+                "title": f"Do NOT transfer-chase slow-rail clean bursts ({derived['clean_regime_survival_pct']:.0f}% >={transfer_target_sec}s survival)",
                 "detail": (
-                    f"Clean/contango spikes ({', '.join(burst_syms) or 'various'}) lasted only ~{derived['clean_regime_avg_dur_sec']:.0f}s on average — "
-                    "closing before on-chain deposits arrive. Only capture these with pre-positioned Upbit inventory."
+                    f"Clean/contango spikes ({', '.join(burst_syms) or 'various'}) averaged ~{derived['clean_regime_avg_dur_sec']:.0f}s — "
+                    "closing before standard 2–5m deposits arrive. Use pre-positioned Upbit inventory unless <=1m native rail + 0bp hedge."
                 ),
                 "evidence": f"n={derived['clean_regime_count']} clean-regime spikes",
             })
@@ -365,7 +516,7 @@ def extract_spike_insights(
                     "evidence": f"Current KST hour: {current_kst_hour:02d}:00 ({'IN PEAK WINDOW' if is_now else 'off-peak'})",
                 })
 
-        squeeze_syms = [p for p in symbol_profiles if p["survivable_count"] >= 1][:4]
+        squeeze_syms = [p for p in symbol_profiles if p["rail_survivable_count"] >= 1][:5]
         if squeeze_syms:
             summary_txt = ", ".join(
                 f"{p['symbol']} (max {p['max_duration_sec']}s, +{p['peak_net_pct']:.2f}%)"
@@ -374,10 +525,21 @@ def extract_spike_insights(
             insights.append({
                 "key": "TOP_SQUEEZE_SYMBOLS",
                 "severity": "info",
-                "title": f"Proven transfer-survivable symbols ({len(squeeze_syms)})",
+                "title": f"Proven rail-survivable symbols ({len(squeeze_syms)})",
                 "detail": summary_txt,
-                "evidence": f"Tracked across {span_hours:.1f}h ({total} spikes)",
+                "evidence": f"Tracked across {span_hours:.1f}h ({total} spikes · {rail_survivable_count} rail-survivable)",
             })
+
+    assessment = compute_assessment_score(
+        total_spikes=total,
+        data_span_hours=span_hours,
+        rail_survivable_count=rail_survivable_count,
+        avg_surv_peak_net_pct=avg_surv_peak,
+        fast_rail_hedgeable_count=len(fast_rail_hedgeable),
+        survivable_retention_pct=float(derived["survivable_retention_pct"]),
+        fast_burst_rejection_pct=float(derived["fast_burst_rejection_pct"]),
+        has_arrival_telemetry=has_arrival_telemetry,
+    )
 
     return {
         "generated_at_ms": ts_now,
@@ -385,6 +547,8 @@ def extract_spike_insights(
         "transfer_target_sec": transfer_target_sec,
         "total_spikes": total,
         "survivable_count": survivable_count,
+        "rail_survivable_count": rail_survivable_count,
+        "fast_rail_hedgeable_count": len(fast_rail_hedgeable),
         "overall_survival_pct": round(survivable_count / total * 100.0, 1) if total else 0.0,
         "fast_burst_count": fast_burst_count,
         "mid_duration_count": mid_count,
@@ -398,6 +562,7 @@ def extract_spike_insights(
         "kst_hours": kst_hours_ranked[:8],
         "symbol_profiles": symbol_profiles[:20],
         "derived_strategy_rules": derived,
+        "assessment_score": assessment,
         "insights": insights,
     }
 
@@ -553,13 +718,26 @@ class InsightJournal:
 
         derived = insights.get("derived_strategy_rules") or {}
         profiles = insights.get("symbol_profiles") or []
+        assess = insights.get("assessment_score") or {}
+        cur_score = assess.get("total")
+        prev_score = prev.get("assessment_score") if prev else None
+        delta_score = (
+            int(cur_score) - int(prev_score)
+            if cur_score is not None and prev_score is not None
+            else None
+        )
         entry = {
             "generated_at_ms": ts_ms,
             "generated_at_kst": insights.get("generated_at_kst"),
             "total_spikes": total,
             "delta_spikes": (total - int(prev.get("total_spikes") or 0)) if prev else total,
             "survivable_count": int(insights.get("survivable_count") or 0),
+            "rail_survivable_count": int(insights.get("rail_survivable_count") or 0),
+            "fast_rail_hedgeable_count": int(insights.get("fast_rail_hedgeable_count") or 0),
             "overall_survival_pct": float(insights.get("overall_survival_pct") or 0.0),
+            "assessment_score": int(cur_score) if cur_score is not None else None,
+            "assessment_grade": assess.get("grade"),
+            "delta_score": delta_score,
             "derived_max_fut_basis_pct": derived.get("max_fut_basis_pct"),
             "derived_max_funding_8h_pct": derived.get("max_funding_8h_pct"),
             "squeeze_survival_pct": derived.get("squeeze_regime_survival_pct"),

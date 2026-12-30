@@ -253,6 +253,9 @@
     .uab-insight-detail { font-size: 12px; color: #334155; line-height: 1.45; }
     .uab-insight-ev { font-size: 11px; color: #64748b; margin-top: 5px; font-weight: 600; }
     .uab-split-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; margin-top: 8px; }
+    .uab-score-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; margin: 8px 0 10px; font-size: 11.5px; color: #334155; }
+    .uab-score-pillar { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; background: #ffffff; border: 1px solid #e2e8f0; font-size: 11px; color: #334155; font-variant-numeric: tabular-nums; }
+    .uab-score-pillar strong { color: #0f172a; }
     .uab-hour-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; font-size: 11.5px; color: #475569; }
     .uab-table-wrap { overflow-x: auto; }
     .uab-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
@@ -605,10 +608,15 @@
           .map((p) => {
             const pbCls = p.empirical_playbook === "TRANSFER_SQUEEZE" ? "good" : "wait";
             const pbTxt = p.empirical_playbook === "TRANSFER_SQUEEZE" ? "TRANSFER SQUEEZE" : "INVENTORY ONLY";
+            const railSurv = Number(p.rail_survivable_count || 0);
+            const stdSurv = Number(p.survivable_count || 0);
+            const railNote = railSurv > stdSurv
+              ? ` <span class="uab-pill info" title="${railSurv} rail-adjusted survivable (≥90s on ≤1m fast rail)">+${railSurv - stdSurv} fast</span>`
+              : "";
             return `<tr>
               <td><span class="uab-sym">${esc(p.symbol)}</span> <span class="uab-muted">${esc((p.rails || []).join("/"))}</span></td>
               <td class="uab-num">${Number(p.count)}</td>
-              <td class="uab-num ${p.survivable_count > 0 ? "uab-pos" : "uab-muted"}">${Number(p.survivable_count)} (${Number(p.survival_pct).toFixed(0)}%)</td>
+              <td class="uab-num ${stdSurv > 0 || railSurv > 0 ? "uab-pos" : "uab-muted"}">${stdSurv} (${Number(p.survival_pct).toFixed(0)}%)${railNote}</td>
               <td class="uab-num">${esc(fmtDuration(p.max_duration_sec))}</td>
               <td class="uab-num uab-pos">${fmtSignedPct(p.peak_net_pct)}</td>
               <td><span class="uab-pill ${pbCls}">${pbTxt}</span></td>
@@ -623,12 +631,38 @@
             return `<span class="uab-pill ${cls}">${esc(h.hour_kst)} KST: ${h.count} (${Number(h.share_pct).toFixed(0)}%${h.survivable_count > 0 ? ` · ${h.survivable_count} ≥2m` : ""})</span>`;
           }).join(" ");
 
+        const scoreObj = empIns.assessment_score || null;
+        const scoreTotal = scoreObj && Number.isFinite(Number(scoreObj.total)) ? Number(scoreObj.total) : null;
+        const scoreCls = scoreTotal !== null ? (scoreTotal >= 78 ? "good" : scoreTotal >= 65 ? "info" : "wait") : "muted";
+        const scorePillHtml = scoreTotal !== null
+          ? `<span class="uab-pill ${scoreCls}" id="uabAssessmentScorePill" title="Deterministic 0-100 Strategy Readiness Score across Regime Separation, Sample Confidence, Actionable Yield, and Execution Readiness">Score: ${scoreTotal}/100 (${esc(scoreObj.grade || "")})</span>`
+          : "";
+        let scoreStripHtml = "";
+        if (scoreObj && scoreObj.pillars) {
+          const p = scoreObj.pillars;
+          const pillarDefs = [
+            ["Regime Separation", p.regime_separation],
+            ["Sample Confidence", p.sample_confidence],
+            ["Actionable Yield", p.actionable_yield],
+            ["Execution Readiness", p.execution_readiness],
+          ];
+          const pillarHtml = pillarDefs
+            .filter(([, item]) => item)
+            .map(([label, item]) => `<span class="uab-score-pillar" title="${esc(item.detail || "")}">${esc(label)}: <strong>${Number(item.score)}/${Number(item.max || 25)}</strong></span>`)
+            .join("");
+          const gapsTip = Array.isArray(scoreObj.gaps) && scoreObj.gaps.length
+            ? `<span class="uab-muted" style="margin-left:auto;" title="${esc(scoreObj.gaps.join(" | "))}">Top gaps: ${esc(scoreObj.gaps[0])}</span>`
+            : "";
+          scoreStripHtml = `<div class="uab-score-strip" id="uabScoreStrip"><strong>Readiness Score:</strong> ${pillarHtml}${gapsTip}</div>`;
+        }
+
         const lastJournal = journalRows[0] ? `Last journaled: ${esc(journalRows[0].generated_at_kst)} (${journalRows.length} snapshots)` : "Auto-journals every 2h or +5 spikes";
         insightsPanelHtml = `
           <div class="uab-panel" id="upbitArbInsightsPanel">
             <h3>
               <span>
                 Periodic Empirical Insights &amp; Adaptive Strategy Model
+                ${scorePillHtml}
                 <span class="uab-pill ${confCls}">${esc(conf)} SAMPLE (n=${Number(empIns.total_spikes)})</span>
                 ${empIns.is_peak_kst_hour_now ? '<span class="uab-pill good">IN PEAK KST WINDOW</span>' : ""}
               </span>
@@ -637,6 +671,7 @@
                 (retains ${Number(derived.survivable_retained_count || 0)}/${Number(derived.survivable_total_count || 0)} ≥120s · filters ${Number(derived.fast_burst_rejection_pct || 0).toFixed(0)}% short bursts)
               </span>
             </h3>
+            ${scoreStripHtml}
             <div class="uab-insights-cards">${cardsHtml}</div>
             <div class="uab-split-2">
               <div class="uab-table-wrap">
