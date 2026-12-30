@@ -3325,6 +3325,14 @@
           </div>
           <span class="navLivePill" style="background:#0f766e;color:#fff;">READ</span>
         </button>
+        <button id="navTabPerpArb" class="mainNavBtn" type="button">
+          <span class="navBtnIcon">⇄</span>
+          <div class="navBtnText">
+            <strong>Perp Arb Scanner</strong>
+            <small>Lighter ↔ Binance · Basis, L2 &amp; Funding</small>
+          </div>
+          <span class="navLivePill" style="background:#0f766e;color:#fff;">READ</span>
+        </button>
         <button id="navTabEmaTrend" class="mainNavBtn" type="button">
           <span class="navBtnIcon">↗</span>
           <div class="navBtnText">
@@ -5725,6 +5733,7 @@
     <div id="tabContentUpbitBook" class="mainTabLoading" data-loading-message="Connecting to the Upbit order book…" aria-busy="true" style="display:none;"></div>
     <div id="tabContentUpbitArb" class="mainTabLoading" data-loading-message="Scanning Upbit KRW ↔ Binance Spot open-wallet books…" aria-busy="true" style="display:none;"></div>
     <div id="tabContentPolymarketArb" class="mainTabLoading" data-loading-message="Scanning Polymarket Gamma Dutch books, ladders, and 0%-fee maker spreads…" aria-busy="true" style="display:none;"></div>
+    <div id="tabContentPerpArb" class="mainTabLoading" data-loading-message="Scanning cross-exchange perp basis, L2 depth, and funding spreads…" aria-busy="true" style="display:none;"></div>
     <div id="tabContentEmaTrend" class="mainTabLoading" data-loading-message="Loading 4H EMA(50/200) + 3-TF MACD paper replay…" aria-busy="true" style="display:none;"></div>
     <div id="tabContentHistoricalMatches" class="mainTabLoading" data-loading-message="Loading completed candles for historical matches…" aria-busy="true" style="display:none;"></div>
     <div id="tabContentBurstGb" class="terminal-read-only mainTabLoading" data-loading-message="Loading live account, hourly scanner, and paper replay…" aria-busy="true" style="display:none;"></div>
@@ -5813,7 +5822,7 @@
   <script src="crypto-tab.js?v=20261228_active_tab"></script>
   <script src="lighter-crypto-tab.js?v=20261228_active_tab"></script>
   <script src="lighter-micro-tab.js?v=20261228_diagrams"></script>
-  <script src="lighter-btc-scalp-tab.js?v=20261230_lead_lag_paper_v4"></script>
+  <script src="lighter-btc-scalp-tab.js?v=20261230_lead_lag_paper_v5"></script>
   <script src="multi-span-tab.js?v=20261124_rsi_strategy"></script>
   <script src="price-forecast-tab.js?v=20261127_4h_quant_trader_v1"></script>
   <script src="mtf-alignment-tab.js?v=20261201_mtf_alignment"></script>
@@ -5821,6 +5830,7 @@
   <script src="upbit-book-tab.js?v=20261204_book_pressure"></script>
   <script src="upbit-arb-tab.js?v=20261230_kimchi_squeeze_v2"></script>
   <script src="polymarket-arb-tab.js?v=20261229_poly_arb_v2"></script>
+  <script src="perp-arb-tab.js?v=20261230_perp_arb_v1"></script>
   <script src="ema-trend-tab.js?v=20261230_ema_trend_v3"></script>
   <script src="historical-matches-tab.js?v=20261209_gallery_feed"></script>
   <script src="burst-gb-tab.js?v=20261229_status_4"></script>
@@ -11726,6 +11736,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       upbitbook: { id: "tabContentUpbitBook", title: "Upbit Book", parts: () => [progressPart("Order book stream", window.upbitBookTab?.connected && window.upbitBookTab?.watched > 0, `${window.upbitBookTab?.watched || 0} markets`, Boolean(window.upbitBookTab?.streamError)), progressPart("Live flow", window.upbitBookTab?.flowCount > 0, `${window.upbitBookTab?.flowCount || 0} names`), progressPart("Selected book", Boolean(window.upbitBookTab?.detailReady))] },
       upbitarb: { id: "tabContentUpbitArb", title: "Kimchi Squeeze", parts: () => [progressPart("Open-wallet scan", Boolean(window.upbitArbTab?.connected && window.upbitArbTab?.openCount > 0), `${window.upbitArbTab?.openCount || 0} verified`, Boolean(window.upbitArbTab?.streamError)), progressPart("Safeguard audit", (window.upbitArbTab?.blockedCount || 0) >= 0 && Boolean(window.upbitArbTab?.payload), `${window.upbitArbTab?.blockedCount || 0} blocked`)] },
       polymarketarb: { id: "tabContentPolymarketArb", title: "Polymarket", parts: () => [progressPart("Gamma scan", Boolean(window.polymarketArbTab?.connected && window.polymarketArbTab?.eventsScanned > 0), `${window.polymarketArbTab?.marketsScanned || 0} markets`, Boolean(window.polymarketArbTab?.streamError)), progressPart("Maker & safeguards", Boolean(window.polymarketArbTab?.payload), `${window.polymarketArbTab?.makerCount || 0} maker · ${window.polymarketArbTab?.blockedCount || 0} blocked`)] },
+      perparb: { id: "tabContentPerpArb", title: "Perp Arb Scanner", parts: () => [progressPart("Venue & L2 scan", Boolean(window.perpArbTab?.connected && window.perpArbTab?.pairsScanned > 0), `${window.perpArbTab?.pairsScanned || 0} pairs · ${window.perpArbTab?.l2Count || 0} L2`, Boolean(window.perpArbTab?.streamError)), progressPart("Oracle audit", Boolean(window.perpArbTab?.payload), `${window.perpArbTab?.qualifiedCount || 0} qualified · ${window.perpArbTab?.blockedCount || 0} blocked`)] },
       ematrend: { id: "tabContentEmaTrend", title: "EMA Trend", parts: () => [progressPart("4H EMA + 3-TF MACD replay", Boolean(window.emaTrendTab?.loaded), `${window.emaTrendTab?.payload?.summary?.entry_signal_count || 0} signals · ${window.emaTrendTab?.payload?.summary?.simulated_trade_count || 0} trades`, Boolean(window.emaTrendTab?.streamError))] },
       historicalmatches: { id: "tabContentHistoricalMatches", title: "Historical Matches", parts: () => [progressPart("Historical search + chart", Boolean(window.historicalMatchesTab?.loaded && !window.historicalMatchesTab?.loading && !window.historicalMatchesTab?.rendering), window.historicalMatchesTab?.error || "", Boolean(window.historicalMatchesTab?.error))] },
       burstgb: { id: "tabContentBurstGb", title: "Burst HistGB", parts: () => [progressPart("Account + hourly scanner", window.burstGbTab?.statusPayload?.success === true, window.burstGbTab?.errors?.status || "", Boolean(window.burstGbTab?.errors?.status)), progressPart("1h chart + paper replay", window.burstGbTab?.replayPayload?.success === true, window.burstGbTab?.errors?.replay || "", Boolean(window.burstGbTab?.errors?.replay))] },
@@ -11829,6 +11840,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       const isUpbitBook = normalized === "upbitbook";
       const isUpbitArb = normalized === "upbitarb";
       const isPolymarketArb = normalized === "polymarketarb";
+      const isPerpArb = normalized === "perparb";
       const isEmaTrend = normalized === "ematrend";
       const isHistoricalMatches = normalized === "historicalmatches";
       const isBurstGb = normalized === "burstgb";
@@ -11849,6 +11861,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       if ($("navTabUpbitBook")) $("navTabUpbitBook").classList.toggle("active", isUpbitBook);
       if ($("navTabUpbitArb")) $("navTabUpbitArb").classList.toggle("active", isUpbitArb);
       if ($("navTabPolymarketArb")) $("navTabPolymarketArb").classList.toggle("active", isPolymarketArb);
+      if ($("navTabPerpArb")) $("navTabPerpArb").classList.toggle("active", isPerpArb);
       if ($("navTabEmaTrend")) $("navTabEmaTrend").classList.toggle("active", isEmaTrend);
       if ($("navTabHistoricalMatches")) $("navTabHistoricalMatches").classList.toggle("active", isHistoricalMatches);
       if ($("navTabBurstGb")) $("navTabBurstGb").classList.toggle("active", isBurstGb);
@@ -11869,6 +11882,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
       if ($("tabContentUpbitBook")) $("tabContentUpbitBook").style.display = isUpbitBook ? "block" : "none";
       if ($("tabContentUpbitArb")) $("tabContentUpbitArb").style.display = isUpbitArb ? "block" : "none";
       if ($("tabContentPolymarketArb")) $("tabContentPolymarketArb").style.display = isPolymarketArb ? "block" : "none";
+      if ($("tabContentPerpArb")) $("tabContentPerpArb").style.display = isPerpArb ? "block" : "none";
       if ($("tabContentEmaTrend")) $("tabContentEmaTrend").style.display = isEmaTrend ? "block" : "none";
       if ($("tabContentHistoricalMatches")) $("tabContentHistoricalMatches").style.display = isHistoricalMatches ? "block" : "none";
       if ($("tabContentBurstGb")) $("tabContentBurstGb").style.display = isBurstGb ? "block" : "none";
@@ -11890,6 +11904,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
         : isUpbitBook ? $("navTabUpbitBook")
         : isUpbitArb ? $("navTabUpbitArb")
         : isPolymarketArb ? $("navTabPolymarketArb")
+        : isPerpArb ? $("navTabPerpArb")
         : isEmaTrend ? $("navTabEmaTrend")
         : $("navTabUpbitScanner");
       if (typeof syncMainNavSummary === "function") {
@@ -11992,6 +12007,10 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
         if (!isPolymarketArb && window.polymarketArbTab) {
           window.polymarketArbTab.onTabDeactivated();
         }
+        activateEngineWhenReady(() => window.perpArbTab, isPerpArb, "tabContentPerpArb");
+        if (!isPerpArb && window.perpArbTab) {
+          window.perpArbTab.onTabDeactivated();
+        }
         activateEngineWhenReady(() => window.emaTrendTab, isEmaTrend, "tabContentEmaTrend");
         if (!isEmaTrend && window.emaTrendTab) {
           window.emaTrendTab.onTabDeactivated();
@@ -12017,6 +12036,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
     if ($("navTabUpbitBook")) $("navTabUpbitBook").addEventListener("click", () => switchMainTab("upbitBook"));
     if ($("navTabUpbitArb")) $("navTabUpbitArb").addEventListener("click", () => switchMainTab("upbitArb"));
     if ($("navTabPolymarketArb")) $("navTabPolymarketArb").addEventListener("click", () => switchMainTab("polymarketArb"));
+    if ($("navTabPerpArb")) $("navTabPerpArb").addEventListener("click", () => switchMainTab("perpArb"));
     if ($("navTabEmaTrend")) $("navTabEmaTrend").addEventListener("click", () => switchMainTab("emaTrend"));
     if ($("navTabHistoricalMatches")) $("navTabHistoricalMatches").addEventListener("click", () => switchMainTab("historicalMatches"));
     if ($("navTabBurstGb")) $("navTabBurstGb").addEventListener("click", () => switchMainTab("burstGb"));
@@ -12193,7 +12213,7 @@ Blends microstructural momentum (+6h), intermediate funding carry (+12h), and st
     // Restore saved tab on load
     try {
       const savedTab = localStorage.getItem("skhynix_active_tab");
-      if (savedTab === "trading" || savedTab === "lighter" || savedTab === "crypto" || savedTab === "lighterCrypto" || savedTab === "lighterMicro" || savedTab === "backtest" || savedTab === "pairs" || savedTab === "compound" || savedTab === "strategyLab" || savedTab === "upbitScanner" || savedTab === "multiSpan" || savedTab === "priceForecast" || savedTab === "reversalTransformer" || savedTab === "lighterSpread" || savedTab === "upbitBook" || savedTab === "upbitArb" || savedTab === "polymarketArb" || savedTab === "emaTrend" || savedTab === "historicalMatches" || savedTab === "burstGb") {
+      if (savedTab === "trading" || savedTab === "lighter" || savedTab === "crypto" || savedTab === "lighterCrypto" || savedTab === "lighterMicro" || savedTab === "backtest" || savedTab === "pairs" || savedTab === "compound" || savedTab === "strategyLab" || savedTab === "upbitScanner" || savedTab === "multiSpan" || savedTab === "priceForecast" || savedTab === "reversalTransformer" || savedTab === "lighterSpread" || savedTab === "upbitBook" || savedTab === "upbitArb" || savedTab === "polymarketArb" || savedTab === "perpArb" || savedTab === "emaTrend" || savedTab === "historicalMatches" || savedTab === "burstGb") {
         switchMainTab(savedTab);
       }
     } catch (e) {}
