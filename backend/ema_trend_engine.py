@@ -933,50 +933,87 @@ def _http_get_json(url: str, timeout: float = 12.0) -> Any:
         return json.loads(raw.decode("utf-8"))
 
 
+INTERVAL_MS: Dict[str, int] = {
+    "15m": 15 * 60 * 1000,
+    "1h": 60 * 60 * 1000,
+    "4h": 4 * 60 * 60 * 1000,
+}
+
+
+def _parse_klines_rows(rows: Any) -> List[Dict[str, Any]]:
+    if not isinstance(rows, list) or not rows:
+        return []
+    return [
+        {
+            "open_ms": int(r[0]),
+            "o": float(r[1]),
+            "h": float(r[2]),
+            "l": float(r[3]),
+            "c": float(r[4]),
+            "v": float(r[5]),
+            "close_ms": int(r[6]),
+        }
+        for r in rows
+    ]
+
+
 def fetch_binance_klines(
     binance_symbol: str,
     interval: str,
     total_bars: int,
     base_url: str = BINANCE_FAPI_KLINES,
 ) -> List[Dict[str, Any]]:
-    """Fetch `total_bars` recent klines in chronological order using minimal paginated requests."""
+    """Fetch `total_bars` recent klines in chronological order using parallelized chunk requests."""
     max_per_call = 1500 if "fapi.binance.com" in base_url else 1000
-    remaining = max(1, int(total_bars))
-    end_time_ms: Optional[int] = None
+    target = max(1, int(total_bars))
+    interval_ms = INTERVAL_MS.get(interval)
+
     chunks: List[List[Dict[str, Any]]] = []
+    if interval_ms is not None and target > max_per_call:
+        now_ms = int(time.time() * 1000)
+        step_bars = max(1, max_per_call - 2)  # 2-bar overlap guarantees zero gaps
+        n_chunks = int(math.ceil(target / float(step_bars)))
+        specs: List[Tuple[int, Optional[int]]] = []
+        for idx in range(n_chunks):
+            end_ms = None if idx == 0 else (now_ms - idx * step_bars * interval_ms)
+            specs.append((max_per_call, end_ms))
 
-    while remaining > 0:
-        limit = min(max_per_call, remaining)
-        params: Dict[str, Any] = {
-            "symbol": binance_symbol,
-            "interval": interval,
-            "limit": limit,
-        }
-        if end_time_ms is not None:
-            params["endTime"] = end_time_ms
-        url = f"{base_url}?{urllib.parse.urlencode(params)}"
-        rows = _http_get_json(url, timeout=8.0)
-        if not isinstance(rows, list) or not rows:
-            break
-        parsed = [
-            {
-                "open_ms": int(r[0]),
-                "o": float(r[1]),
-                "h": float(r[2]),
-                "l": float(r[3]),
-                "c": float(r[4]),
-                "v": float(r[5]),
-                "close_ms": int(r[6]),
+        def _fetch_one(spec: Tuple[int, Optional[int]]) -> List[Dict[str, Any]]:
+            lim, ems = spec
+            params: Dict[str, Any] = {
+                "symbol": binance_symbol,
+                "interval": interval,
+                "limit": lim,
             }
-            for r in rows
-        ]
-        chunks.append(parsed)
-        if len(rows) < limit:
-            break
-        end_time_ms = parsed[0]["open_ms"] - 1
-        remaining -= len(parsed)
+            if ems is not None:
+                params["endTime"] = ems
+            url = f"{base_url}?{urllib.parse.urlencode(params)}"
+            return _parse_klines_rows(_http_get_json(url, timeout=8.0))
 
-    chunks.reverse()
+        with ThreadPoolExecutor(max_workers=min(6, n_chunks)) as pool:
+            chunks = list(pool.map(_fetch_one, specs))
+    else:
+        remaining = target
+        end_time_ms: Optional[int] = None
+        while remaining > 0:
+            limit = min(max_per_call, remaining)
+            params = {
+                "symbol": binance_symbol,
+                "interval": interval,
+                "limit": limit,
+            }
+            if end_time_ms is not None:
+                params["endTime"] = end_time_ms
+            url = f"{base_url}?{urllib.parse.urlencode(params)}"
+            parsed = _parse_klines_rows(_http_get_json(url, timeout=8.0))
+            if not parsed:
+                break
+            chunks.append(parsed)
+            if len(parsed) < limit:
+                break
+            end_time_ms = parsed[0]["open_ms"] - 1
+            remaining -= len(parsed)
+
     out: List[Dict[str, Any]] = []
     seen_open: set[int] = set()
     for ch in chunks:
@@ -1035,11 +1072,20 @@ class EmaTrendEngine:
         cached: Optional[Dict[str, Any]] = None
         stale_fallback: Optional[Dict[str, Any]] = None
         with self._lock:
-            entry = self._cache.get(key)
-            if entry is not None:
-                stale_fallback = entry
-                if not force_refresh and (now_mono - float(entry["fetched_at"])) < self.cache_ttl_seconds:
-                    cached = entry
+            # Prefer exact match or any larger cached lookback for the same symbol
+            candidates = [
+                (lb, ent)
+                for (sym, lb), ent in self._cache.items()
+                if sym == norm.symbol and lb >= norm.lookback_days
+            ]
+            candidates.sort(key=lambda item: float(item[1]["fetched_at"]), reverse=True)
+            if candidates:
+                stale_fallback = candidates[0][1]
+                if not force_refresh:
+                    for _, ent in candidates:
+                        if (now_mono - float(ent["fetched_at"])) < self.cache_ttl_seconds:
+                            cached = ent
+                            break
 
         served_stale = False
         stale_warning: Optional[str] = None
@@ -1049,7 +1095,7 @@ class EmaTrendEngine:
                 fetched = self._fetch_bars(norm.symbol, norm.lookback_days)
                 fetched["fetch_ms"] = int(round((time.monotonic() - t0) * 1000.0))
                 with self._lock:
-                    if len(self._cache) >= 4 and key not in self._cache:
+                    if len(self._cache) >= 5 and key not in self._cache:
                         oldest_key = min(self._cache.keys(), key=lambda k: float(self._cache[k]["fetched_at"]))
                         self._cache.pop(oldest_key, None)
                     self._cache[key] = fetched
