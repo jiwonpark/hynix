@@ -609,7 +609,7 @@
       const timeoutId = ctrl ? setTimeout(() => {
         timedOut = true;
         try { ctrl.abort(); } catch (e) {}
-      }, 25000) : 0;
+      }, 45000) : 0;
       const btn = typeof document !== "undefined" ? document.querySelector("#perpArbControlsWrap [data-action='refresh']") : null;
       if (btn) btn.textContent = forceRefresh ? "Scanning…" : "Loading…";
       try {
@@ -624,7 +624,7 @@
       } catch (error) {
         if (error && error.name === "AbortError" && !timedOut) return;
         this.streamError = timedOut || (error && error.name === "TimeoutError")
-          ? "Cross-exchange perp scan timed out (25s)"
+          ? "Cross-exchange perp scan timed out (45s) — click Retry"
           : String((error && error.message) || error);
       } finally {
         if (timeoutId) clearTimeout(timeoutId);
@@ -803,7 +803,9 @@
           .map((v) => {
             const st = vstat[v];
             if (!st) return "";
-            return `<span class="xpa-pill ${st.ok ? "good" : "bad"}" title="${esc(st.error || `${st.markets} active perps`)}">${v}: ${st.ok ? st.markets : "ERR"}</span>`;
+            const cls = st.ok ? "good" : (st.deferred ? "muted" : "bad");
+            const txt = st.ok ? st.markets : (st.deferred ? "on-demand" : "ERR");
+            return `<span class="xpa-pill ${cls}" title="${esc(st.error || `${st.markets} active perps`)}">${v}: ${txt}</span>`;
           })
           .join("");
         metaEl.innerHTML = `

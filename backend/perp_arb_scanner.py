@@ -839,6 +839,7 @@ class PerpArbScanner:
         self._scan_count: int = 0
         self._last_error: str = ""
         self._connected: bool = False
+        self._loaded_all_venues: bool = False
 
     def is_stale(self, now_ms: Optional[int] = None) -> bool:
         ts_now = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -998,11 +999,15 @@ class PerpArbScanner:
                 y_count += 1
             venue_status["Bybit"] = {"ok": True, "markets": y_count, "error": ""}
         else:
-            venue_status["Bybit"] = {
-                "ok": False,
-                "markets": 0,
-                "error": str(raw.get("bybit_lin_err") or "Unavailable"),
-            }
+            if "bybit_lin" not in raw and "bybit_lin_err" not in raw:
+                venue_status["Bybit"] = {"ok": False, "deferred": True, "markets": 0, "error": "On-demand (click All 4 Perp Venues)"}
+            else:
+                venue_status["Bybit"] = {
+                    "ok": False,
+                    "deferred": False,
+                    "markets": 0,
+                    "error": str(raw.get("bybit_lin_err") or "Unavailable"),
+                }
 
         # 5. Hyperliquid (optional)
         hl_raw = raw.get("hl_meta")
@@ -1032,11 +1037,15 @@ class PerpArbScanner:
                 h_count += 1
             venue_status["Hyperliquid"] = {"ok": True, "markets": h_count, "error": ""}
         else:
-            venue_status["Hyperliquid"] = {
-                "ok": False,
-                "markets": 0,
-                "error": str(raw.get("hl_meta_err") or "Unavailable"),
-            }
+            if "hl_meta" not in raw and "hl_meta_err" not in raw:
+                venue_status["Hyperliquid"] = {"ok": False, "deferred": True, "markets": 0, "error": "On-demand (click All 4 Perp Venues)"}
+            else:
+                venue_status["Hyperliquid"] = {
+                    "ok": False,
+                    "deferred": False,
+                    "markets": 0,
+                    "error": str(raw.get("hl_meta_err") or "Unavailable"),
+                }
 
         return markets, usdc_usdt, venue_status
 
@@ -1082,43 +1091,47 @@ class PerpArbScanner:
                     seen.add(key)
                     targets.append((v, asset, markets[asset][v]))
 
-        # Always prioritize flagship Hynix & crypto majors if present on Lighter + Binance
-        for priority_asset in ("SKHY", "SKHYNIXUSD", "SAMSUNGUSD", "BTC", "ETH"):
+        # Always prioritize flagship Hynix/Samsung & top connected opportunities (max 6 pairs = 12 L2 fetches)
+        for priority_asset in ("SKHY", "SKHYNIXUSD", "SAMSUNGUSD"):
             vmap = markets.get(priority_asset) or {}
             if "Lighter" in vmap and "Binance" in vmap:
                 _add_pair(priority_asset, "Lighter", "Binance")
 
-        for _, _, asset, va, vb in connected_scored[:12]:
-            if len(targets) >= 32:
+        for _, _, asset, va, vb in connected_scored[:5]:
+            if len(targets) >= 12:
                 break
             _add_pair(asset, va, vb)
 
-        for _, _, asset, va, vb in other_scored[:4]:
-            if len(targets) >= 36:
+        for _, _, asset, va, vb in other_scored[:2]:
+            if len(targets) >= 14:
                 break
             _add_pair(asset, va, vb)
 
-        return targets[:36]
+        return targets[:14]
 
-    def poll_once(self, *, enrich_l2: bool = True) -> Dict[str, Any]:
-        """Fetch live public market data across venues + top-candidate L2 books."""
+    def poll_once(self, *, enrich_l2: bool = True, include_all_venues: bool = False) -> Dict[str, Any]:
+        """Fetch live public market data across venues + top-candidate L2 books.
+
+        When ``include_all_venues`` is False (the default ``Lighter <-> Binance`` scope),
+        skips Bybit & Hyperliquid payloads so initial load stays small and fast on tight EC2 RAM.
+        """
         t0 = time.monotonic()
         endpoints: Dict[str, Tuple[str, Optional[Dict[str, Any]]]] = {
             "binance_usdc_spot": ("https://api.binance.com/api/v3/ticker/bookTicker?symbol=USDCUSDT", None),
             "binance_f_book": ("https://fapi.binance.com/fapi/v1/ticker/bookTicker", None),
             "binance_f_prem": ("https://fapi.binance.com/fapi/v1/premiumIndex", None),
             "binance_f_finfo": ("https://fapi.binance.com/fapi/v1/fundingInfo", None),
-            "binance_f_24h": ("https://fapi.binance.com/fapi/v1/ticker/24hr", None),
             "lighter_details": ("https://mainnet.zklighter.elliot.ai/api/v1/orderBookDetails", None),
             "lighter_funding": ("https://mainnet.zklighter.elliot.ai/api/v1/funding-rates", None),
-            "bybit_lin": ("https://api.bybit.com/v5/market/tickers?category=linear", None),
-            "hl_meta": ("https://api.hyperliquid.xyz/info", {"type": "metaAndAssetCtxs"}),
         }
+        if include_all_venues:
+            endpoints["bybit_lin"] = ("https://api.bybit.com/v5/market/tickers?category=linear", None)
+            endpoints["hl_meta"] = ("https://api.hyperliquid.xyz/info", {"type": "metaAndAssetCtxs"})
 
         raw: Dict[str, Any] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             futs = {
-                pool.submit(_http_json, url, body=body, timeout=10.0): key
+                pool.submit(_http_json, url, body=body, timeout=8.0): key
                 for key, (url, body) in endpoints.items()
             }
             for fut in concurrent.futures.as_completed(futs):
@@ -1135,8 +1148,8 @@ class PerpArbScanner:
 
         ok_venues = [v for v, st in venue_status.items() if st.get("ok")]
         if len(ok_venues) < 2:
-            errs = "; ".join(f"{v}: {st.get('error')}" for v, st in venue_status.items() if not st.get("ok"))
-            raise RuntimeError(f"Insufficient live venues ({len(ok_venues)}/4 online): {errs}")
+            errs = "; ".join(f"{v}: {st.get('error')}" for v, st in venue_status.items() if not st.get("ok") and not st.get("deferred"))
+            raise RuntimeError(f"Insufficient live venues ({len(ok_venues)} online): {errs}")
 
         books: Dict[Tuple[str, str], Dict[str, Any]] = {}
         if enrich_l2:
@@ -1144,11 +1157,11 @@ class PerpArbScanner:
             if targets:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(targets))) as pool:
                     futs = {
-                        pool.submit(_fetch_single_l2, venue, leg, 5.0): (venue, asset)
+                        pool.submit(_fetch_single_l2, venue, leg, 3.5): (venue, asset)
                         for venue, asset, leg in targets
                     }
                     try:
-                        for fut in concurrent.futures.as_completed(futs, timeout=8.0):
+                        for fut in concurrent.futures.as_completed(futs, timeout=4.5):
                             key = futs[fut]
                             try:
                                 res = fut.result()
@@ -1171,9 +1184,10 @@ class PerpArbScanner:
             self._scan_count += 1
             self._last_error = ""
             self._connected = True
+            self._loaded_all_venues = bool(include_all_venues)
 
         gc.collect()
-        return self.snapshot(PerpArbConfig(), now_ms=now_ms)
+        return self.snapshot(PerpArbConfig(venue_scope="all" if include_all_venues else "connected"), now_ms=now_ms)
 
     def seed_state_for_test(
         self,
@@ -1199,6 +1213,7 @@ class PerpArbScanner:
             self._scan_count += 1
             self._last_error = ""
             self._connected = True
+            self._loaded_all_venues = True
 
     def snapshot(
         self,

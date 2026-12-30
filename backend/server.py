@@ -5710,13 +5710,22 @@ async def get_perp_arb_scan(
     refresh: bool = Query(False),
 ) -> Dict[str, Any]:
     """On-demand cross-exchange perpetual basis, L2 depth, and funding scanner. Read only: never places orders."""
-    needs_scan = refresh or perp_arb_scanner._last_markets is None
+    want_all = str(venue_scope or "connected").lower().strip() == "all"
+    needs_scan = (
+        refresh
+        or perp_arb_scanner._last_markets is None
+        or (want_all and not perp_arb_scanner._loaded_all_venues)
+    )
     if needs_scan:
         async with perp_arb_refresh_lock:
-            still_needs = refresh or perp_arb_scanner._last_markets is None
+            still_needs = (
+                refresh
+                or perp_arb_scanner._last_markets is None
+                or (want_all and not perp_arb_scanner._loaded_all_venues)
+            )
             if still_needs:
                 try:
-                    await asyncio.to_thread(perp_arb_scanner.poll_once)
+                    await asyncio.to_thread(perp_arb_scanner.poll_once, include_all_venues=want_all)
                 except Exception as exc:
                     logger.warning("On-demand PerpArbScanner poll error: %s", exc)
                     with perp_arb_scanner._lock:
