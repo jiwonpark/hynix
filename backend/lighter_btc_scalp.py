@@ -711,13 +711,14 @@ def simulate_scenario(
     frames: Sequence[QuoteFrame],
     config: BtcScalpConfig,
     scenario: str = "base",
+    entry_stream: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Replay a fixed strategy with delayed entry and exit IOC fills."""
 
     grid = build_grid_frames(frames)
     if not grid:
         return {"scenario": scenario, "entry_signals": [], "attempts": [], "fills": [], "trades": [], "unresolved": False, "halted": False, "net_pnl_usd": 0.0}
-    stream = build_entry_signal_stream(grid, config)
+    stream = entry_stream or build_entry_signal_stream(grid, config)
     evaluations = stream["evaluations"]
     signals = stream["entry_signals"]
     scenario_values = _scenario_config(scenario, config)
@@ -1135,7 +1136,10 @@ class BtcScalpRuntime:
             frames = list(self.frames)[-max(1, min(int(limit), MAX_FRAME_HISTORY)):]
             config = self.config
         stream = build_entry_signal_stream(frames, config)
-        scenarios = {name: simulate_scenario(frames, config, name) for name in ("base", "moderate", "severe", "size_250", "size_5000")}
+        scenarios = {
+            name: simulate_scenario(frames, config, name, entry_stream=stream)
+            for name in ("base", "moderate", "severe", "size_250", "size_5000")
+        }
         base = scenarios["base"]
         return {
             "success": True,
