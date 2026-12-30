@@ -6,6 +6,7 @@
   "use strict";
 
   const STORAGE_KEY = "skhynix_upbit_arb_cfg_v1";
+  const VALID_PLAYBOOKS = ["ALL", "TRANSFER_SQUEEZE", "INVENTORY_BURST"];
   const DEFAULT_CFG = Object.freeze({
     trade_size_usd: 1000,
     min_net_pct: 0.80,
@@ -17,6 +18,9 @@
     use_min_vol_krw_b: false,
     min_vol_krw_b: 0.5,
     require_hedge_venue: false,
+    playbook_filter: "ALL",
+    max_fut_basis_pct: -1.0,
+    max_funding_8h_pct: -0.05,
     show_blocked: true,
     chime_enabled: true,
   });
@@ -37,6 +41,8 @@
 
   function normalizeConfig(raw) {
     const src = raw && typeof raw === "object" ? raw : {};
+    const pfRaw = String(src.playbook_filter || DEFAULT_CFG.playbook_filter).toUpperCase().trim();
+    const playbook_filter = VALID_PLAYBOOKS.includes(pfRaw) ? pfRaw : DEFAULT_CFG.playbook_filter;
     return {
       trade_size_usd: clamp(src.trade_size_usd, 50, 50000, DEFAULT_CFG.trade_size_usd),
       min_net_pct: clamp(src.min_net_pct, 0, 50, DEFAULT_CFG.min_net_pct),
@@ -48,6 +54,9 @@
       use_min_vol_krw_b: src.use_min_vol_krw_b !== undefined ? Boolean(src.use_min_vol_krw_b) : DEFAULT_CFG.use_min_vol_krw_b,
       min_vol_krw_b: clamp(src.min_vol_krw_b, 0, 1000, DEFAULT_CFG.min_vol_krw_b),
       require_hedge_venue: src.require_hedge_venue !== undefined ? Boolean(src.require_hedge_venue) : DEFAULT_CFG.require_hedge_venue,
+      playbook_filter,
+      max_fut_basis_pct: clamp(src.max_fut_basis_pct, -20.0, 5.0, DEFAULT_CFG.max_fut_basis_pct),
+      max_funding_8h_pct: clamp(src.max_funding_8h_pct, -5.0, 1.0, DEFAULT_CFG.max_funding_8h_pct),
       show_blocked: src.show_blocked !== undefined ? Boolean(src.show_blocked) : DEFAULT_CFG.show_blocked,
       chime_enabled: src.chime_enabled !== undefined ? Boolean(src.chime_enabled) : DEFAULT_CFG.chime_enabled,
     };
@@ -114,10 +123,29 @@
       use_min_vol_krw_b: String(cfg.use_min_vol_krw_b),
       min_vol_krw_b: String(cfg.min_vol_krw_b),
       require_hedge_venue: String(cfg.require_hedge_venue),
+      playbook_filter: String(cfg.playbook_filter || "ALL"),
+      max_fut_basis_pct: String(cfg.max_fut_basis_pct),
+      max_funding_8h_pct: String(cfg.max_funding_8h_pct),
       show_blocked: String(cfg.show_blocked),
       limit: "40",
     });
     return params.toString();
+  }
+
+  function playbookBadgeHtml(emp) {
+    if (!emp || typeof emp !== "object") return `<span class="uab-pill muted">—</span>`;
+    const pb = String(emp.playbook || "UNCLASSIFIED");
+    const tip = esc(emp.rationale || "");
+    const surv = emp.empirical_survival_120s_pct !== null && emp.empirical_survival_120s_pct !== undefined
+      ? ` ${Math.round(Number(emp.empirical_survival_120s_pct))}% ≥2m`
+      : "";
+    if (pb === "TRANSFER_SQUEEZE") {
+      return `<span class="uab-pill good" title="${tip}">TRANSFER SQUEEZE${surv}</span>`;
+    }
+    if (pb === "INVENTORY_BURST") {
+      return `<span class="uab-pill wait" title="${tip}">INVENTORY ONLY${surv}</span>`;
+    }
+    return `<span class="uab-pill muted" title="${tip}">NO PERP DATA</span>`;
   }
 
   function hedgeBadgeHtml(venue, funding8h, futBasisPct) {
@@ -155,7 +183,7 @@
 
   function condPillHtml(status, label) {
     const st = String(status || "WAITING");
-    const cls = st === "PASS" ? "good" : st === "OFF" ? "muted" : st === "BLOCKED" ? "bad" : "wait";
+    const cls = st === "PASS" ? "good" : st === "OFF" ? "muted" : st === "BLOCKED" || st === "UNAVAILABLE" ? "bad" : "wait";
     return `<span class="uab-pill ${cls}">${esc(label)}: ${esc(st)}</span>`;
   }
 
@@ -208,13 +236,24 @@
     .uab-field label { font-weight: 600; display: inline-flex !important; flex-direction: row !important; align-items: center !important; gap: 6px !important; width: auto !important; margin: 0 !important; text-transform: none !important; letter-spacing: 0 !important; white-space: nowrap; cursor: pointer; }
     .uab-field input[type="number"] { width: 92px !important; min-width: 92px; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-family: inherit; }
     .uab-field input[type="checkbox"] { width: 15px !important; min-width: 15px !important; height: 15px !important; margin: 0 !important; padding: 0 !important; flex: 0 0 auto !important; display: inline-block !important; accent-color: #0f766e; cursor: pointer; }
-    .uab-presets { display: flex; gap: 4px; margin-top: 2px; }
-    .uab-btn { padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: #0f172a; font-size: 12px; font-weight: 600; cursor: pointer; }
+    .uab-presets { display: inline-flex; gap: 4px; margin-top: 2px; flex-wrap: wrap; }
+    .uab-btn { width: auto !important; min-width: 0 !important; flex: 0 0 auto !important; display: inline-flex !important; align-items: center; justify-content: center; height: auto !important; padding: 5px 10px !important; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: #0f172a; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
     .uab-btn:hover { background: #e2e8f0; }
     .uab-btn.active { background: #0f172a; color: #fff; border-color: #0f172a; }
+    .uab-btn.accent { background: #0f766e; color: #fff; border-color: #0f766e; }
+    .uab-btn.accent:hover { background: #115e59; }
     .uab-safeguard-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 9px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 14px; font-size: 11.5px; color: #334155; }
     .uab-error { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; padding: 9px 12px; border-radius: 8px; margin-bottom: 12px; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
     .uab-alert-banner { background: #ecfdf5; border: 1px solid #6ee7b7; color: #065f46; padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; font-weight: 600; }
+    .uab-insights-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 10px; margin: 10px 0 12px; }
+    .uab-insight-card { border: 1px solid #e2e8f0; border-left: 4px solid #0f766e; border-radius: 8px; padding: 10px 12px; background: #f8fafc; }
+    .uab-insight-card.warning { border-left-color: #d97706; background: #fffbeb; }
+    .uab-insight-card.info { border-left-color: #3b82f6; background: #f8fafc; }
+    .uab-insight-title { font-weight: 700; font-size: 12.5px; color: #0f172a; margin-bottom: 4px; }
+    .uab-insight-detail { font-size: 12px; color: #334155; line-height: 1.45; }
+    .uab-insight-ev { font-size: 11px; color: #64748b; margin-top: 5px; font-weight: 600; }
+    .uab-split-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; margin-top: 8px; }
+    .uab-hour-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; font-size: 11.5px; color: #475569; }
     .uab-table-wrap { overflow-x: auto; }
     .uab-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
     .uab-table th { text-align: left !important; padding: 8px 8px; border-bottom: 2px solid #e2e8f0; color: #475569; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; }
@@ -255,6 +294,7 @@
       this.normalizeConfig = normalizeConfig;
       this.buildQueryParams = buildQueryParams;
       this.hedgeBadgeHtml = hedgeBadgeHtml;
+      this.playbookBadgeHtml = playbookBadgeHtml;
       this.fmtDuration = fmtDuration;
       this.fmtSignedPct = fmtSignedPct;
       this.fmtSignedUsd = fmtSignedUsd;
@@ -293,18 +333,27 @@
       const presets = [500, 1000, 2500, 5000]
         .map((sz) => `<button type="button" class="uab-btn${c.trade_size_usd === sz ? " active" : ""}" data-size-preset="${sz}">$${sz.toLocaleString()}</button>`)
         .join("");
+      const pbBtns = [
+        { k: "ALL", label: "All Open-Wallet" },
+        { k: "TRANSFER_SQUEEZE", label: "Transfer Squeeze" },
+        { k: "INVENTORY_BURST", label: "Inventory Burst" },
+      ]
+        .map((p) => `<button type="button" class="uab-btn${c.playbook_filter === p.k ? " active" : ""}" data-playbook="${p.k}">${p.label}</button>`)
+        .join("");
+      const pbActive = c.playbook_filter !== "ALL";
       wrap.innerHTML = `
         <div class="uab-head">
           <div>
             <h2>Upbit Open-Wallet Arb Scanner <span class="uab-badge-ro">READ ONLY · NO ORDERS</span></h2>
-            <div class="uab-sub">Live L1–L15 exact-sweep Upbit KRW ↔ Binance Spot premium monitor with token-identity, wallet, and withdrawal-gas safeguards.</div>
+            <div class="uab-sub">Live L1–L15 exact-sweep Upbit KRW ↔ Binance Spot premium monitor with token-identity, wallet, withdrawal-gas, and empirical survival rules.</div>
           </div>
           <div class="uab-meta" id="upbitArbMeta">Connecting…</div>
         </div>
         <div class="uab-panel">
           <h3>
             <span>Strategy Conditions &amp; Fee Assumptions (Live Re-Evaluation)</span>
-            <span style="display:flex;gap:6px;align-items:center;">
+            <span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <button type="button" class="uab-btn accent" data-action="apply-empirical" title="Apply empirically derived Transfer-Squeeze basis & funding cutoffs from logged spikes">Apply Empirical Squeeze Rules</button>
               <button type="button" class="uab-btn" data-action="test-chime">Test chime</button>
               <button type="button" class="uab-btn" data-action="refresh">Refresh now</button>
             </span>
@@ -330,6 +379,18 @@
             <div class="uab-field">
               <label><input type="checkbox" data-field="use_min_vol_krw_b" ${c.use_min_vol_krw_b ? "checked" : ""}> Min 24h Vol (B KRW)</label>
               <input id="uabMinVol" data-field="min_vol_krw_b" type="number" min="0" max="1000" step="0.5" value="${c.min_vol_krw_b}" ${c.use_min_vol_krw_b ? "" : "disabled"}>
+            </div>
+            <div class="uab-field">
+              <label>Empirical Playbook Filter</label>
+              <div class="uab-presets">${pbBtns}</div>
+            </div>
+            <div class="uab-field">
+              <label for="uabMaxBasis" title="Transfer-Squeeze rule passes when Futures basis <= threshold">Squeeze Basis ≤ (%)</label>
+              <input id="uabMaxBasis" data-field="max_fut_basis_pct" type="number" min="-20" max="5" step="0.1" value="${c.max_fut_basis_pct}" ${pbActive ? "" : ""}>
+            </div>
+            <div class="uab-field">
+              <label for="uabMaxFr" title="Transfer-Squeeze rule passes when 8h funding <= threshold">Squeeze 8h FR ≤ (%)</label>
+              <input id="uabMaxFr" data-field="max_funding_8h_pct" type="number" min="-5" max="1" step="0.01" value="${c.max_funding_8h_pct}">
             </div>
             <div class="uab-field" style="gap:7px;">
               <label><input type="checkbox" data-field="include_krw_to_usdt" ${c.include_krw_to_usdt ? "checked" : ""}> Include KRW→USDT (+5bp + ask)</label>
@@ -370,6 +431,28 @@
       if (preset) {
         this.config = normalizeConfig(Object.assign({}, this.config, {
           trade_size_usd: Number(preset.getAttribute("data-size-preset")),
+        }));
+        saveStoredConfig(this.config);
+        this.renderControls();
+        this.refresh();
+        return;
+      }
+      const pbBtn = target.closest("[data-playbook]");
+      if (pbBtn) {
+        this.config = normalizeConfig(Object.assign({}, this.config, {
+          playbook_filter: pbBtn.getAttribute("data-playbook"),
+        }));
+        saveStoredConfig(this.config);
+        this.renderControls();
+        this.refresh();
+        return;
+      }
+      if (target.closest("[data-action='apply-empirical']")) {
+        const derived = (this.payload && this.payload.empirical_insights && this.payload.empirical_insights.derived_strategy_rules) || {};
+        this.config = normalizeConfig(Object.assign({}, this.config, {
+          playbook_filter: derived.recommended_playbook_filter || "TRANSFER_SQUEEZE",
+          max_fut_basis_pct: Number.isFinite(Number(derived.max_fut_basis_pct)) ? Number(derived.max_fut_basis_pct) : -1.0,
+          max_funding_8h_pct: Number.isFinite(Number(derived.max_funding_8h_pct)) ? Number(derived.max_funding_8h_pct) : -0.05,
         }));
         saveStoredConfig(this.config);
         this.renderControls();
@@ -469,6 +552,111 @@
         ? `<div class="uab-alert-banner">OPEN-WALLET SPIKE QUALIFIED (${qualifiedRows.length}): ${qualifiedRows.map((r) => `${esc(r.symbol)} ${fmtSignedPct(r.net_pct)} (${fmtSignedUsd(r.net_usd)} on $${this.config.trade_size_usd}) via ${esc(r.cheapest_network || "?")}`).join(" · ")}</div>`
         : "";
 
+      // Empirical Insights & Adaptive Strategy Panel
+      const empIns = body.empirical_insights || null;
+      const journalRows = Array.isArray(body.insights_journal) ? body.insights_journal : [];
+      let insightsPanelHtml = "";
+      if (empIns && Number(empIns.total_spikes) > 0) {
+        const derived = empIns.derived_strategy_rules || {};
+        const conf = String(empIns.sample_confidence || "LOW");
+        const confCls = conf === "HIGH" ? "good" : conf === "MODERATE" ? "info" : "wait";
+        const cardsHtml = (empIns.insights || [])
+          .map((item) => `<div class="uab-insight-card ${esc(item.severity || "info")}">
+              <div class="uab-insight-title">${esc(item.title)}</div>
+              <div class="uab-insight-detail">${esc(item.detail)}</div>
+              <div class="uab-insight-ev">${esc(item.evidence || "")}</div>
+            </div>`)
+          .join("");
+
+        const regimeRows = [].concat(empIns.basis_regimes || [], empIns.funding_regimes || [])
+          .filter((b) => Number(b.count) > 0)
+          .map((b) => {
+            const survCls = Number(b.survival_pct) >= 10 ? "uab-pos" : "uab-muted";
+            return `<tr>
+              <td>${esc(b.label)}</td>
+              <td class="uab-num">${Number(b.count)}</td>
+              <td class="uab-num">${Number(b.avg_duration_sec).toFixed(0)}s <span class="uab-muted">(max ${esc(fmtDuration(b.max_duration_sec))})</span></td>
+              <td class="uab-num ${survCls}">${Number(b.survivable_count)} (${Number(b.survival_pct).toFixed(0)}%)</td>
+              <td class="uab-num">${fmtSignedPct(b.avg_peak_net_pct)}</td>
+            </tr>`;
+          }).join("");
+
+        const symRows = (empIns.symbol_profiles || []).slice(0, 10)
+          .map((p) => {
+            const pbCls = p.empirical_playbook === "TRANSFER_SQUEEZE" ? "good" : "wait";
+            const pbTxt = p.empirical_playbook === "TRANSFER_SQUEEZE" ? "TRANSFER SQUEEZE" : "INVENTORY ONLY";
+            return `<tr>
+              <td><span class="uab-sym">${esc(p.symbol)}</span> <span class="uab-muted">${esc((p.rails || []).join("/"))}</span></td>
+              <td class="uab-num">${Number(p.count)}</td>
+              <td class="uab-num ${p.survivable_count > 0 ? "uab-pos" : "uab-muted"}">${Number(p.survivable_count)} (${Number(p.survival_pct).toFixed(0)}%)</td>
+              <td class="uab-num">${esc(fmtDuration(p.max_duration_sec))}</td>
+              <td class="uab-num uab-pos">${fmtSignedPct(p.peak_net_pct)}</td>
+              <td><span class="uab-pill ${pbCls}">${pbTxt}</span></td>
+            </tr>`;
+          }).join("");
+
+        const hourPills = (empIns.kst_hours || []).slice(0, 6)
+          .map((h) => {
+            const isPeak = (empIns.peak_kst_hours || []).includes(h.hour_int);
+            const isNow = Number(empIns.current_kst_hour) === h.hour_int;
+            const cls = isNow && isPeak ? "good" : isPeak ? "info" : "muted";
+            return `<span class="uab-pill ${cls}">${esc(h.hour_kst)} KST: ${h.count} (${Number(h.share_pct).toFixed(0)}%${h.survivable_count > 0 ? ` · ${h.survivable_count} ≥2m` : ""})</span>`;
+          }).join(" ");
+
+        const lastJournal = journalRows[0] ? `Last journaled: ${esc(journalRows[0].generated_at_kst)} (${journalRows.length} snapshots)` : "Auto-journals every 2h or +5 spikes";
+        insightsPanelHtml = `
+          <div class="uab-panel" id="upbitArbInsightsPanel">
+            <h3>
+              <span>
+                Periodic Empirical Insights &amp; Adaptive Strategy Model
+                <span class="uab-pill ${confCls}">${esc(conf)} SAMPLE (n=${Number(empIns.total_spikes)})</span>
+                ${empIns.is_peak_kst_hour_now ? '<span class="uab-pill good">IN PEAK KST WINDOW</span>' : ""}
+              </span>
+              <span class="uab-sub" style="margin:0;">
+                Auto-derived Squeeze Rule: basis ≤ ${Number(derived.max_fut_basis_pct ?? -1).toFixed(1)}% or 8h FR ≤ ${Number(derived.max_funding_8h_pct ?? -0.05).toFixed(2)}%
+                (retains ${Number(derived.survivable_retained_count || 0)}/${Number(derived.survivable_total_count || 0)} ≥120s · filters ${Number(derived.fast_burst_rejection_pct || 0).toFixed(0)}% short bursts)
+              </span>
+            </h3>
+            <div class="uab-insights-cards">${cardsHtml}</div>
+            <div class="uab-split-2">
+              <div class="uab-table-wrap">
+                <table class="uab-table">
+                  <thead>
+                    <tr>
+                      <th>Empirical Regime (≥120s Transfer Test)</th>
+                      <th class="uab-num">n</th>
+                      <th class="uab-num">Avg Dur</th>
+                      <th class="uab-num">≥120s Surv</th>
+                      <th class="uab-num">Avg Peak</th>
+                    </tr>
+                  </thead>
+                  <tbody>${regimeRows}</tbody>
+                </table>
+              </div>
+              <div class="uab-table-wrap">
+                <table class="uab-table">
+                  <thead>
+                    <tr>
+                      <th>Symbol (Rail)</th>
+                      <th class="uab-num">Spikes</th>
+                      <th class="uab-num">≥120s</th>
+                      <th class="uab-num">Max Dur</th>
+                      <th class="uab-num">Peak %</th>
+                      <th>Empirical Playbook</th>
+                    </tr>
+                  </thead>
+                  <tbody>${symRows}</tbody>
+                </table>
+              </div>
+            </div>
+            <div class="uab-hour-strip">
+              <strong>KST Hour Clusters:</strong> ${hourPills || '<span class="uab-muted">—</span>'}
+              <span class="uab-muted" style="margin-left:auto;">${lastJournal}</span>
+            </div>
+          </div>
+        `;
+      }
+
       const openBodyHtml = openRows.length
         ? openRows.map((r) => {
             const netCls = r.net_pct > 0 ? "uab-pos" : "uab-neg";
@@ -479,9 +667,10 @@
               ? `$${Number(r.withdraw_fee_usd).toFixed(2)}`
               : "—";
             const conds = r.conditions || {};
+            const pbCond = conds.playbook_regime;
             const statusHtml = r.alert_qualified
               ? `<span class="uab-pill good">QUALIFIED</span>`
-              : `${condPillHtml(conds.min_net_pct?.status, "NET")} ${conds.max_withdraw_fee_usd?.status === "WAITING" ? condPillHtml("WAITING", "GAS") : ""} ${conds.min_vol_krw_b?.status === "WAITING" ? condPillHtml("WAITING", "VOL") : ""} ${conds.require_hedge_venue?.status === "WAITING" ? condPillHtml("WAITING", "HEDGE") : ""}`;
+              : `${condPillHtml(conds.min_net_pct?.status, "NET")} ${conds.max_withdraw_fee_usd?.status === "WAITING" ? condPillHtml("WAITING", "GAS") : ""} ${conds.min_vol_krw_b?.status === "WAITING" ? condPillHtml("WAITING", "VOL") : ""} ${conds.require_hedge_venue?.status === "WAITING" ? condPillHtml("WAITING", "HEDGE") : ""} ${pbCond && (pbCond.status === "WAITING" || pbCond.status === "UNAVAILABLE") ? condPillHtml(pbCond.status, "PLAYBOOK") : ""}`;
             return `<tr class="${r.alert_qualified ? "uab-row-hit" : ""}">
               <td><span class="uab-sym">${esc(r.symbol)}</span><span class="uab-name">${esc(r.upbit_en || r.binance_name || "")}</span></td>
               <td class="uab-num">${Number(r.vol_24h_krw_b).toFixed(1)}B</td>
@@ -493,10 +682,11 @@
               <td class="uab-num ${netCls}">${fmtSignedUsd(r.net_usd)}</td>
               <td class="uab-num uab-muted">${r.rev_net_pct !== null ? fmtSignedPct(r.rev_net_pct) : "—"}</td>
               <td>${hedgeBadgeHtml(r.hedge_venue, r.bn_funding_8h_pct, r.bn_fut_basis_pct)}</td>
+              <td>${playbookBadgeHtml(r.empirical)}</td>
               <td>${statusHtml}</td>
             </tr>`;
           }).join("")
-        : `<tr><td colspan="11" class="uab-muted">Waiting for initial L1–L15 order-book sweep…</td></tr>`;
+        : `<tr><td colspan="12" class="uab-muted">Waiting for initial L1–L15 order-book sweep…</td></tr>`;
 
       const combinedSpikes = activeSpikes.concat(historySpikes).slice(0, 50);
       const spikeRowsHtml = combinedSpikes.length
@@ -566,17 +756,22 @@
           </div>
           <div class="uab-kpi">
             <div class="uab-kpi-label">Qualified Now / 24h Log</div>
-            <div class="uab-kpi-val ${qualifiedRows.length > 0 ? "pos" : ""}">${qualifiedRows.length} <span class="uab-sub">/ ${combinedSpikes.length} logged</span></div>
+            <div class="uab-kpi-val ${qualifiedRows.length > 0 ? "pos" : ""}">${qualifiedRows.length} <span class="uab-sub">/ ${empIns ? Number(empIns.total_spikes) : combinedSpikes.length} logged</span></div>
+          </div>
+          <div class="uab-kpi">
+            <div class="uab-kpi-label">Active Playbook Rule</div>
+            <div class="uab-kpi-val" style="font-size:15px;">${esc(this.config.playbook_filter.replace("_", " "))}</div>
           </div>
           <div class="uab-kpi">
             <div class="uab-kpi-label">Safeguard Blocked</div>
             <div class="uab-kpi-val warn">${Number(sum.blocked_count) || 0} <span class="uab-sub">traps filtered</span></div>
           </div>
         </div>
+        ${insightsPanelHtml}
         <div class="uab-panel">
           <h3>
             <span>Live Verified Open-Wallet Spreads (Exact $${this.config.trade_size_usd.toLocaleString()} Upbit L1–L15 Sweep)</span>
-            <span class="uab-sub" style="margin:0;">Sorted by Net % after Binance spot fee + Upbit fee + withdrawal gas</span>
+            <span class="uab-sub" style="margin:0;">Sorted by Net % after Binance spot fee + Upbit fee + withdrawal gas · Playbook scored against live spike history</span>
           </h3>
           <div class="uab-table-wrap">
             <table class="uab-table">
@@ -592,6 +787,7 @@
                   <th class="uab-num">Net $</th>
                   <th class="uab-num">Rev Net %</th>
                   <th>Hedge, FR &amp; Basis</th>
+                  <th>Empirical Playbook</th>
                   <th>Conditions</th>
                 </tr>
               </thead>

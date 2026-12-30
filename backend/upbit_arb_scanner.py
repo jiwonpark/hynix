@@ -38,6 +38,15 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from .upbit_arb_insights import (
+    DEFAULT_INSIGHTS_LOG_PATH,
+    DEFAULT_MAX_FUNDING_8H_PCT,
+    DEFAULT_MAX_FUT_BASIS_PCT,
+    InsightJournal,
+    classify_opportunity_empirically,
+    extract_spike_insights,
+)
+
 logger = logging.getLogger("skhynix-daemon")
 
 KST = timezone(timedelta(hours=9))
@@ -46,6 +55,8 @@ WAITING = "WAITING"
 OFF = "OFF"
 BLOCKED = "BLOCKED"
 UNAVAILABLE = "UNAVAILABLE"
+
+VALID_PLAYBOOK_FILTERS = ("ALL", "TRANSFER_SQUEEZE", "INVENTORY_BURST")
 
 POLL_INTERVAL_SECONDS = 20.0
 UPBIT_META_TTL_SECONDS = 60.0
@@ -172,6 +183,9 @@ class ArbStrategyConfig:
     use_min_vol_krw_b: bool = False
     min_vol_krw_b: float = 0.5
     require_hedge_venue: bool = False
+    playbook_filter: str = "ALL"
+    max_fut_basis_pct: float = DEFAULT_MAX_FUT_BASIS_PCT
+    max_funding_8h_pct: float = DEFAULT_MAX_FUNDING_8H_PCT
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "trade_size_usd", _clamp(self.trade_size_usd, 50.0, 50000.0))
@@ -184,6 +198,12 @@ class ArbStrategyConfig:
         object.__setattr__(self, "use_min_vol_krw_b", bool(self.use_min_vol_krw_b))
         object.__setattr__(self, "min_vol_krw_b", _clamp(self.min_vol_krw_b, 0.0, 1000.0))
         object.__setattr__(self, "require_hedge_venue", bool(self.require_hedge_venue))
+        pf = str(self.playbook_filter or "ALL").upper().strip()
+        if pf not in VALID_PLAYBOOK_FILTERS:
+            pf = "ALL"
+        object.__setattr__(self, "playbook_filter", pf)
+        object.__setattr__(self, "max_fut_basis_pct", _clamp(self.max_fut_basis_pct, -20.0, 5.0))
+        object.__setattr__(self, "max_funding_8h_pct", _clamp(self.max_funding_8h_pct, -5.0, 1.0))
 
 
 def sweep_orderbook_vwap(
@@ -361,6 +381,7 @@ def select_cheapest_open_network(
             "network_verified": False,
             "withdraw_fee_coin": None,
             "withdraw_fee_usd": None,
+            "estimated_arrival_min": None,
             "open_network_count": 0,
             "open_networks": [],
         }
@@ -379,6 +400,7 @@ def select_cheapest_open_network(
                 "network_verified": True,
                 "withdraw_fee_coin": None,
                 "withdraw_fee_usd": None,
+                "estimated_arrival_min": None,
                 "open_network_count": 0,
                 "open_networks": [],
             }
@@ -395,6 +417,7 @@ def select_cheapest_open_network(
         "network_verified": verified,
         "withdraw_fee_coin": round(best["withdraw_fee_coin"], 8),
         "withdraw_fee_usd": round(best["withdraw_fee_usd"], 4),
+        "estimated_arrival_min": best["estimated_arrival_min"],
         "open_network_count": len(candidates),
         "open_networks": [item["network"] for item in candidates[:5]],
     }
@@ -606,6 +629,37 @@ def evaluate_market_opportunity(
     else:
         cond_hedge = PASS if hedge_venue != "NONE" else WAITING
 
+    # Empirical Playbook Regime filter (Transfer-Squeeze vs Inventory-Burst)
+    basis_squeeze = bn_fut_basis_pct is not None and bn_fut_basis_pct <= config.max_fut_basis_pct
+    fr_squeeze = bn_funding_8h_pct is not None and bn_funding_8h_pct <= config.max_funding_8h_pct
+    has_deriv_telemetry = (bn_fut_basis_pct is not None) or (bn_funding_8h_pct is not None)
+    if config.playbook_filter == "ALL":
+        cond_playbook = OFF
+        playbook_val = "SQUEEZE" if (basis_squeeze or fr_squeeze) else ("BURST" if has_deriv_telemetry else "NO_PERP")
+        playbook_thresh = "All regimes (no filter)"
+    elif config.playbook_filter == "TRANSFER_SQUEEZE":
+        if not has_deriv_telemetry:
+            cond_playbook = UNAVAILABLE
+            playbook_val = "NO_PERP"
+        elif basis_squeeze or fr_squeeze:
+            cond_playbook = PASS
+            playbook_val = "SQUEEZE"
+        else:
+            cond_playbook = WAITING
+            playbook_val = "CLEAN_BURST"
+        playbook_thresh = f"basis <= {config.max_fut_basis_pct:.1f}% or 8h FR <= {config.max_funding_8h_pct:.2f}%"
+    else:  # INVENTORY_BURST
+        if not has_deriv_telemetry:
+            cond_playbook = UNAVAILABLE
+            playbook_val = "NO_PERP"
+        elif not (basis_squeeze or fr_squeeze):
+            cond_playbook = PASS
+            playbook_val = "CLEAN_BURST"
+        else:
+            cond_playbook = WAITING
+            playbook_val = "SQUEEZE"
+        playbook_thresh = f"clean basis > {config.max_fut_basis_pct:.1f}% & 8h FR > {config.max_funding_8h_pct:.2f}%"
+
     conditions = {
         "min_net_pct": {
             "status": cond_net,
@@ -626,6 +680,11 @@ def evaluate_market_opportunity(
             "status": cond_hedge,
             "value": hedge_venue,
             "threshold": "LIGHTER_0BP or BINANCE_FUT",
+        },
+        "playbook_regime": {
+            "status": cond_playbook,
+            "value": playbook_val,
+            "threshold": playbook_thresh,
         },
     }
 
@@ -658,6 +717,7 @@ def evaluate_market_opportunity(
         "rev_net_pct": None if rev_net_pct is None else round(rev_net_pct, 3),
         "cheapest_network": net_info["network"],
         "network_verified": bool(net_info.get("network_verified")),
+        "estimated_arrival_min": net_info.get("estimated_arrival_min"),
         "open_networks": net_info["open_networks"],
         "binance_deposit_open": bn_dep_info["open"],
         "wallet_state": wallet_state_label,
@@ -777,9 +837,18 @@ class SpikeRecorder:
                     "gross_pct": row["gross_pct"],
                     "cheapest_network": row["cheapest_network"],
                     "withdraw_fee_usd": row["withdraw_fee_usd"],
+                    "estimated_arrival_min": row.get("estimated_arrival_min"),
                     "hedge_venue": row["hedge_venue"],
                     "bn_funding_8h_pct": row["bn_funding_8h_pct"],
                     "bn_fut_basis_pct": row.get("bn_fut_basis_pct"),
+                    "empirical_playbook": (
+                        "TRANSFER_SQUEEZE"
+                        if (
+                            (row.get("bn_fut_basis_pct") is not None and float(row["bn_fut_basis_pct"]) <= DEFAULT_MAX_FUT_BASIS_PCT)
+                            or (row.get("bn_funding_8h_pct") is not None and float(row["bn_funding_8h_pct"]) <= DEFAULT_MAX_FUNDING_8H_PCT)
+                        )
+                        else "INVENTORY_BURST"
+                    ),
                     "upbit_vwap_krw": row["upbit_vwap_krw"],
                     "binance_ask_usd": row["binance_ask_usd"],
                     "upbit_l15_depth_usd": row["upbit_l15_depth_usd"],
@@ -801,9 +870,18 @@ class SpikeRecorder:
                     ev["gross_pct"] = row["gross_pct"]
                 ev["cheapest_network"] = row["cheapest_network"]
                 ev["withdraw_fee_usd"] = row["withdraw_fee_usd"]
+                ev["estimated_arrival_min"] = row.get("estimated_arrival_min")
                 ev["hedge_venue"] = row["hedge_venue"]
                 ev["bn_funding_8h_pct"] = row["bn_funding_8h_pct"]
                 ev["bn_fut_basis_pct"] = row.get("bn_fut_basis_pct")
+                ev["empirical_playbook"] = (
+                    "TRANSFER_SQUEEZE"
+                    if (
+                        (row.get("bn_fut_basis_pct") is not None and float(row["bn_fut_basis_pct"]) <= DEFAULT_MAX_FUT_BASIS_PCT)
+                        or (row.get("bn_funding_8h_pct") is not None and float(row["bn_funding_8h_pct"]) <= DEFAULT_MAX_FUNDING_8H_PCT)
+                    )
+                    else "INVENTORY_BURST"
+                )
 
         return newly_opened
 
@@ -828,11 +906,21 @@ class UpbitArbScanner:
         self,
         storage_path: Optional[Path] = DEFAULT_SPIKES_PATH,
         poll_interval_seconds: float = POLL_INTERVAL_SECONDS,
+        insights_log_path: Optional[Path] = None,
     ) -> None:
         self.poll_interval_seconds = float(poll_interval_seconds)
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self.recorder = SpikeRecorder(storage_path=storage_path)
+        resolved_journal_path = (
+            insights_log_path
+            if insights_log_path is not None
+            else (DEFAULT_INSIGHTS_LOG_PATH if storage_path == DEFAULT_SPIKES_PATH else None)
+        )
+        self.insights_journal = InsightJournal(storage_path=resolved_journal_path)
+        self._cached_insights: Optional[Dict[str, Any]] = None
+        self._cached_insights_count: int = -1
+        self._cached_insights_at: float = 0.0
 
         # Cached metadata
         self._upbit_markets: Dict[str, Dict[str, Any]] = {}
@@ -1128,8 +1216,42 @@ class UpbitArbScanner:
             self._last_error = ""
             self._connected = True
             self.recorder.update(canonical_rows, now_ms)
+            self._refresh_insights_locked(now_ms, maybe_journal=True)
 
         return self.snapshot(ArbStrategyConfig(), now_ms=now_ms)
+
+    def _refresh_insights_locked(self, now_ms: int, *, maybe_journal: bool = False, force: bool = False) -> Dict[str, Any]:
+        """Recompute empirical insights when history changes or >=300s elapsed (caller holds self._lock)."""
+        now_mono = time.monotonic()
+        hist_len = len(self.recorder.history)
+        if (
+            force
+            or self._cached_insights is None
+            or hist_len != self._cached_insights_count
+            or (now_mono - self._cached_insights_at) >= 300.0
+        ):
+            insights = extract_spike_insights(self.recorder.history, now_ms=now_ms)
+            self._cached_insights = insights
+            self._cached_insights_count = hist_len
+            self._cached_insights_at = now_mono
+        else:
+            insights = self._cached_insights
+        if maybe_journal:
+            self.insights_journal.maybe_record(insights, force=force)
+        return insights
+
+    def get_insights(self, *, now_ms: Optional[int] = None, force_journal: bool = False) -> Dict[str, Any]:
+        """Return latest extracted empirical insights plus periodic journal history (read-only)."""
+        ts_now = int(now_ms if now_ms is not None else time.time() * 1000)
+        with self._lock:
+            insights = dict(self._refresh_insights_locked(ts_now, maybe_journal=force_journal, force=True))
+            journal = self.insights_journal.recent(16)
+            active_count = len(self.recorder.active)
+        insights["ok"] = True
+        insights["read_only"] = True
+        insights["active_spikes_count"] = active_count
+        insights["journal_history"] = journal
+        return insights
 
     def _evaluate_raw(
         self,
@@ -1196,6 +1318,8 @@ class UpbitArbScanner:
             connected = self._connected
             active_spikes = [dict(v) for v in self.recorder.active.values()]
             history_spikes = [dict(v) for v in reversed(self.recorder.history[-100:])]
+            insights = self._refresh_insights_locked(ts_now, maybe_journal=False)
+            journal = self.insights_journal.recent(10)
 
         if raw is None:
             return {
@@ -1225,6 +1349,8 @@ class UpbitArbScanner:
                 "blocked_audit": [],
                 "active_spikes": active_spikes,
                 "spike_history": history_spikes,
+                "empirical_insights": insights,
+                "insights_journal": journal,
             }
 
         evaluated = self._evaluate_raw(raw, cfg)
@@ -1232,6 +1358,13 @@ class UpbitArbScanner:
 
         # Open-wallet rows (all safeguards pass, exact L15 orderbook swept)
         open_rows = [r for r in active_trading_rows if r["all_safeguards_pass"]]
+        for r in open_rows:
+            r["empirical"] = classify_opportunity_empirically(
+                r,
+                insights,
+                max_fut_basis_pct=cfg.max_fut_basis_pct,
+                max_funding_8h_pct=cfg.max_funding_8h_pct,
+            )
         open_rows.sort(key=lambda r: (-float(r["net_pct"]), -float(r["vol_24h_krw_b"])))
 
         # Blocked audit rows: active Binance trading markets that failed a hard safeguard
@@ -1286,6 +1419,8 @@ class UpbitArbScanner:
             "blocked_audit": blocked_rows[:30] if show_blocked else [],
             "active_spikes": active_spikes,
             "spike_history": history_spikes,
+            "empirical_insights": insights,
+            "insights_journal": journal,
             "sources": {
                 "upbit_books": "api.upbit.com/v1/orderbook (L1-L15)",
                 "upbit_wallets": self._wallet_source,

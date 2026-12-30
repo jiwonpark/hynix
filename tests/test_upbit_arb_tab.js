@@ -68,4 +68,24 @@ assert.ok(backwardBadge.includes("-6.3% basis"), "backwardation must render form
 const cleanBadge = tab.hedgeBadgeHtml("LIGHTER_0BP", 0.005, -0.12);
 assert.ok(cleanBadge.includes("clean -0.1%"), "tight basis (<0.5%) must show green clean pill");
 
+// 6. Empirical Playbook strategy controls & badge
+const sqCfg = tab.normalizeConfig({
+  playbook_filter: "transfer_squeeze",
+  max_fut_basis_pct: -1.5,
+  max_funding_8h_pct: -0.08,
+});
+assert.strictEqual(sqCfg.playbook_filter, "TRANSFER_SQUEEZE");
+assert.strictEqual(sqCfg.max_fut_basis_pct, -1.5);
+assert.strictEqual(sqCfg.max_funding_8h_pct, -0.08);
+assert.strictEqual(tab.normalizeConfig({ playbook_filter: "bogus" }).playbook_filter, "ALL");
+const sqQs = tab.buildQueryParams(sqCfg);
+assert.ok(sqQs.includes("playbook_filter=TRANSFER_SQUEEZE"));
+assert.ok(sqQs.includes("max_fut_basis_pct=-1.5"));
+assert.ok(sqQs.includes("max_funding_8h_pct=-0.08"));
+
+const pbSq = tab.playbookBadgeHtml({ playbook: "TRANSFER_SQUEEZE", empirical_survival_120s_pct: 15.0, rationale: "test" });
+assert.ok(pbSq.includes("TRANSFER SQUEEZE") && pbSq.includes("15%"));
+const pbInv = tab.playbookBadgeHtml({ playbook: "INVENTORY_BURST", empirical_survival_120s_pct: 0.0, rationale: "test" });
+assert.ok(pbInv.includes("INVENTORY ONLY") && pbInv.includes("0%"));
+
 console.log("test_upbit_arb_tab.js: ALL PASSED");

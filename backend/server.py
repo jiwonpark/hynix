@@ -5572,6 +5572,9 @@ async def get_upbit_open_wallet_arb(
     use_min_vol_krw_b: bool = Query(False),
     min_vol_krw_b: float = Query(0.5, ge=0.0, le=1000.0),
     require_hedge_venue: bool = Query(False),
+    playbook_filter: str = Query("ALL"),
+    max_fut_basis_pct: float = Query(-1.0, ge=-20.0, le=5.0),
+    max_funding_8h_pct: float = Query(-0.05, ge=-5.0, le=1.0),
     show_blocked: bool = Query(True),
     limit: int = Query(40, ge=1, le=100),
 ) -> Dict[str, Any]:
@@ -5587,8 +5590,19 @@ async def get_upbit_open_wallet_arb(
         use_min_vol_krw_b=use_min_vol_krw_b,
         min_vol_krw_b=min_vol_krw_b,
         require_hedge_venue=require_hedge_venue,
+        playbook_filter=playbook_filter,
+        max_fut_basis_pct=max_fut_basis_pct,
+        max_funding_8h_pct=max_funding_8h_pct,
     )
     return upbit_arb_scanner.snapshot(cfg, show_blocked=show_blocked, limit=limit)
+
+
+@app.get("/api/upbit/open-wallet-arb/insights")
+async def get_upbit_open_wallet_arb_insights(
+    record_snapshot: bool = Query(False),
+) -> Dict[str, Any]:
+    """Return latest empirical spike insights, auto-derived strategy cutoffs, and periodic journal (read-only)."""
+    return upbit_arb_scanner.get_insights(force_journal=record_snapshot)
 
 
 @app.get("/api/polymarket/mispricing")
