@@ -9,7 +9,7 @@
 
   const STORAGE_KEY = "skhynix_ema_trend_cfg_v2";
   const SYMBOLS = ["BTC", "ETH", "SOL", "XRP", "DOGE"];
-  const LOOKBACKS = [14, 30, 60];
+  const LOOKBACKS = [14, 30, 60, 90];
   const CHART_TFS = ["4h", "15m"];
 
   // Aggressive baseline default: 4H EMA(50/200) + 3-TF MACD + -6% Hard SL, 100% full sizing, 0bp Lighter fee.
@@ -62,7 +62,7 @@
       chart_tf: tf,
       lookback_days,
       capital_usd: clampNum(s.capital_usd, DEFAULT_CONFIG.capital_usd, 50, 1000000),
-      leverage: clampNum(s.leverage, DEFAULT_CONFIG.leverage, 0.5, 3.0),
+      leverage: clampNum(s.leverage, DEFAULT_CONFIG.leverage, 0.5, 5.0),
       fee_bps_per_side: clampNum(s.fee_bps_per_side, DEFAULT_CONFIG.fee_bps_per_side, 0, 25),
       use_ema_gate: s.use_ema_gate !== undefined ? Boolean(s.use_ema_gate) : DEFAULT_CONFIG.use_ema_gate,
       ema_fast,
@@ -285,6 +285,9 @@
     .emt-table td { text-align: left !important; padding: 7px 8px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; white-space: nowrap; }
     .emt-table td.emt-num { text-align: right !important; font-variant-numeric: tabular-nums; }
     .emt-table td.emt-wrap { white-space: normal !important; min-width: 220px; }
+    .emt-table tr.emt-row-click { cursor: pointer; }
+    .emt-table tr.emt-row-click:hover { background: #f8fafc; }
+    .emt-table tr.emt-row-active { background: #eef2ff !important; font-weight: 700; }
     .emt-pill { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.02em; }
     .emt-pill.good { background: #dcfce7; color: #166534; }
     .emt-pill.wait { background: #fef3c7; color: #92400e; }
@@ -377,7 +380,7 @@
       const lbBtns = LOOKBACKS.map(
         (lb) => `<button type="button" class="emt-btn${c.lookback_days === lb ? " active" : ""}" data-lookback="${lb}">${lb}d</button>`
       ).join("");
-      const levBtns = [1, 1.5, 2, 3].map(
+      const levBtns = [1, 1.5, 2, 3, 5].map(
         (lv) => `<button type="button" class="emt-btn${Math.abs(c.leverage - lv) < 0.01 ? " active" : ""}" data-lev="${lv}">${lv}×</button>`
       ).join("");
       const isAggressive = c.use_ema_gate && c.use_hard_sl && !c.use_vol_target && !c.use_breakeven && !c.use_cooldown && !c.use_adx_filter && !c.use_ema_sep;
@@ -747,8 +750,10 @@
       }
 
       const safeguards = Array.isArray(body.safeguards) ? body.safeguards : [];
-      const altWarn = safeguards.find((s) => s.key === "ALT_LEVERAGE_RISK" && s.status === "WARN");
-      const warnBanner = altWarn ? `<div class="emt-warn-banner">⚠ ${esc(altWarn.detail)}</div>` : "";
+      const warnBanners = safeguards
+        .filter((s) => s.status === "WARN")
+        .map((s) => `<div class="emt-warn-banner">⚠ ${esc(s.detail)}</div>`)
+        .join("");
       const sfHtml = safeguards
         .map((s) => `<span class="emt-pill ${s.status === "WARN" ? "bad" : "good"}" title="${esc(s.detail)}">${esc(s.key.replace(/_/g, " "))}</span>`)
         .join(" ");
@@ -758,15 +763,71 @@
       const op = body.open_position;
       const opHtml = op
         ? `<div class="emt-card-val ${op.unrealized_pnl_usd >= 0 ? "emt-pos" : "emt-neg"}">${esc(op.side)} ${fmtSignedUsd(op.unrealized_pnl_usd)}</div>
-           <div class="emt-card-sub">Entry ${fmtPrice(op.entry_price)} (${op.size_pct}% size) · Stop ${op.active_stop_price ? fmtPrice(op.active_stop_price) : "None"}${op.breakeven_armed ? " (BE ARMED)" : ""}</div>`
+           <div class="emt-card-sub">Entry ${fmtPrice(op.entry_price)} (${op.size_pct}% size · ${Number(op.hold_days || 0).toFixed(1)}d held) · Stop ${op.active_stop_price ? fmtPrice(op.active_stop_price) : "None"}${op.breakeven_armed ? " (BE ARMED)" : ""}</div>`
         : `<div class="emt-card-val emt-muted">FLAT (Paper)</div>
            <div class="emt-card-sub">${sig.in_cooldown ? `Post-SL cooldown active (${sig.cooldown_remaining_hours}h left)` : "Waiting for aligned 3-TF PASS signal"}</div>`;
 
       const retCls = Number(sum.total_return_pct) >= 0 ? "emt-pos" : "emt-neg";
+      const liqCount = Number(sum.liquidation_count) || 0;
+      const avgGapTxt = sum.avg_days_between_trades !== null && sum.avg_days_between_trades !== undefined
+        ? `every ~${Number(sum.avg_days_between_trades).toFixed(1)}d`
+        : "no entries";
+
+      const levRows = Array.isArray(body.leverage_comparison) ? body.leverage_comparison : [];
+      const levCompareHtml = levRows.length
+        ? `
+        <div class="emt-panel" id="emaTrendLevCompare">
+          <h3>
+            <span>Leverage &amp; Trade Frequency Comparison (1× / 2× / 3× / 5× · Same ${this.config.lookback_days}d Rules)</span>
+            <span class="emt-sub" style="margin:0;">Always visible · Click any row to switch active chart &amp; equity curve · Intrabar liquidation modeled at ~90% / lev adverse move</span>
+          </h3>
+          <div class="emt-table-wrap">
+            <table class="emt-table">
+              <thead>
+                <tr>
+                  <th>Leverage</th>
+                  <th class="emt-num">Return %</th>
+                  <th class="emt-num">Net $ → Final Equity</th>
+                  <th class="emt-num">Max DD (Intrabar)</th>
+                  <th class="emt-num">Trades / Mo</th>
+                  <th class="emt-num">Entries (Closed)</th>
+                  <th class="emt-num">Avg Hold</th>
+                  <th class="emt-num">Win Rate</th>
+                  <th>Liquidation</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${levRows.map((r) => {
+                  const isAct = Boolean(r.is_active);
+                  const rCls = Number(r.total_return_pct) >= 0 ? "emt-pos" : "emt-neg";
+                  const ddCls = Number(r.max_drawdown_pct) <= -50 ? "emt-neg" : "";
+                  const badges = [];
+                  if (isAct) badges.push('<span class="emt-pill info">ACTIVE</span>');
+                  if (Number(r.leverage) >= 5) badges.push('<span class="emt-pill wait">5× HIGH RISK</span>');
+                  const liqBadge = Number(r.liquidation_count) > 0
+                    ? `<span class="emt-pill bad">${Number(r.liquidation_count)} LIQ</span>`
+                    : `<span class="emt-pill good">0</span>`;
+                  return `<tr class="emt-row-click${isAct ? " emt-row-active" : ""}" data-lev="${r.leverage}">
+                    <td><strong>${r.leverage}×</strong> ${badges.join(" ")}</td>
+                    <td class="emt-num ${rCls}">${fmtSignedPct(r.total_return_pct)}</td>
+                    <td class="emt-num ${rCls}">${fmtSignedUsd(r.net_pnl_usd)} → $${Number(r.final_equity_usd || 0).toLocaleString()}</td>
+                    <td class="emt-num ${ddCls}">${fmtSignedPct(r.max_drawdown_pct)}</td>
+                    <td class="emt-num">${Number(r.trades_per_month || 0).toFixed(1)} / mo</td>
+                    <td class="emt-num">${Number(r.total_entries || 0)} (${Number(r.closed_trades || 0)}${r.has_open_position ? "+1 open" : ""})</td>
+                    <td class="emt-num">${Number(r.avg_hold_days || 0).toFixed(1)}d</td>
+                    <td class="emt-num">${Number(r.win_rate_pct || 0).toFixed(1)}%</td>
+                    <td>${liqBadge}</td>
+                  </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>`
+        : "";
 
       liveEl.innerHTML = `
         ${errHtml}
-        ${warnBanner}
+        ${warnBanners}
         <div class="emt-safeguard-bar">
           <strong>Execution Safeguards (Always Enforced · Separate from Strategy Switches):</strong>
           ${sfHtml}
@@ -796,14 +857,19 @@
         </div>
         <div class="emt-grid-kpi">
           <div class="emt-kpi">
-            <div class="emt-kpi-label">Paper Return (${this.config.lookback_days}d)</div>
+            <div class="emt-kpi-label">Paper Return (${this.config.lookback_days}d · ${this.config.leverage}×)</div>
             <div class="emt-kpi-val ${retCls}">${fmtSignedPct(sum.total_return_pct)}</div>
             <div class="emt-card-sub">${fmtSignedUsd(sum.net_pnl_usd)} → $${Number(sum.final_equity_usd || 0).toLocaleString()}</div>
           </div>
           <div class="emt-kpi">
             <div class="emt-kpi-label">Max Drawdown (Intrabar)</div>
             <div class="emt-kpi-val emt-neg">${fmtSignedPct(sum.max_drawdown_pct)}</div>
-            <div class="emt-card-sub">Includes adverse high/low marks</div>
+            <div class="emt-card-sub">${liqCount > 0 ? `<span class="emt-neg">${liqCount} intrabar liquidation(s)</span>` : `Includes adverse high/low marks`}</div>
+          </div>
+          <div class="emt-kpi">
+            <div class="emt-kpi-label">Trade Frequency</div>
+            <div class="emt-kpi-val">${Number(sum.trades_per_month || 0).toFixed(1)} <span class="emt-muted" style="font-size:13px;">/ mo</span></div>
+            <div class="emt-card-sub">Avg hold ${Number(sum.avg_hold_days || 0).toFixed(1)}d · ${avgGapTxt}</div>
           </div>
           <div class="emt-kpi">
             <div class="emt-kpi-label">Entry Signals (Flat Stream)</div>
@@ -821,6 +887,7 @@
             <div class="emt-card-sub">${Number(sum.win_count) || 0}W / ${Number(sum.loss_count) || 0}L closed</div>
           </div>
         </div>
+        ${levCompareHtml}
       `;
 
       this.renderCharts();
@@ -840,20 +907,26 @@
         const tradeRowsHtml = trades.length
           ? trades.map((t) => {
               const cls = Number(t.pnl_usd) >= 0 ? "emt-pos" : "emt-neg";
+              const reasonCls = t.exit_reason === "BREAKEVEN_STOP"
+                ? "good"
+                : (t.exit_reason === "HARD_SL" || t.exit_reason === "LIQUIDATION")
+                  ? "bad"
+                  : "info";
               return `<tr>
                 <td><span class="emt-pill ${t.side === "LONG" ? "good" : "bad"}">${esc(t.side)}</span></td>
                 <td>${esc(t.entry_time_kst)}</td>
                 <td>${esc(t.exit_time_kst)}</td>
+                <td class="emt-num">${Number(t.hold_days || 0).toFixed(1)}d</td>
                 <td class="emt-num">${Number(t.size_pct).toFixed(0)}% ($${Number(t.notional_usd).toLocaleString()})</td>
                 <td class="emt-num">${fmtPrice(t.entry_price)} → ${fmtPrice(t.exit_price)}</td>
                 <td class="emt-num emt-muted">+${Number(t.peak_fav_pct).toFixed(2)}%</td>
-                <td><span class="emt-pill ${t.exit_reason === "BREAKEVEN_STOP" ? "good" : t.exit_reason === "HARD_SL" ? "bad" : "info"}">${esc(t.exit_reason)}</span>${t.intrabar_stop_hypothetical ? ' <span class="emt-muted" title="Hypothetical intrabar 15m stop fill">(intrabar)</span>' : ""}</td>
+                <td><span class="emt-pill ${reasonCls}">${esc(t.exit_reason)}</span>${t.intrabar_stop_hypothetical ? ' <span class="emt-muted" title="Hypothetical intrabar 15m stop fill">(intrabar)</span>' : ""}</td>
                 <td class="emt-num ${cls}">${fmtSignedPct(t.net_ret_pct)}</td>
                 <td class="emt-num ${cls}">${fmtSignedUsd(t.pnl_usd)}</td>
                 <td class="emt-num">$${Number(t.equity_after_usd).toLocaleString()}</td>
               </tr>`;
             }).join("")
-          : `<tr><td colspan="10" class="emt-muted">No closed paper trades in this ${this.config.lookback_days}d window with current rules. Try 60d lookback.</td></tr>`;
+          : `<tr><td colspan="11" class="emt-muted">No closed paper trades in this ${this.config.lookback_days}d window with current rules. Try 60d or 90d lookback.</td></tr>`;
 
         const sigs = Array.isArray(body.entry_signals) ? body.entry_signals.slice().reverse().slice(0, 60) : [];
         const sigRowsHtml = sigs.length
@@ -893,7 +966,7 @@
 
           <div class="emt-panel">
             <h3>
-              <span>Simulated Paper Trades (${trades.length} closed${op ? " · 1 open" : ""})</span>
+              <span>Simulated Paper Trades (${trades.length} closed${op ? " · 1 open" : ""} · ${Number(sum.trades_per_month || 0).toFixed(1)}/mo · avg hold ${Number(sum.avg_hold_days || 0).toFixed(1)}d)</span>
               <span class="emt-sub" style="margin:0;">Position-aware accounting stream (${this.config.fee_bps_per_side} bp/side · Vol-Target ${this.config.use_vol_target ? `${this.config.vol_target_pct}%` : "OFF"})</span>
             </h3>
             <div class="emt-table-wrap">
@@ -903,6 +976,7 @@
                     <th>Side</th>
                     <th>Entry (KST)</th>
                     <th>Exit (KST)</th>
+                    <th class="emt-num">Hold</th>
                     <th class="emt-num">Size</th>
                     <th class="emt-num">Entry → Exit</th>
                     <th class="emt-num">Peak Fav</th>

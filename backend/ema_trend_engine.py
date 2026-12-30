@@ -97,15 +97,15 @@ class EmaTrendConfig:
         if sym not in LIGHTER_ZERO_FEE_MARKETS:
             sym = "BTC"
         lb = int(self.lookback_days or 30)
-        if lb not in (14, 30, 60):
-            lb = min((14, 30, 60), key=lambda x: abs(x - lb))
+        if lb not in (14, 30, 60, 90):
+            lb = min((14, 30, 60, 90), key=lambda x: abs(x - lb))
         fast = max(5, min(150, int(self.ema_fast or 50)))
         slow = max(fast + 5, min(400, int(self.ema_slow or 200)))
         return EmaTrendConfig(
             symbol=sym,
             lookback_days=lb,
             capital_usd=max(50.0, min(1000000.0, float(self.capital_usd))),
-            leverage=max(0.5, min(3.0, float(self.leverage))),
+            leverage=max(0.5, min(5.0, float(self.leverage))),
             fee_bps_per_side=max(0.0, min(25.0, float(self.fee_bps_per_side))),
             use_ema_gate=bool(self.use_ema_gate),
             ema_fast=fast,
@@ -368,173 +368,257 @@ def evaluate_ema_trend_replay(
         entry_signals.append(sig)
         signal_by_15m_idx[i] = sig
 
-    # ── PASS 2: Separate Position-Aware Paper Simulator ──
+    # ── PASS 2: Separate Position-Aware Paper Simulator (with liquidation & trade-frequency stats) ──
+    window_days = max(1.0 / 24.0, (b15[-1]["close_ms"] - b15[start_idx]["open_ms"]) / 86_400_000.0)
     fee = cfg.fee_bps_per_side / 10000.0
-    eq_usd = float(cfg.capital_usd)
-    peak_eq_usd = eq_usd
-    max_dd_pct = 0.0
-    pos_dir = 0
-    entry_px = 0.0
-    entry_ts_ms = 0
-    entry_time_4h_sec = 0
-    entry_sig_id = ""
-    pos_size_frac = 1.0
-    pos_notional_usd = 0.0
-    peak_fav_pct = 0.0
-    cur_sl_pct: Optional[float] = None
-    be_armed = False
-    cool_until_ms = 0
 
-    trades: List[Dict[str, Any]] = []
-    eq_by_4h_sec: Dict[int, float] = {}
-    eq_by_15m_sec: Dict[int, float] = {}
+    def _run_sim(lev: float, collect_curves: bool = True) -> Dict[str, Any]:
+        eq_usd = float(cfg.capital_usd)
+        peak_eq_usd = eq_usd
+        max_dd_pct = 0.0
+        pos_dir = 0
+        entry_px = 0.0
+        entry_ts_ms = 0
+        entry_time_4h_sec = 0
+        entry_sig_id = ""
+        pos_size_frac = 1.0
+        pos_notional_usd = 0.0
+        peak_fav_pct = 0.0
+        cur_sl_pct: Optional[float] = None
+        be_armed = False
+        cool_until_ms = 0
+        liquidation_count = 0
+        total_hold_ms = 0
 
-    for i in range(start_idx, len(b15)):
-        bar = b15[i]
-        px = bar["c"]
-        hi = bar["h"]
-        lo = bar["l"]
-        ts = bar["close_ms"]
-        reg = a_reg[i]
+        sim_trades: List[Dict[str, Any]] = []
+        eq_4h: Dict[int, float] = {}
+        eq_15m: Dict[int, float] = {}
+        # ~90% maintenance margin liquidation move (e.g., 18% adverse at 5x, 30% at 3x)
+        liq_move_frac = (0.90 / lev) if lev > 1.0 else None
 
-        # 1. Manage existing open paper position
-        if pos_dir != 0:
-            exit_reason: Optional[str] = None
-            exit_px = px
+        for i in range(start_idx, len(b15)):
+            bar = b15[i]
+            px = bar["c"]
+            hi = bar["h"]
+            lo = bar["l"]
+            ts = bar["close_ms"]
+            reg = a_reg[i]
 
-            if pos_dir == 1:
-                fav = (hi / entry_px - 1.0) * 100.0
-                if fav > peak_fav_pct:
-                    peak_fav_pct = fav
-                if cur_sl_pct is not None:
-                    stop_px = entry_px * (1.0 - cur_sl_pct / 100.0)
-                    if lo <= stop_px:
-                        exit_px = stop_px
-                        exit_reason = "BREAKEVEN_STOP" if be_armed else "HARD_SL"
-                if exit_reason is None and cfg.use_breakeven and peak_fav_pct >= cfg.be_trigger_pct:
-                    be_armed = True
-                    target_sl = -cfg.be_lock_pct
-                    cur_sl_pct = target_sl if cur_sl_pct is None else min(cur_sl_pct, target_sl)
-                if exit_reason is None and cfg.use_ema_gate and reg == -1:
-                    exit_px = px
-                    exit_reason = "EMA_REGIME_FLIP"
-            else:
-                fav = (1.0 - lo / entry_px) * 100.0
-                if fav > peak_fav_pct:
-                    peak_fav_pct = fav
-                if cur_sl_pct is not None:
-                    stop_px = entry_px * (1.0 + cur_sl_pct / 100.0)
-                    if hi >= stop_px:
-                        exit_px = stop_px
-                        exit_reason = "BREAKEVEN_STOP" if be_armed else "HARD_SL"
-                if exit_reason is None and cfg.use_breakeven and peak_fav_pct >= cfg.be_trigger_pct:
-                    be_armed = True
-                    target_sl = -cfg.be_lock_pct
-                    cur_sl_pct = target_sl if cur_sl_pct is None else min(cur_sl_pct, target_sl)
-                if exit_reason is None and cfg.use_ema_gate and reg == 1:
-                    exit_px = px
-                    exit_reason = "EMA_REGIME_FLIP"
+            if pos_dir != 0:
+                exit_reason: Optional[str] = None
+                exit_px = px
+                eff_liq_move = (liq_move_frac / max(0.05, pos_size_frac)) if liq_move_frac is not None else None
+                adv_move = (1.0 - lo / entry_px) if pos_dir == 1 else (hi / entry_px - 1.0)
 
-            if exit_reason is not None:
-                raw_ret = (exit_px / entry_px - 1.0) if pos_dir == 1 else (1.0 - exit_px / entry_px)
-                net_ret = raw_ret - 2.0 * fee
-                eq_before = eq_usd
-                pnl_usd = eq_before * net_ret * cfg.leverage * pos_size_frac
-                eq_usd = max(0.0, eq_before + pnl_usd)
-                if exit_reason == "HARD_SL" and net_ret < 0.0 and cfg.use_cooldown and cfg.cooldown_hours > 0.0:
-                    cool_until_ms = ts + int(round(cfg.cooldown_hours * 3600.0 * 1000.0))
-                trades.append({
-                    "id": f"trd:{len(trades) + 1}",
-                    "signal_id": entry_sig_id,
-                    "side": "LONG" if pos_dir == 1 else "SHORT",
-                    "status": "CLOSED",
-                    "entry_time_ms": entry_ts_ms,
-                    "entry_time_kst": format_kst_iso(entry_ts_ms),
-                    "entry_time_4h_sec": entry_time_4h_sec,
-                    "entry_price": round(entry_px, 6),
-                    "exit_time_ms": ts,
-                    "exit_time_kst": format_kst_iso(ts),
-                    "exit_time_4h_sec": int(a_b4_open_s[i]) if a_b4_open_s[i] is not None else (bar["open_ms"] // 1000),
-                    "exit_price": round(exit_px, 6),
-                    "exit_reason": exit_reason,
-                    "size_pct": round(pos_size_frac * 100.0, 1),
-                    "notional_usd": round(pos_notional_usd, 2),
-                    "peak_fav_pct": round(peak_fav_pct, 2),
-                    "net_ret_pct": round(net_ret * 100.0 * cfg.leverage * pos_size_frac, 3),
-                    "unlevered_ret_pct": round(net_ret * 100.0, 3),
-                    "pnl_usd": round(pnl_usd, 2),
-                    "equity_after_usd": round(eq_usd, 2),
-                    "intrabar_stop_hypothetical": exit_reason in ("HARD_SL", "BREAKEVEN_STOP"),
-                })
-                pos_dir = 0
-                cur_sl_pct = None
+                if eff_liq_move is not None and adv_move >= eff_liq_move:
+                    exit_px = entry_px * (1.0 - eff_liq_move) if pos_dir == 1 else entry_px * (1.0 + eff_liq_move)
+                    exit_reason = "LIQUIDATION"
+                    liquidation_count += 1
+                elif pos_dir == 1:
+                    fav = (hi / entry_px - 1.0) * 100.0
+                    if fav > peak_fav_pct:
+                        peak_fav_pct = fav
+                    if cur_sl_pct is not None:
+                        stop_px = entry_px * (1.0 - cur_sl_pct / 100.0)
+                        if lo <= stop_px:
+                            exit_px = stop_px
+                            exit_reason = "BREAKEVEN_STOP" if be_armed else "HARD_SL"
+                    if exit_reason is None and cfg.use_breakeven and peak_fav_pct >= cfg.be_trigger_pct:
+                        be_armed = True
+                        target_sl = -cfg.be_lock_pct
+                        cur_sl_pct = target_sl if cur_sl_pct is None else min(cur_sl_pct, target_sl)
+                    if exit_reason is None and cfg.use_ema_gate and reg == -1:
+                        exit_px = px
+                        exit_reason = "EMA_REGIME_FLIP"
+                else:
+                    fav = (1.0 - lo / entry_px) * 100.0
+                    if fav > peak_fav_pct:
+                        peak_fav_pct = fav
+                    if cur_sl_pct is not None:
+                        stop_px = entry_px * (1.0 + cur_sl_pct / 100.0)
+                        if hi >= stop_px:
+                            exit_px = stop_px
+                            exit_reason = "BREAKEVEN_STOP" if be_armed else "HARD_SL"
+                    if exit_reason is None and cfg.use_breakeven and peak_fav_pct >= cfg.be_trigger_pct:
+                        be_armed = True
+                        target_sl = -cfg.be_lock_pct
+                        cur_sl_pct = target_sl if cur_sl_pct is None else min(cur_sl_pct, target_sl)
+                    if exit_reason is None and cfg.use_ema_gate and reg == 1:
+                        exit_px = px
+                        exit_reason = "EMA_REGIME_FLIP"
+
+                if exit_reason is not None:
+                    eq_before = eq_usd
+                    if exit_reason == "LIQUIDATION":
+                        raw_ret = -1.0 / max(0.05, lev * pos_size_frac)
+                        net_ret = raw_ret
+                        pnl_usd = -eq_before
+                        eq_usd = 0.0
+                    else:
+                        raw_ret = (exit_px / entry_px - 1.0) if pos_dir == 1 else (1.0 - exit_px / entry_px)
+                        net_ret = raw_ret - 2.0 * fee
+                        pnl_usd = eq_before * net_ret * lev * pos_size_frac
+                        eq_usd = max(0.0, eq_before + pnl_usd)
+                    total_hold_ms += max(0, ts - entry_ts_ms)
+                    if exit_reason == "HARD_SL" and net_ret < 0.0 and cfg.use_cooldown and cfg.cooldown_hours > 0.0:
+                        cool_until_ms = ts + int(round(cfg.cooldown_hours * 3600.0 * 1000.0))
+                    sim_trades.append({
+                        "id": f"trd:{len(sim_trades) + 1}",
+                        "signal_id": entry_sig_id,
+                        "side": "LONG" if pos_dir == 1 else "SHORT",
+                        "status": "CLOSED",
+                        "entry_time_ms": entry_ts_ms,
+                        "entry_time_kst": format_kst_iso(entry_ts_ms),
+                        "entry_time_4h_sec": entry_time_4h_sec,
+                        "entry_price": round(entry_px, 6),
+                        "exit_time_ms": ts,
+                        "exit_time_kst": format_kst_iso(ts),
+                        "exit_time_4h_sec": int(a_b4_open_s[i]) if a_b4_open_s[i] is not None else (bar["open_ms"] // 1000),
+                        "exit_price": round(exit_px, 6),
+                        "exit_reason": exit_reason,
+                        "size_pct": round(pos_size_frac * 100.0, 1),
+                        "notional_usd": round(pos_notional_usd, 2),
+                        "peak_fav_pct": round(peak_fav_pct, 2),
+                        "net_ret_pct": round((pnl_usd / eq_before * 100.0) if eq_before > 0 else 0.0, 3),
+                        "unlevered_ret_pct": round(net_ret * 100.0, 3),
+                        "pnl_usd": round(pnl_usd, 2),
+                        "equity_after_usd": round(eq_usd, 2),
+                        "hold_days": round(max(0, ts - entry_ts_ms) / 86_400_000.0, 2),
+                        "intrabar_stop_hypothetical": exit_reason in ("HARD_SL", "BREAKEVEN_STOP", "LIQUIDATION"),
+                    })
+                    pos_dir = 0
+                    cur_sl_pct = None
+                    be_armed = False
+
+            sig = signal_by_15m_idx.get(i)
+            if pos_dir == 0 and sig is not None and eq_usd > 1.0 and ts >= cool_until_ms:
+                pos_dir = int(sig["dir"])
+                entry_px = px
+                entry_ts_ms = ts
+                entry_time_4h_sec = int(sig["time_4h_sec"])
+                entry_sig_id = str(sig["id"])
+                peak_fav_pct = 0.0
                 be_armed = False
+                cur_sl_pct = cfg.sl_pct if cfg.use_hard_sl else None
+                vol_now = a_vol[i]
+                if cfg.use_vol_target and vol_now is not None and vol_now > 1.0:
+                    pos_size_frac = min(1.0, cfg.vol_target_pct / float(vol_now))
+                else:
+                    pos_size_frac = 1.0
+                pos_notional_usd = eq_usd * lev * pos_size_frac
 
-        # 2. Check new simulated entry if currently flat and not in post-SL cooldown
-        sig = signal_by_15m_idx.get(i)
-        if pos_dir == 0 and sig is not None and eq_usd > 1.0 and ts >= cool_until_ms:
-            pos_dir = int(sig["dir"])
-            entry_px = px
-            entry_ts_ms = ts
-            entry_time_4h_sec = int(sig["time_4h_sec"])
-            entry_sig_id = str(sig["id"])
-            peak_fav_pct = 0.0
-            be_armed = False
-            cur_sl_pct = cfg.sl_pct if cfg.use_hard_sl else None
-            vol_now = a_vol[i]
-            if cfg.use_vol_target and vol_now is not None and vol_now > 1.0:
-                pos_size_frac = min(1.0, cfg.vol_target_pct / float(vol_now))
-            else:
-                pos_size_frac = 1.0
-            pos_notional_usd = eq_usd * cfg.leverage * pos_size_frac
-
-        # 3. Mark-to-market equity & intrabar drawdown
-        mtm_usd = eq_usd
-        if pos_dir != 0:
-            ur = ((px / entry_px - 1.0) if pos_dir == 1 else (1.0 - px / entry_px)) - fee
-            mtm_usd = max(0.0, eq_usd + eq_usd * ur * cfg.leverage * pos_size_frac)
-            adv_px = lo if pos_dir == 1 else hi
-            adv_ur = ((adv_px / entry_px - 1.0) if pos_dir == 1 else (1.0 - adv_px / entry_px)) - fee
-            adv_mtm = max(0.0, eq_usd + eq_usd * adv_ur * cfg.leverage * pos_size_frac)
+            mtm_usd = eq_usd
+            if pos_dir != 0:
+                ur = ((px / entry_px - 1.0) if pos_dir == 1 else (1.0 - px / entry_px)) - fee
+                mtm_usd = max(0.0, eq_usd + eq_usd * ur * lev * pos_size_frac)
+                adv_px = lo if pos_dir == 1 else hi
+                adv_ur = ((adv_px / entry_px - 1.0) if pos_dir == 1 else (1.0 - adv_px / entry_px)) - fee
+                adv_mtm = max(0.0, eq_usd + eq_usd * adv_ur * lev * pos_size_frac)
+                if peak_eq_usd > 0.0:
+                    max_dd_pct = min(max_dd_pct, (adv_mtm / peak_eq_usd - 1.0) * 100.0)
+            peak_eq_usd = max(peak_eq_usd, mtm_usd)
             if peak_eq_usd > 0.0:
-                max_dd_pct = min(max_dd_pct, (adv_mtm / peak_eq_usd - 1.0) * 100.0)
-        peak_eq_usd = max(peak_eq_usd, mtm_usd)
-        if peak_eq_usd > 0.0:
-            max_dd_pct = min(max_dd_pct, (mtm_usd / peak_eq_usd - 1.0) * 100.0)
+                max_dd_pct = min(max_dd_pct, (mtm_usd / peak_eq_usd - 1.0) * 100.0)
 
-        t4_sec = int(a_b4_open_s[i]) if a_b4_open_s[i] is not None else (bar["open_ms"] // 1000)
-        eq_by_4h_sec[t4_sec] = round(mtm_usd, 2)
-        eq_by_15m_sec[bar["open_ms"] // 1000] = round(mtm_usd, 2)
+            if collect_curves:
+                t4_sec = int(a_b4_open_s[i]) if a_b4_open_s[i] is not None else (bar["open_ms"] // 1000)
+                eq_4h[t4_sec] = round(mtm_usd, 2)
+                eq_15m[bar["open_ms"] // 1000] = round(mtm_usd, 2)
 
-    open_position: Optional[Dict[str, Any]] = None
-    last_px = b15[-1]["c"]
-    if pos_dir != 0:
-        ur = ((last_px / entry_px - 1.0) if pos_dir == 1 else (1.0 - last_px / entry_px)) - fee
-        unreal_usd = eq_usd * ur * cfg.leverage * pos_size_frac
-        stop_price = None
-        if cur_sl_pct is not None:
-            stop_price = round(entry_px * (1.0 - cur_sl_pct / 100.0) if pos_dir == 1 else entry_px * (1.0 + cur_sl_pct / 100.0), 6)
-        open_position = {
-            "side": "LONG" if pos_dir == 1 else "SHORT",
-            "entry_time_ms": entry_ts_ms,
-            "entry_time_kst": format_kst_iso(entry_ts_ms),
-            "entry_price": round(entry_px, 6),
-            "mark_price": round(last_px, 6),
-            "size_pct": round(pos_size_frac * 100.0, 1),
-            "notional_usd": round(pos_notional_usd, 2),
-            "peak_fav_pct": round(peak_fav_pct, 2),
-            "breakeven_armed": be_armed,
-            "active_stop_price": stop_price,
-            "unrealized_pnl_usd": round(unreal_usd, 2),
-            "unrealized_ret_pct": round(ur * 100.0 * cfg.leverage * pos_size_frac, 3),
+        sim_open: Optional[Dict[str, Any]] = None
+        last_px = b15[-1]["c"]
+        if pos_dir != 0:
+            ur = ((last_px / entry_px - 1.0) if pos_dir == 1 else (1.0 - last_px / entry_px)) - fee
+            unreal_usd = max(-eq_usd, eq_usd * ur * lev * pos_size_frac)
+            open_hold_ms = max(0, b15[-1]["close_ms"] - entry_ts_ms)
+            total_hold_ms += open_hold_ms
+            stop_price = None
+            if cur_sl_pct is not None:
+                stop_price = round(entry_px * (1.0 - cur_sl_pct / 100.0) if pos_dir == 1 else entry_px * (1.0 + cur_sl_pct / 100.0), 6)
+            sim_open = {
+                "side": "LONG" if pos_dir == 1 else "SHORT",
+                "entry_time_ms": entry_ts_ms,
+                "entry_time_kst": format_kst_iso(entry_ts_ms),
+                "entry_price": round(entry_px, 6),
+                "mark_price": round(last_px, 6),
+                "size_pct": round(pos_size_frac * 100.0, 1),
+                "notional_usd": round(pos_notional_usd, 2),
+                "peak_fav_pct": round(peak_fav_pct, 2),
+                "breakeven_armed": be_armed,
+                "active_stop_price": stop_price,
+                "hold_days": round(open_hold_ms / 86_400_000.0, 2),
+                "unrealized_pnl_usd": round(unreal_usd, 2),
+                "unrealized_ret_pct": round(ur * 100.0 * lev * pos_size_frac, 3),
+            }
+
+        final_eq = max(0.0, eq_usd + (sim_open["unrealized_pnl_usd"] if sim_open else 0.0))
+        sim_wins = [t for t in sim_trades if t["pnl_usd"] > 0]
+        sim_losses = [t for t in sim_trades if t["pnl_usd"] <= 0]
+        g_win = sum(t["pnl_usd"] for t in sim_wins)
+        g_loss = abs(sum(t["pnl_usd"] for t in sim_losses))
+        pf = round(g_win / g_loss, 2) if g_loss > 0 else (99.99 if g_win > 0 else 0.0)
+        total_entries = len(sim_trades) + (1 if sim_open else 0)
+        tpm = round(total_entries / (window_days / 30.4375), 2)
+        tpw = round(total_entries / (window_days / 7.0), 2)
+        avg_hold_days = round((total_hold_ms / total_entries) / 86_400_000.0, 2) if total_entries > 0 else 0.0
+        avg_days_between = round(window_days / total_entries, 1) if total_entries > 0 else None
+
+        return {
+            "leverage": lev,
+            "trades": sim_trades,
+            "open_position": sim_open,
+            "eq_by_4h_sec": eq_4h,
+            "eq_by_15m_sec": eq_15m,
+            "cool_until_ms": cool_until_ms,
+            "final_eq_usd": final_eq,
+            "total_return_pct": round((final_eq / cfg.capital_usd - 1.0) * 100.0, 2),
+            "net_pnl_usd": round(final_eq - cfg.capital_usd, 2),
+            "max_drawdown_pct": round(max_dd_pct, 2),
+            "wins": sim_wins,
+            "losses": sim_losses,
+            "win_rate_pct": round(len(sim_wins) / len(sim_trades) * 100.0, 1) if sim_trades else 0.0,
+            "profit_factor": pf,
+            "liquidation_count": liquidation_count,
+            "total_entries": total_entries,
+            "trades_per_month": tpm,
+            "trades_per_week": tpw,
+            "avg_hold_days": avg_hold_days,
+            "avg_days_between_trades": avg_days_between,
+            "window_days": round(window_days, 1),
         }
 
-    final_eq_usd = eq_usd + (open_position["unrealized_pnl_usd"] if open_position else 0.0)
-    wins = [t for t in trades if t["pnl_usd"] > 0]
-    losses = [t for t in trades if t["pnl_usd"] <= 0]
-    gross_win = sum(t["pnl_usd"] for t in wins)
-    gross_loss = abs(sum(t["pnl_usd"] for t in losses))
-    profit_factor = round(gross_win / gross_loss, 2) if gross_loss > 0 else (99.99 if gross_win > 0 else 0.0)
+    primary_sim = _run_sim(cfg.leverage, collect_curves=True)
+    last_px = b15[-1]["c"]
+    trades = primary_sim["trades"]
+    open_position = primary_sim["open_position"]
+    eq_by_4h_sec = primary_sim["eq_by_4h_sec"]
+    eq_by_15m_sec = primary_sim["eq_by_15m_sec"]
+    cool_until_ms = primary_sim["cool_until_ms"]
+    final_eq_usd = primary_sim["final_eq_usd"]
+    max_dd_pct = primary_sim["max_drawdown_pct"]
+    wins = primary_sim["wins"]
+    losses = primary_sim["losses"]
+    profit_factor = primary_sim["profit_factor"]
+
+    # Always compute 1x, 2x, 3x, and 5x leverage stats side-by-side (including liquidation count & frequency)
+    leverage_comparison: List[Dict[str, Any]] = []
+    for cmp_lev in (1.0, 2.0, 3.0, 5.0):
+        sim = primary_sim if abs(cmp_lev - cfg.leverage) < 1e-6 else _run_sim(cmp_lev, collect_curves=False)
+        leverage_comparison.append({
+            "leverage": cmp_lev,
+            "is_active": abs(cmp_lev - cfg.leverage) < 1e-6,
+            "final_equity_usd": round(sim["final_eq_usd"], 2),
+            "total_return_pct": sim["total_return_pct"],
+            "net_pnl_usd": sim["net_pnl_usd"],
+            "max_drawdown_pct": sim["max_drawdown_pct"],
+            "total_entries": sim["total_entries"],
+            "closed_trades": len(sim["trades"]),
+            "has_open_position": sim["open_position"] is not None,
+            "trades_per_month": sim["trades_per_month"],
+            "avg_hold_days": sim["avg_hold_days"],
+            "win_rate_pct": sim["win_rate_pct"],
+            "liquidation_count": sim["liquidation_count"],
+        })
 
     # ── Synchronized Chart Series (exact ordered timestamps on 4H and 15m grids) ──
     chart_4h_start_ms = b15[start_idx]["open_ms"] - 86_400 * 1000
@@ -747,9 +831,18 @@ def evaluate_ema_trend_replay(
             "key": "ALT_LEVERAGE_RISK",
             "status": "WARN" if (market_meta["is_alt"] and cfg.leverage > 1.0) else "PASS",
             "detail": (
-                f"CAUTION: {cfg.symbol} at {cfg.leverage:.1f}× — 4-year backtest showed 2× leverage HURT alts (SOL/XRP/DOGE) while only helping BTC/ETH."
+                f"CAUTION: {cfg.symbol} at {cfg.leverage:.1f}× — 4-year backtest showed >1× leverage HURT alts (SOL/XRP/DOGE) and caused wipeouts at 5×."
                 if (market_meta["is_alt"] and cfg.leverage > 1.0)
                 else f"{cfg.symbol} at {cfg.leverage:.1f}× gross leverage."
+            ),
+        },
+        {
+            "key": "HIGH_LEVERAGE_SL_DRAG",
+            "status": "WARN" if cfg.leverage >= 3.0 else "PASS",
+            "detail": (
+                f"HIGH LEVERAGE ({cfg.leverage:.1f}×): each -{cfg.sl_pct:.1f}% stop-loss costs -{cfg.sl_pct * cfg.leverage:.1f}% equity (liquidation at ~{90.0 / cfg.leverage:.1f}% adverse move)."
+                if cfg.leverage >= 3.0
+                else f"Leverage {cfg.leverage:.1f}× (each -{cfg.sl_pct:.1f}% stop-loss costs -{cfg.sl_pct * cfg.leverage:.1f}% equity)."
             ),
         },
     ]
@@ -801,12 +894,20 @@ def evaluate_ema_trend_replay(
             "blocked_counter_trend_count": blocked_counter_trend_count,
             "blocked_filter_count": blocked_filter_count,
             "simulated_trade_count": len(trades),
+            "total_entries": primary_sim["total_entries"],
+            "window_days": primary_sim["window_days"],
+            "trades_per_month": primary_sim["trades_per_month"],
+            "trades_per_week": primary_sim["trades_per_week"],
+            "avg_hold_days": primary_sim["avg_hold_days"],
+            "avg_days_between_trades": primary_sim["avg_days_between_trades"],
+            "liquidation_count": primary_sim["liquidation_count"],
             "win_count": len(wins),
             "loss_count": len(losses),
             "win_rate_pct": round(len(wins) / len(trades) * 100.0, 1) if trades else 0.0,
             "profit_factor": profit_factor,
             "has_open_position": open_position is not None,
         },
+        "leverage_comparison": leverage_comparison,
         "open_position": open_position,
         "entry_signals": entry_signals[-250:],
         "trades": list(reversed(trades))[:120],
@@ -906,7 +1007,7 @@ class EmaTrendEngine:
         meta = LIGHTER_ZERO_FEE_MARKETS[symbol]
         bn_sym = meta["binance"]
         n_4h = max(320, lookback_days * 6 + 240)
-        n_1h = min(1500, max(400, lookback_days * 24 + 120))
+        n_1h = max(400, lookback_days * 24 + 120)
         n_15m = lookback_days * 96 + 120
 
         source_label = "Binance Futures Public Klines (Lighter 0bp fee model)"

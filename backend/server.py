@@ -5638,9 +5638,9 @@ async def get_polymarket_mispricing(
 @app.get("/api/ema-trend/replay")
 async def get_ema_trend_replay(
     symbol: str = Query("BTC"),
-    lookback_days: int = Query(30, ge=14, le=60),
+    lookback_days: int = Query(30, ge=14, le=90),
     capital_usd: float = Query(1000.0, ge=50.0, le=1000000.0),
-    leverage: float = Query(1.0, ge=0.5, le=3.0),
+    leverage: float = Query(1.0, ge=0.5, le=5.0),
     fee_bps_per_side: float = Query(0.0, ge=0.0, le=25.0),
     use_ema_gate: bool = Query(True),
     ema_fast: int = Query(50, ge=5, le=150),

@@ -213,3 +213,44 @@ def test_causal_higher_tf_alignment_zero_lookahead():
     assert len(compute_macd_states([100.0 + i for i in range(40)])) == 40
     assert len(compute_ema([10.0, 20.0, 30.0], 2)) == 3
     assert "S2" in BUY_STATES and "S5" in SELL_STATES
+
+
+def test_trade_frequency_and_5x_leverage_comparison_always_present():
+    b4, b1, b15, now_ms = _build_multi_tf_dataset(num_4h=260, trend="up")
+    res = evaluate_ema_trend_replay(b4, b1, b15, EmaTrendConfig(symbol="BTC", lookback_days=30, leverage=5.0), now_ms=now_ms)
+    assert res["ok"] is True
+    assert res["config"]["leverage"] == 5.0
+    s = res["summary"]
+    assert "trades_per_month" in s and s["trades_per_month"] > 0
+    assert "avg_hold_days" in s and s["avg_hold_days"] >= 0
+    assert "liquidation_count" in s
+
+    cmp_rows = res["leverage_comparison"]
+    assert [r["leverage"] for r in cmp_rows] == [1.0, 2.0, 3.0, 5.0]
+    row_5x = next(r for r in cmp_rows if r["leverage"] == 5.0)
+    assert row_5x["is_active"] is True
+    assert "trades_per_month" in row_5x and "liquidation_count" in row_5x
+    sf = {item["key"]: item for item in res["safeguards"]}
+    assert sf["HIGH_LEVERAGE_SL_DRAG"]["status"] == "WARN"
+
+
+def test_5x_intrabar_liquidation_when_stop_disabled():
+    b4, b1, b15, now_ms = _build_multi_tf_dataset(num_4h=260, trend="up")
+    base = evaluate_ema_trend_replay(
+        b4, b1, b15,
+        EmaTrendConfig(symbol="BTC", lookback_days=30, leverage=5.0, use_hard_sl=False),
+        now_ms=now_ms,
+    )
+    assert base["open_position"] is not None
+    entry_px = base["open_position"]["entry_price"]
+    # Inject a -25% wick below entry_price on a late 15m bar while LONG is open (liquidation at 18% for 5x)
+    b15_crash = [dict(x) for x in b15]
+    b15_crash[-5]["l"] = entry_px * 0.75
+    res = evaluate_ema_trend_replay(
+        b4, b1, b15_crash,
+        EmaTrendConfig(symbol="BTC", lookback_days=30, leverage=5.0, use_hard_sl=False),
+        now_ms=now_ms,
+    )
+    assert res["summary"]["liquidation_count"] >= 1
+    assert any(t["exit_reason"] == "LIQUIDATION" for t in res["trades"])
+    assert res["summary"]["final_equity_usd"] == 0.0

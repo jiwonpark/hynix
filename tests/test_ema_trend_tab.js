@@ -18,24 +18,26 @@ assert.strictEqual(tab.DEFAULT_CONFIG.use_ema_sep, false);
 // 2. Normalization & clamping
 const cfg = tab.normalizeConfig({
   symbol: "eth",
-  lookback_days: 60,
+  lookback_days: 90,
   capital_usd: 2500,
-  leverage: 2.0,
+  leverage: 5.0,
   ema_fast: 100,
   ema_slow: 90, // must clamp > ema_fast
   use_vol_target: true,
   vol_target_pct: 30,
 });
 assert.strictEqual(cfg.symbol, "ETH");
-assert.strictEqual(cfg.lookback_days, 60);
+assert.strictEqual(cfg.lookback_days, 90);
 assert.strictEqual(cfg.capital_usd, 2500);
-assert.strictEqual(cfg.leverage, 2.0);
+assert.strictEqual(cfg.leverage, 5.0);
+assert.strictEqual(tab.normalizeConfig({ leverage: 25 }).leverage, 5.0);
 assert.ok(cfg.ema_slow >= cfg.ema_fast + 5);
 assert.strictEqual(cfg.use_vol_target, true);
 
 const qs = tab.buildQueryParams(cfg, { refresh: true });
 assert.ok(qs.includes("symbol=ETH"));
-assert.ok(qs.includes("lookback_days=60"));
+assert.ok(qs.includes("lookback_days=90"));
+assert.ok(qs.includes("leverage=5"));
 assert.ok(qs.includes("use_vol_target=true"));
 assert.ok(qs.includes("refresh=true"));
 assert.ok(!tab.buildQueryParams(cfg).includes("refresh=true"));
