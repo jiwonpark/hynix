@@ -31,10 +31,20 @@ for (const search of ["", "?desk=trading", "?desk=constructor", "?desk=__proto__
   assert.deepEqual(open(search), ["lighterCrypto", false]);
 }
 assert.match(terminal, /if \(!strategyView\) localStorage.setItem\("skhynix_active_tab", tab\)/);
-for (const route of routes.slice(slugs.length)) assert.match(read(route.split("?")[0]), /strategies\.html/);
+// A dashboard and its own replay links must share one group even when stacked
+// for mobile or when the daemon has not returned the saved strategy name.
+const linksIn = nav => [...nav.matchAll(/<a [^>]*href="([^"]+)"/g)].map(m=>m[1]);
+const groups = [...html.matchAll(/<nav class="paired [^"]+"[^>]*>([^]*?)<\/nav>/g)].map(m=>linksIn(m[1]));
+assert.deepEqual(groups, [
+  ["./?desk=hold","hold-replay.html?year=2026","confirmed-turns-replay.html"],
+  ["./?desk=ema-trend","ema-trend-yearly-replay.html?from=strategies"],
+  ["./?desk=quant-4h","forecast-trader-yearly-replay.html?from=strategies"]
+]);
+const other = html.match(/<nav class="others"[^>]*>([^]*?)<\/nav>/)[1];
+assert.deepEqual(linksIn(other),["./?desk=lighter-ou","./?desk=btc-scalping","./?desk=kimchi-squeeze","./?desk=perp-arb"]);
+for (const route of groups.flatMap(group => group.slice(1))) assert.match(read(route.split("?")[0]), /strategies\.html/);
 assert.doesNotMatch(html, /localStorage|<iframe|127\.0\.0\.1/);
 assert.deepEqual([...html.matchAll(/fetch\("([^"]+)"/g)].map(m=>m[1]), ["./api/strategy-desk/status"]);
-assert.ok(routes.includes("hold-replay.html?year=2026") && routes.includes("confirmed-turns-replay.html"));
 assert.match(html, /Monthly overlay · 43 complete months/);
 assert.equal(read("hold-replay.html"), read("confirmed-turns-replay.html"));
 
@@ -52,17 +62,21 @@ async function switches() {
   };
   vm.runInNewContext([...html.matchAll(/<script>([^]*?)<\/script>/g)].at(-1)[1],env);
   await nodes.sync.onclick();
-  assert.equal(nodes.binanceName.textContent,"Hold · All idle hours");
+  assert.equal(nodes.binanceName.textContent,"Configured · Hold · All idle hours");
   assert.equal(nodes.binance.textContent,"Enabled");
   assert.equal(nodes.pair.textContent,"Enabled · Retrying");
   assert.equal(nodes.quant.textContent,"Off");
   data.binance.strategy="hold_frequency_retrace_one";
   data.binance.attention=true;
   await nodes.sync.onclick();
-  assert.equal(nodes.binanceName.textContent,"Confirmed turns · shared");
+  assert.equal(nodes.binanceName.textContent,"Configured · Confirmed turns · shared");
   assert.equal(nodes.binance.textContent,"Enabled · Check");
+  data.binance.strategy="sz_r48_gb_percoin_cv";
+  await nodes.sync.onclick();
+  assert.equal(nodes.binanceName.textContent,"Configured · Burst HistGB");
   data.server_time_ms-=60000;
   await nodes.sync.onclick();
+  assert.equal(nodes.binanceName.textContent,"Configured strategy unavailable");
   assert.equal(nodes.binance.textContent,"Unavailable");
   env.fetch=async()=>{throw Error("timeout")};
   await nodes.sync.onclick();
