@@ -276,16 +276,17 @@
     .xpa-field label { font-weight: 600; display: inline-flex !important; flex-direction: row !important; align-items: center !important; gap: 6px !important; width: auto !important; margin: 0 !important; text-transform: none !important; letter-spacing: 0 !important; white-space: nowrap; cursor: pointer; }
     .xpa-field input[type="number"] { width: 88px !important; min-width: 84px; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-family: inherit; font-variant-numeric: tabular-nums; }
     .xpa-field input[type="checkbox"] { width: 15px !important; min-width: 15px !important; height: 15px !important; margin: 0 !important; padding: 0 !important; flex: 0 0 auto !important; display: inline-block !important; accent-color: #0f766e; cursor: pointer; }
-    .xpa-presets { display: flex; gap: 4px; flex-wrap: wrap; }
-    .xpa-btn { padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: #0f172a; font-size: 12px; font-weight: 600; cursor: pointer; }
+    .xpa-presets { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+    .xpa-btn { width: auto !important; min-width: 0 !important; height: auto !important; flex: 0 0 auto !important; display: inline-flex !important; align-items: center; justify-content: center; white-space: nowrap; padding: 5px 10px !important; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: #0f172a; font-size: 12px; font-weight: 600; cursor: pointer; }
     .xpa-btn:hover { background: #e2e8f0; }
     .xpa-btn.active { background: #0f172a; color: #fff; border-color: #0f172a; }
     .xpa-safeguard-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 9px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 14px; font-size: 11.5px; color: #334155; }
     .xpa-table-wrap { overflow-x: auto; }
-    .xpa-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-    .xpa-table th { text-align: left !important; padding: 8px 8px; border-bottom: 2px solid #e2e8f0; color: #475569; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; }
+    .xpa-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .xpa-table th { text-align: left !important; padding: 7px 6px; border-bottom: 2px solid #e2e8f0; color: #475569; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; }
     .xpa-table th.xpa-num { text-align: right !important; }
-    .xpa-table td { text-align: left !important; padding: 8px 8px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; white-space: nowrap; }
+    .xpa-table td { text-align: left !important; padding: 7px 6px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; white-space: nowrap; }
+    .xpa-table td.xpa-conds { white-space: normal !important; min-width: 145px; line-height: 1.5; }
     .xpa-table td.xpa-num { text-align: right !important; font-variant-numeric: tabular-nums; }
     .xpa-table tbody tr.xpa-row-clickable { cursor: pointer; transition: background 0.12s ease; }
     .xpa-table tbody tr.xpa-row-clickable:hover { background: #f8fafc; }
@@ -330,6 +331,7 @@
       this.historyError = "";
       this.historyLoading = false;
       this.historyAbort = null;
+      this.scanAbort = null;
       this.historyChart = null;
       this.historySeries = null;
       this.historyRawSeries = null;
@@ -365,6 +367,7 @@
         <div id="perpArbControlsWrap"></div>
         <div id="perpArbLiveWrap"><p class="xpa-sub">Scanning live cross-exchange perpetual books &amp; funding rates…</p></div>
         <div id="perpArbDrilldownWrap"></div>
+        <div id="perpArbBlockedWrap"></div>
       `;
       host.appendChild(root);
       this.renderControls();
@@ -595,23 +598,43 @@
     }
 
     async refresh(forceRefresh = false) {
-      if (this.inflight || typeof fetch !== "function") return;
+      if (typeof fetch !== "function") return;
+      if (this.scanAbort) {
+        try { this.scanAbort.abort(); } catch (e) {}
+      }
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      this.scanAbort = ctrl;
       this.inflight = true;
+      let timedOut = false;
+      const timeoutId = ctrl ? setTimeout(() => {
+        timedOut = true;
+        try { ctrl.abort(); } catch (e) {}
+      }, 25000) : 0;
       const btn = typeof document !== "undefined" ? document.querySelector("#perpArbControlsWrap [data-action='refresh']") : null;
       if (btn) btn.textContent = forceRefresh ? "Scanning…" : "Loading…";
       try {
-        const signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(25000) : undefined;
-        const resp = await fetch(`api/perp-arb/scan?${buildScanQueryParams(this.config, { refresh: Boolean(forceRefresh) })}`, { signal });
+        const resp = await fetch(
+          `api/perp-arb/scan?${buildScanQueryParams(this.config, { refresh: Boolean(forceRefresh) })}`,
+          ctrl ? { signal: ctrl.signal } : {}
+        );
         if (!resp.ok) throw new Error(`Perp arb scanner HTTP ${resp.status}`);
-        this.applyPayload(await resp.json());
+        const data = await resp.json();
+        if (ctrl && ctrl.signal.aborted) return;
+        this.applyPayload(data);
       } catch (error) {
-        this.streamError = error && error.name === "TimeoutError"
+        if (error && error.name === "AbortError" && !timedOut) return;
+        this.streamError = timedOut || (error && error.name === "TimeoutError")
           ? "Cross-exchange perp scan timed out (25s)"
           : String((error && error.message) || error);
       } finally {
-        this.inflight = false;
-        if (btn) btn.textContent = "Refresh now";
+        if (timeoutId) clearTimeout(timeoutId);
+        if (this.scanAbort === ctrl) {
+          this.scanAbort = null;
+          this.inflight = false;
+          if (btn) btn.textContent = "Refresh now";
+        }
       }
+      if (ctrl && ctrl.signal.aborted && !timedOut) return;
       this.renderLive();
       // Auto-select top pair (or keep existing selection if still visible) and load its 7-day history
       const opps = (this.payload && Array.isArray(this.payload.opportunities)) ? this.payload.opportunities : [];
@@ -627,6 +650,8 @@
         };
         if (changed || !this.historyPayload || forceRefresh) {
           this.loadHistory(this.selectedPair);
+        } else {
+          this.renderDrilldown();
         }
       }
       if (typeof window !== "undefined" && window.updateMainTabLoading) {
@@ -836,14 +861,14 @@
               <td class="xpa-num xpa-muted">L:${fmtSignedPct(r.long_fr_8h_pct, 3)}<span class="xpa-sub-txt">S:${fmtSignedPct(r.short_fr_8h_pct, 3)}</span></td>
               <td class="xpa-num">${beTxt}</td>
               <td class="xpa-num">${fmtCompactUsd(r.min_vol_24h_usd)}</td>
-              <td>${statusHtml}</td>
+              <td class="xpa-conds">${statusHtml}</td>
             </tr>`;
           }).join("")
         : `<tr><td colspan="10" class="xpa-muted">No active cross-exchange perp pairs loaded yet.</td></tr>`;
 
       const blockedHtml = this.config.show_blocked
         ? `<div class="xpa-panel">
-            <h3><span>Execution Safeguard Audit — Blocked Divergent Oracles &amp; Ticker Collisions (${blocked.length})</span><span class="xpa-sub" style="margin:0;">Quarantined so pre-IPO oracle divergences (e.g. OPENAI) or ticker collisions (e.g. BB) never fire fake arb alerts</span></h3>
+            <h3><span>3. Execution Safeguard Audit — Blocked Divergent Oracles &amp; Ticker Collisions (${blocked.length})</span><span class="xpa-sub" style="margin:0;">Quarantined so pre-IPO oracle divergences (e.g. OPENAI) or ticker collisions (e.g. BB) never fire fake arb alerts</span></h3>
             <div class="xpa-table-wrap">
               <table class="xpa-table">
                 <thead><tr><th>Asset</th><th>Venues</th><th class="xpa-num">Long / Short Index</th><th class="xpa-num">Oracle Δ</th><th class="xpa-num">Min 24h Vol</th><th>Blocking Safeguard</th></tr></thead>
@@ -925,8 +950,9 @@
             </table>
           </div>
         </div>
-        ${blockedHtml}
       `;
+      const blockedWrap = document.getElementById("perpArbBlockedWrap");
+      if (blockedWrap) blockedWrap.innerHTML = blockedHtml;
     }
 
     renderDrilldown() {
@@ -1062,6 +1088,11 @@
     }
 
     stop() {
+      if (this.scanAbort) {
+        try { this.scanAbort.abort(); } catch (e) {}
+        this.scanAbort = null;
+        this.inflight = false;
+      }
       if (this.historyAbort) {
         try { this.historyAbort.abort(); } catch (e) {}
         this.historyAbort = null;
