@@ -69,9 +69,14 @@ assert.strictEqual(synced.markers.length, 2);
 assert.strictEqual(synced.markers[0].text, "L×2");
 assert.strictEqual(synced.markers[1].text, "L");
 
-// 4. Payload loading state
+// 4. Payload loading state & 5-year replay report link
 tab.applyPayload(samplePayload);
 assert.strictEqual(tab.loaded, true);
 assert.strictEqual(tab.streamError, "");
+const fs = require("fs");
+const path = require("path");
+const src = fs.readFileSync(path.join(__dirname, "../ema-trend-tab.js"), "utf8");
+assert.ok(src.includes('href="ema-trend-yearly-replay.html"'), "EMA Trend tab must link to 5-Year Yearly Replay Report");
 
 console.log("test_ema_trend_tab.js: ALL PASSED");
+

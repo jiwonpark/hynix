@@ -413,6 +413,7 @@
               <button type="button" class="emt-btn${isAggressive ? " active" : ""}" data-preset="aggressive">Aggressive (Default)</button>
               <button type="button" class="emt-btn${isSmooth ? " active" : ""}" data-preset="smooth">Vol-Target Smooth</button>
               <button type="button" class="emt-btn" data-action="refresh" style="margin-left:6px;">Refresh live data</button>
+              <a class="emt-btn" href="ema-trend-yearly-replay.html" target="_blank" rel="noopener" style="text-decoration:none;background:#0f172a;color:#fff;border-color:#0f172a;">5-Year Replay (2022–2026) ↗</a>
             </div>
           </div>
           <div class="emt-controls">
