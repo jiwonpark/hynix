@@ -23,6 +23,7 @@ import queue
 import struct
 import threading
 import time
+from bisect import bisect_right
 from collections import deque
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
@@ -711,12 +712,22 @@ def build_grid_frames(frames: Sequence[QuoteFrame], grid_ms: int = GRID_MS) -> L
     return result
 
 
+@dataclass
+class _SignalOverlap:
+    """One completed paper window on the runtime's append-only feed."""
+    start_ms: int
+    end_ms: int
+    hits: Dict[int, Tuple[Dict[str, Any], Dict[str, Any]]] = field(default_factory=dict)
+
+
 def build_entry_signal_stream(
     frames: Sequence[QuoteFrame],
     config: BtcScalpConfig,
     *,
     include_evaluations: bool = True,
     compact_signals: bool = False,
+    _overlap: Optional[_SignalOverlap] = None,
+    _record: Optional[_SignalOverlap] = None,
 ) -> Dict[str, Any]:
     """Evaluate every available frame; positions never suppress markers."""
 
@@ -727,6 +738,11 @@ def build_entry_signal_stream(
     rolling_ratio = _RollingMedian()
     lookback_frames = max(1, int(LOOKBACK_MS / GRID_MS))
     ratio_window: Deque[Tuple[int, float]] = deque()
+    # A sliding window loses its initial quote history. Recompute the head
+    # until *all* venues and both lookbacks are entirely inside the new window.
+    # Always evaluate the last frame for full condition diagnostics.
+    warm_at = None
+    no_signal = {"entry_signal": False}
     for frame_index, frame in enumerate(grid):
         ratio = _ratio_value(frame)
         if ratio is not None:
@@ -736,6 +752,18 @@ def build_entry_signal_stream(
         while ratio_window and ratio_window[0][0] < ratio_start_ms:
             _, old_ratio = ratio_window.popleft()
             rolling_ratio.remove(old_ratio)
+        if _record is not None and not include_evaluations and compact_signals:
+            if warm_at is None and all(frame.quotes.get(v) is not None for v in VENUES):
+                warm_at = frame.timestamp_ms + max(LOOKBACK_MS, config.ratio_lookback_ms)
+            if (warm_at is not None and frame.timestamp_ms >= warm_at
+                    and _overlap is not None and _overlap.start_ms <= _record.start_ms
+                    and frame.timestamp_ms <= _overlap.end_ms and frame_index < len(grid) - 1):
+                hit = _overlap.hits.get(frame.timestamp_ms)
+                if hit:
+                    _record.hits[frame.timestamp_ms] = hit
+                    entry_signals.append(hit[1])
+                simulation_evaluations.append(hit[0] if hit else no_signal)
+                continue
         current_quotes = {venue: frame.quotes.get(venue) for venue in VENUES}
         previous_index = frame_index - lookback_frames
         previous_quotes = (
@@ -777,6 +805,8 @@ def build_entry_signal_stream(
                 signal["condition_details"] = copy.deepcopy(evaluation["conditions"])
                 signal["source"] = copy.deepcopy(evaluation["source"])
             entry_signals.append(signal)
+            if _record is not None:
+                _record.hits[frame.timestamp_ms] = simulation_evaluations[-1], signal
     return {
         "frames": grid,
         "evaluations": evaluations,
@@ -1126,7 +1156,7 @@ def simulate_scenario(
         if peak_pnl - cumulative_pnl >= config.max_drawdown_usd:
             halted = True
             halted_reason = "peak_to_trough_drawdown_limit"
-        index = next((candidate for candidate, future in enumerate(grid) if future.timestamp_ms > last_attempt_end_ms), len(grid))
+        index = bisect_right(grid, last_attempt_end_ms, key=lambda frame: frame.timestamp_ms)
     operating_cost = config.operating_cost_per_day_usd if grid else 0.0
     return {
         "scenario": scenario,
@@ -1164,6 +1194,7 @@ class BtcScalpRuntime:
         self._replay_lock = threading.Lock()
         self._replay_cache_key: Optional[Tuple[Any, ...]] = None
         self._replay_cache_result: Optional[Dict[str, Any]] = None
+        self._signal_overlap: Optional[_SignalOverlap] = None
         self._load()
         self._state: Dict[str, Any] = {
             "total_frames": 0,
@@ -1352,11 +1383,18 @@ class BtcScalpRuntime:
             if self._replay_cache_key == cache_key and self._replay_cache_result is not None:
                 return copy.deepcopy(self._replay_cache_result)
 
+            # Keep only matching signals, never quote ladders or simulated
+            # positions. Re-run every fill scenario on each updated window.
+            record = (_SignalOverlap(frames[0].timestamp_ms, frames[-1].timestamp_ms)
+                      if frames and requested_limit <= 10_000 else None)
+            unchanged = self._replay_cache_key and cache_key[-1] == self._replay_cache_key[-1]
             stream = build_entry_signal_stream(
                 frames,
                 config,
                 include_evaluations=False,
                 compact_signals=True,
+                _overlap=self._signal_overlap if unchanged else None,
+                _record=record,
             )
             scenarios = {
                 name: simulate_scenario(
@@ -1383,6 +1421,7 @@ class BtcScalpRuntime:
                 "audit": {"replay_limit": requested_limit, "decision_stream_independent_of_positions": True, "live_orders_submitted": False},
             }
             self._replay_cache_key = cache_key
+            self._signal_overlap = record
             self._replay_cache_result = result
             return copy.deepcopy(result)
 

@@ -114,6 +114,40 @@ def test_runtime_config_persists_and_replay_is_explicitly_paper_only(tmp_path):
     assert runtime.replay(limit=3)["audit"]["live_orders_submitted"] is False
 
 
+def test_sliding_paper_window_matches_full_replay_and_invalidates(tmp_path, monkeypatch):
+    import backend.lighter_btc_scalp as engine
+
+    runtime = BtcScalpRuntime(tmp_path / "state.json", tmp_path / "tape")
+    rows = frames_until_signal()
+    runtime.config = replace(runtime.config, ratio_lookback_ms=500)
+    runtime.frames.extend(rows[:-24])
+    runtime.replay(limit=500)
+    runtime.frames.extend(rows[-24:])
+    calls = []
+    original = engine.evaluate_entry
+
+    def counted(*args, **kwargs):
+        calls.append(args[0][-1].timestamp_ms)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "evaluate_entry", counted)
+    updated = runtime.replay(limit=500)
+    assert 24 <= len(calls) < 50
+    assert updated["entry_signals"]
+    cold = BtcScalpRuntime(tmp_path / "cold.json", tmp_path / "cold")
+    cold.config = runtime.config
+    cold.frames.extend(rows)
+    assert updated == cold.replay(limit=500)
+    calls.clear()
+    runtime.config = cold.config = replace(runtime.config, reference_move_bps=100)
+    changed = runtime.replay(limit=500)
+    assert len(calls) == 500
+    assert changed == cold.replay(limit=500)
+    assert not changed["entry_signals"]
+    # Expanding the window adds older quotes that can change former results.
+    assert runtime.replay(limit=900) == cold.replay(limit=900)
+
+
 def test_binance_and_bybit_builders_fail_closed_on_book_gaps():
     binance = BinanceBookBuilder()
     binance.apply_snapshot(10, [[100, 1]], [[101, 1]])

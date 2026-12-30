@@ -1,4 +1,5 @@
 import asyncio
+import json
 import tempfile
 import threading
 import time
@@ -13,6 +14,30 @@ from backend.nominal_signal import nominal_premium
 
 
 class ExecutionRegressions(unittest.IsolatedAsyncioTestCase):
+    async def test_strategy_desk_is_a_small_read_only_daemon_snapshot(self):
+        burst = {"strategy_id": "release_hold_pool", "enabled": True, "positions": {"private": 1}}
+        pair = {"strategy_mode": "ou_quant", "enabled": True, "last_action": "RETRYING_TRANSIENT_ERROR"}
+        quant = {"enabled": False, "pending_order": {"private": 2}}
+        with patch.object(server.burst_gb_bot, "state", burst), \
+                patch.object(server.burst_gb_bot, "_last_scan_error", None), \
+                patch.object(server.lighter_pair_bot, "state", pair), \
+                patch.object(server.forecast_bot, "state", quant), \
+                patch.object(server.burst_gb_bot, "get_status", side_effect=AssertionError), \
+                patch.object(server.lighter_pair_bot, "public_state", side_effect=AssertionError), \
+                patch.object(server.forecast_bot, "public_state", side_effect=AssertionError):
+            response = await server.get_strategy_desk_status()
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertNotIn(b"private", response.body)
+            data = json.loads(response.body)
+            self.assertLess(abs(time.time() * 1000 - data["server_time_ms"]), 1000)
+            self.assertEqual(data["binance"], {"strategy": "release_hold_pool", "enabled": True, "attention": False})
+            self.assertTrue(data["pair"]["retrying"])
+            self.assertEqual(data["quant"], {"enabled": False, "attention": True})
+            burst.update(strategy_id="hold_frequency_retrace_one", enabled=False)
+            updated = json.loads((await server.get_strategy_desk_status()).body)
+            self.assertEqual(updated["binance"]["strategy"], "hold_frequency_retrace_one")
+            self.assertFalse(updated["binance"]["enabled"])
+
     async def asyncSetUp(self):
         server._verified_exits_cache = None
         server._verified_exits_cache_time = 0.0

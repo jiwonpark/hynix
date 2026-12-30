@@ -2783,6 +2783,34 @@ async def flatten_forecast_trader(request: Request) -> JSONResponse:
         return JSONResponse({"success": False, "error": str(error), "bot": forecast_bot.public_state()}, status_code=400)
 
 
+@app.get("/api/strategy-desk/status")
+async def get_strategy_desk_status() -> JSONResponse:
+    """Current daemon switches only. Never run a scan, replay or account read here."""
+    burst, pair, quant = burst_gb_bot.state, lighter_pair_bot.state, forecast_bot.state
+    mode = pair.get("strategy_mode", "grid")
+    return JSONResponse({
+        "server_time_ms": int(time.time() * 1000),
+        "binance": {
+            "strategy": burst.get("strategy_id"),
+            "enabled": burst.get("enabled"),
+            "attention": bool(burst.get("pending_order") or burst.get("reconcile_warnings")
+                              or burst_gb_bot._last_scan_error),
+        },
+        "pair": {
+            "strategy": mode,
+            "name": lighter_pair_bot.STRATEGY_NAMES.get(mode),
+            "enabled": pair.get("enabled"),
+            "attention": bool(pair.get("pending_execution") or pair.get("execution_blocked")),
+            "retrying": pair.get("last_action") == "RETRYING_TRANSIENT_ERROR",
+        },
+        "quant": {
+            "enabled": quant.get("enabled"),
+            "attention": bool(quant.get("pending_order") or quant.get("execution_blocked")
+                              or quant.get("recovery_required")),
+        },
+    }, headers={"Cache-Control": "no-store"})
+
+
 # ---- Burst HistGB (sz_r48_gb_percoin_cv, 5-coin Binance Futures) ----
 
 @app.get("/api/burst-gb/status")
