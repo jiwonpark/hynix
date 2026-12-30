@@ -63,13 +63,13 @@ def test_yearly_replay_artifacts_and_embedded_js_valid():
         assert wk in bundle["recs"]
         assert wk in bundle["dates"]
         rec = bundle["recs"][wk]
-        n_hr = len(rec["t"])
-        assert n_hr >= 8000
+        n_bars = len(rec["t"])
+        assert n_bars >= 2100
         for coin in ("BTC", "ETH", "SOL", "XRP", "BNB", "DOGE"):
             cp = rec["coins"][coin]
-            assert len(cp["c"]) == n_hr
-            assert len(cp["e50_4h"]) == n_hr
-            assert len(cp["e200_4h"]) == n_hr
+            assert len(cp["c"]) == n_bars
+            assert len(cp["e50_4h"]) == n_bars
+            assert len(cp["e200_4h"]) == n_bars
 
     # Verify annual equity matches summary table to within rounding precision (0.15pp)
     row_by_rule = {r["rule"]: r for r in sum_json}

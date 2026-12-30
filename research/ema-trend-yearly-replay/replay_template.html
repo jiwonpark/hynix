@@ -124,7 +124,7 @@
       </select>
     </label>
     <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkTri" checked /> PnL triangles</label>
-    <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkMA" checked /> MAs (4H EMA50/200 · 1h EMA12/48 · 7d)</label>
+    <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkMA" checked /> MAs (4H EMA50/200 · EMA12/48 · 7d)</label>
     <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkReb" checked /> Rebalance ticks</label>
     <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkZZ" checked /> ZigZag(2%) oracle</label>
     <label class="row" style="gap:4px;font-size:12px;color:#9db4ce"><input type="checkbox" id="chkCmp" checked /> Baseline (<code>BTC B&amp;H 1×</code>)</label>
@@ -364,7 +364,7 @@ function ensureWinUnpacked(raw, wk) {
       e200_4h: cp.e200_4h,
       e12: calcEMA(12),
       e48: calcEMA(48),
-      s168: calcSMA(168),
+      s168: calcSMA(42),
     };
     const odir = new Int8Array(n);
     for (const [d, a, b] of cp.zz) for (let i = a; i < b; i++) odir[i] = d;
@@ -483,13 +483,13 @@ function drawReplay() {
   const W = rect.width, H = rect.height; ctx.clearRect(0, 0, W, H);
 
   const t = DB.rec.t, cp = DB.rec.coins[S.coin], sc = cp.sc;
-  const st = DB.strats[S.strat].rec, wt = st.w[S.coin], legs = st.legs[S.coin] || [];
+  const st = DB.strats[S.strat].rec, wt = st.w[S.coin] || new Float64Array(t.length), legs = st.legs[S.coin] || [];
   const cmp = DB.strats[BENCH_KEY] ? DB.strats[BENCH_KEY].rec : null;
-  const step = 60;
+  const step = 240;
   const padL = 10, padR = 116, top = 36, bot = 26, gap = 8;
   const pW = W - padL - padR, pH = 324, aH = 74, eH = H - top - pH - aH - 2 * gap - bot;
   const yP = top, yA = yP + pH + gap, yE = yA + aH + gap;
-  const tL = S.tL, tR = S.tR, span = Math.max(60, tR - tL);
+  const tL = S.tL, tR = S.tR, span = Math.max(240, tR - tL);
   const xOf = m => padL + ((m - tL) / span) * pW, mOf = x => tL + ((x - padL) / pW) * span;
   const i0 = Math.max(0, Math.floor((tL - t[0]) / step) - 1), i1 = Math.min(t.length - 1, Math.ceil((tR - t[0]) / step) + 1);
   S.geom = { padL, pW, yP, pH, xOf, mOf };
@@ -576,7 +576,7 @@ function drawReplay() {
     ctx.restore();
   }
   {
-    const ms = (i1 - i0 + 1) > 3500 ? 4.2 : (i1 - i0 + 1) > 1200 ? 5.2 : 6.2;
+    const ms = (i1 - i0 + 1) > 1500 ? 4.5 : (i1 - i0 + 1) > 600 ? 5.2 : 6.2;
     ctx.save(); ctx.lineWidth = 1.1; ctx.strokeStyle = '#070e18';
     for (let li = 0; li < legs.length; li++) {
       const [d, ma, mb, p0, p1, pp, fp, cf, eq0, aw, reb, isOpen] = legs[li];
@@ -701,14 +701,14 @@ function drawReplay() {
   const spanTxt = spanD >= 2 ? `${spanD.toFixed(spanD < 10 ? 1 : 0)}d` : `${(span/60).toFixed(0)}h`;
   const rngPct = rawLo > 0 ? ((rawHi / rawLo - 1) * 100).toFixed(1) : '0';
   ctx.font = '10.5px system-ui'; ctx.fillStyle = '#9bb2cc'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  ctx.fillText(`${S.coin}USDT · 1h · ${spanTxt} · H/L +${rngPct}% (${fmtPx(rawLo, sc)}–${fmtPx(rawHi, sc)}) · hover = cursor-anchored % & time grid`, padL, 4);
+  ctx.fillText(`${S.coin}USDT · 4h · ${spanTxt} · H/L +${rngPct}% (${fmtPx(rawLo, sc)}–${fmtPx(rawHi, sc)}) · hover = cursor-anchored % & time grid`, padL, 4);
   if (S.showMA && cp.ma) {
     const hiIdx = hovering ? S.rHover : i1;
     const items = [
       [`4H EMA50 ${fmtPx(cp.ma.e50_4h[hiIdx], sc)}`, '#6fcffe'],
       [`4H EMA200 ${fmtPx(cp.ma.e200_4h[hiIdx], sc)}`, '#f5b041'],
-      [`1h EMA12 ${fmtPx(cp.ma.e12[hiIdx], sc)}`, '#ba8aff'],
-      [`1h EMA48 ${fmtPx(cp.ma.e48[hiIdx], sc)}`, '#ff9f66'],
+      [`4H EMA12 ${fmtPx(cp.ma.e12[hiIdx], sc)}`, '#ba8aff'],
+      [`4H EMA48 ${fmtPx(cp.ma.e48[hiIdx], sc)}`, '#ff9f66'],
       [`SMA7d ${fmtPx(cp.ma.s168[hiIdx], sc)}`, '#dce8f8'],
     ];
     let lx = padL; const ly = 19;
@@ -1143,7 +1143,7 @@ expCv.addEventListener('mousemove', e => {
   } else {
     const m = S.geom.mOf(x), t = DB.rec.t;
     const inX = (x >= S.geom.padL && x <= S.geom.padL + S.geom.pW);
-    S.rHover = inX ? Math.min(t.length - 1, Math.max(0, Math.round((m - t[0]) / 60))) : -1;
+    S.rHover = inX ? Math.min(t.length - 1, Math.max(0, Math.round((m - t[0]) / 240))) : -1;
     S.hLeg = -1;
     if (inX && S.showTri && y >= S.geom.yP && y <= S.geom.yP + S.geom.pH + 82) {
       const legs = DB.strats[S.strat].rec.legs[S.coin] || [];

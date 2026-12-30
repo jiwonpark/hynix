@@ -357,9 +357,9 @@ def load_all_coins() -> Dict[str, Any]:
         c1_list = b1[:, 5].tolist()
         c15_list = b15[:, 5].tolist()
 
-        ema50_4h = np.array(compute_ema(c4_list, 50), dtype=np.float64)
+        e50_4h = np.array(compute_ema(c4_list, 50), dtype=np.float64)
         ema200_4h = np.array(compute_ema(c4_list, 200), dtype=np.float64)
-        reg_4h = np.where(ema50_4h > ema200_4h, 1, -1).astype(np.int8)
+        reg_4h = np.where(e50_4h > ema200_4h, 1, -1).astype(np.int8)
         b4_dicts = [{"h": float(r[3]), "l": float(r[4]), "c": float(r[5])} for r in b4]
         adx_4h = np.array(compute_adx(b4_dicts, 14), dtype=np.float64)
         vol_4h_raw = compute_realized_vol_4h(c4_list, VOL_LOOKBACK_4H_BARS)
@@ -396,11 +396,6 @@ def load_all_coins() -> Dict[str, Any]:
         a_d1 = np.where(valid, d1[ix1_c], 0).astype(np.int8)
         raw_sig = np.where((a_d4 == 1) & (a_d1 == 1) & (d15 == 1), 1, np.where((a_d4 == -1) & (a_d1 == -1) & (d15 == -1), -1, 0)).astype(np.int8)
 
-        # Causal alignment of 4H EMA(50/200) onto 1h chart grid
-        ix4_1h = np.maximum(_align_causal_idx(c1_ms, c4_ms), 0)
-        e50_1h = ema50_4h[ix4_1h]
-        e200_1h = ema200_4h[ix4_1h]
-
         # Map 8h funding events onto the 15m bar whose (open_ms, close_ms] covers fundingTime
         fund_on_15m = np.zeros(len(o15_ms), dtype=np.float64)
         if len(fund_t) > 0:
@@ -411,15 +406,15 @@ def load_all_coins() -> Dict[str, Any]:
 
         per_coin[coin] = dict(
             o15=b15[:, 2], h15=b15[:, 3], l15=b15[:, 4], c15=b15[:, 5],
-            o1=b1[:, 2], h1=b1[:, 3], l1=b1[:, 4], c1=b1[:, 5],
-            e50_1h=e50_1h, e200_1h=e200_1h,
+            o4=b4[:, 2], h4=b4[:, 3], l4=b4[:, 4], c4=b4[:, 5],
+            e50_4h=e50_4h, e200_4h=ema200_4h,
             reg=a_reg, adx=a_adx, vol=a_vol, raw_sig=raw_sig,
             fund15=fund_on_15m,
         )
         print(f"  prepared {coin:4s}: raw_sig_bars={int(np.count_nonzero(raw_sig)):6d}, fund_events={int(np.count_nonzero(fund_on_15m)):5d}", flush=True)
 
     n15 = len(ref_open_15)
-    n1 = len(ref_open_1h)
+    o4_ms = np.load(CACHE_DIR / f"{COINS[0]}.npz")["b4"][:, 0].astype(np.int64)
     # Stack into contiguous [T, 6] matrices for fast simulation
     def _stack(key: str, dtype=np.float64) -> np.ndarray:
         return np.column_stack([per_coin[c][key] for c in COINS]).astype(dtype)
@@ -427,17 +422,17 @@ def load_all_coins() -> Dict[str, Any]:
     bundle = dict(
         o15_ms=ref_open_15,
         c15_ms=ref_close_15,
-        o1_ms=ref_open_1h,
+        o4_ms=o4_ms,
         o15=_stack("o15"), h15=_stack("h15"), l15=_stack("l15"), c15=_stack("c15"),
-        o1=_stack("o1"), h1=_stack("h1"), l1=_stack("l1"), c1=_stack("c1"),
-        e50_1h=_stack("e50_1h"), e200_1h=_stack("e200_1h"),
+        o4=_stack("o4"), h4=_stack("h4"), l4=_stack("l4"), c4=_stack("c4"),
+        e50_4h=_stack("e50_4h"), e200_4h=_stack("e200_4h"),
         reg=_stack("reg", np.int8),
         adx=_stack("adx"),
         vol=_stack("vol"),
         raw_sig=_stack("raw_sig", np.int8),
         fund15=_stack("fund15"),
     )
-    print(f"Prepared all {n_c} coins ({n15} 15m bars, {n1} 1h bars) in {time.time()-t0:.1f}s", flush=True)
+    print(f"Prepared all {n_c} coins ({n15} 15m bars, {len(o4_ms)} 4h bars) in {time.time()-t0:.1f}s", flush=True)
     return bundle
 
 
@@ -462,7 +457,6 @@ def simulate_year(
     n_slots = len(coin_indices)
     lev = float(spec.leverage)
     fee = float(fee_bps) / 10000.0
-    base_min = start_ms // 60000
 
     h15 = mkt["h15"]
     l15 = mkt["l15"]
@@ -480,11 +474,9 @@ def simulate_year(
         units = 1000.0 / p0
         eq_arr = units * c15[i_start:i_end, j]
         lo_arr = units * l15[i_start:i_end, j]
-        # Include initial 1,000 mark
         eq_full = np.r_[1000.0, eq_arr]
         pk_full = np.maximum.accumulate(eq_full)
         dd_intrabar = float(min(((lo_arr / pk_full[:-1]) - 1.0).min(), ((eq_arr / pk_full[1:]) - 1.0).min()) * 100.0)
-        # Daily marks (every 96 15m bars = 1 day)
         d_idx = np.arange(0, n_bars + 1, 96)
         if d_idx[-1] != n_bars:
             d_idx = np.r_[d_idx, n_bars]
@@ -498,12 +490,10 @@ def simulate_year(
         ret_pct = (end_eq / 1000.0 - 1.0) * 100.0
         rec = None
         if collect_hourly:
-            h_idx = np.arange(3, n_bars, 4)  # end of each 1h bar
+            h_idx = np.arange(15, n_bars, 16)  # end of each 4h bar
             eq_h = eq_arr[h_idx]
-            w_dict = {c: [0] * len(h_idx) for c in COINS}
-            w_dict[COINS[j]] = [1000] * len(h_idx)
-            legs_dict = {c: [] for c in COINS}
-            legs_dict[COINS[j]] = [[1, 0, int((c15_ms[i_end - 1] - start_ms) // 60000), round(p0, 6), round(float(c15[i_end - 1, j]), 6), round(end_eq - 1000.0, 2), 0.0, 0.0, 1000.0, 100.0, "BUY_HOLD", 1]]
+            w_dict = {COINS[j]: [1000] * len(h_idx)}
+            legs_dict = {COINS[j]: [[1, 0, int((c15_ms[i_end - 1] - start_ms) // 60000), round(p0, 6), round(float(c15[i_end - 1, j]), 6), round(end_eq - 1000.0, 2), 0.0, 0.0, 1000.0, 100.0, "BUY_HOLD", 1]]}
             rec = dict(
                 eq=[int(round(v * 10)) for v in eq_h],
                 w=w_dict,
@@ -539,7 +529,7 @@ def simulate_year(
     max_dd_pct = 0.0
     liq_count = 0
     total_turnover = 0.0
-    total_gross_pnl = 0.0  # price + funding before fees
+    total_gross_pnl = 0.0
     total_entries = 0
     closed_trades = 0
     hold_ms_sum = 0
@@ -548,7 +538,6 @@ def simulate_year(
     max_gross = 0.0
     leg_rets: List[float] = []
 
-    # Per-coin state arrays (indexed by slot 0..5)
     pos_dir = [0] * 6
     entry_px = [0.0] * 6
     entry_ts = [0] * 6
@@ -564,7 +553,7 @@ def simulate_year(
     leg_eq0 = [1000.0] * 6
     leg_wt_sum = [0.0] * 6
     leg_wt_cnt = [0] * 6
-    legs_by_coin: Dict[str, List[List[Any]]] = {c: [] for c in COINS}
+    legs_by_coin: Dict[str, List[List[Any]]] = {c: [] for c in spec.coins}
 
     liq_move_single = (0.90 / lev) if (lev > 1.0 and n_slots == 1) else None
     n_days = (n_bars + 95) // 96
@@ -575,10 +564,10 @@ def simulate_year(
     px_d[0] = mkt["o15"][i_start]
     day_ptr = 1
 
-    n_hours = n_bars // 4
-    eq_h = np.zeros(n_hours, dtype=np.float64) if collect_hourly else None
-    gr_h = np.zeros(n_hours, dtype=np.float64) if collect_hourly else None
-    w_h = np.zeros((n_hours, 6), dtype=np.float64) if collect_hourly else None
+    n_4h = n_bars // 16
+    eq_h = np.zeros(n_4h, dtype=np.float64) if collect_hourly else None
+    gr_h = np.zeros(n_4h, dtype=np.float64) if collect_hourly else None
+    w_h = np.zeros((n_4h, 6), dtype=np.float64) if collect_hourly else None
     hr_ptr = 0
 
     for step_i in range(n_bars):
@@ -608,7 +597,6 @@ def simulate_year(
                     worst_mtm += pos_dir[j] * units[j] * (adv_px - entry_px[j])
                     active_margin += notional[j] / lev
             if any_open and worst_mtm <= 0.10 * active_margin:
-                # Full cross-margin liquidation
                 liq_count += 1
                 for j in coin_indices:
                     if pos_dir[j] != 0:
@@ -721,7 +709,6 @@ def simulate_year(
                 be_armed[j] = False
 
         # 4. Evaluate flat entries using position-independent signal
-        # Compute live portfolio equity before opening new slots on this bar
         live_eq_pre = cash_eq
         for j in coin_indices:
             if pos_dir[j] != 0:
@@ -798,8 +785,8 @@ def simulate_year(
         if peak_eq > 0.0:
             max_dd_pct = min(max_dd_pct, (mtm_eq / peak_eq - 1.0) * 100.0)
 
-        # Record hourly point (end of every 4th 15m bar)
-        if collect_hourly and (step_i % 4 == 3) and hr_ptr < n_hours:
+        # Record 4h chart point (end of every 16th 15m bar)
+        if collect_hourly and (step_i % 16 == 15) and hr_ptr < n_4h:
             eq_h[hr_ptr] = mtm_eq
             gr_h[hr_ptr] = bar_gross
             if mtm_eq > 1e-6:
@@ -860,7 +847,7 @@ def simulate_year(
         w_h = w_h[:hr_ptr]
         rec = dict(
             eq=[int(round(float(v) * 10)) for v in eq_h],
-            w={c: [int(round(float(v) * 1000)) for v in w_h[:, j]] for j, c in enumerate(COINS)},
+            w={c: [int(round(float(v) * 1000)) for v in w_h[:, COINS.index(c)]] for c in spec.coins},
             gr=[int(round(float(v) * 100)) for v in gr_h],
             legs=legs_by_coin,
             net=round(ret_pct, 2),
@@ -890,27 +877,27 @@ def simulate_year(
 
 
 def pack_year_candles(mkt: Dict[str, Any], start_ms: int, end_ms: int) -> Dict[str, Any]:
-    """Pack hourly OHLC + pre-warmup + causal 4H EMA(50/200) + ZigZag(2%) for one year."""
-    o1_ms = mkt["o1_ms"]
-    i0 = int(np.searchsorted(o1_ms, start_ms, side="left"))
-    i1 = int(np.searchsorted(o1_ms, end_ms, side="left"))
+    """Pack exact 4h OHLC + pre-warmup + causal 4H EMA(50/200) + ZigZag(2%) for one year."""
+    o4_ms = mkt["o4_ms"]
+    i0 = int(np.searchsorted(o4_ms, start_ms, side="left"))
+    i1 = int(np.searchsorted(o4_ms, end_ms, side="left"))
     base_min = start_ms // 60000
-    t_rel = [int((int(o1_ms[i]) + 3600000 - start_ms) // 60000) for i in range(i0, i1)]
+    t_rel = [int((int(o4_ms[i]) + 4 * 3600000 - start_ms) // 60000) for i in range(i0, i1)]
     coins_pack: Dict[str, Any] = {}
-    pre0 = max(0, i0 - 168)
+    pre0 = max(0, i0 - 48)
     for j, c in enumerate(COINS):
         sc = SCALES[c]
-        cc = mkt["c1"][i0:i1, j]
+        cc = mkt["c4"][i0:i1, j]
         zz = _zigzag_2pct(cc, 0.02)
         coins_pack[c] = dict(
             sc=sc,
-            pre=[int(round(float(v) * sc)) for v in mkt["c1"][pre0:i0, j]],
-            o=[int(round(float(v) * sc)) for v in mkt["o1"][i0:i1, j]],
-            h=[int(round(float(v) * sc)) for v in mkt["h1"][i0:i1, j]],
-            l=[int(round(float(v) * sc)) for v in mkt["l1"][i0:i1, j]],
+            pre=[int(round(float(v) * sc)) for v in mkt["c4"][pre0:i0, j]],
+            o=[int(round(float(v) * sc)) for v in mkt["o4"][i0:i1, j]],
+            h=[int(round(float(v) * sc)) for v in mkt["h4"][i0:i1, j]],
+            l=[int(round(float(v) * sc)) for v in mkt["l4"][i0:i1, j]],
             c=[int(round(float(v) * sc)) for v in cc],
-            e50_4h=[int(round(float(v) * sc)) for v in mkt["e50_1h"][i0:i1, j]],
-            e200_4h=[int(round(float(v) * sc)) for v in mkt["e200_1h"][i0:i1, j]],
+            e50_4h=[int(round(float(v) * sc)) for v in mkt["e50_4h"][i0:i1, j]],
+            e200_4h=[int(round(float(v) * sc)) for v in mkt["e200_4h"][i0:i1, j]],
             zz=[[d, a, b, int(round(p0 * sc)), int(round(p1 * sc))] for d, a, b, p0, p1 in zz],
         )
     return dict(base_min=base_min, t=t_rel, coins=coins_pack)
