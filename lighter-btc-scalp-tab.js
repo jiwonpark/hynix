@@ -18,7 +18,8 @@
   "use strict";
 
   const REFRESH_MS = 10_000;
-  const API = "/api/lighter-btc-research";
+  const deployPrefix = String(root.location?.pathname || "").startsWith("/skhynix/") ? "/skhynix" : "";
+  const API = `${deployPrefix}/api/lighter-btc-research`;
 
   function number(value) {
     if (value === null || value === undefined || value === "" || typeof value === "boolean") return null;
