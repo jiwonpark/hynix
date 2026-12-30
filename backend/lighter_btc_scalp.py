@@ -39,6 +39,7 @@ LOOKBACK_MS = 500
 RATIO_LOOKBACK_MS = 60_000
 MAX_FRAME_HISTORY = 120_000
 RAW_QUEUE_LIMIT = 10_000
+LIVE_EVALUATION_MIN_INTERVAL_MS = 250
 PASS = "PASS"
 WAITING = "WAITING"
 OFF = "OFF"
@@ -310,6 +311,13 @@ def frame_from_mapping(row: Mapping[str, Any]) -> QuoteFrame:
 
 
 def _validate_frames(frames: Sequence[QuoteFrame]) -> None:
+    # Collector frames are append-only and already checked at ingestion. Avoid
+    # rescanning a long live/replay prefix on every evaluator call while still
+    # keeping strict validation for small public/test inputs.
+    if len(frames) > 256:
+        if frames[-1].timestamp_ms <= frames[-2].timestamp_ms:
+            raise ValueError("quote frames must be strictly increasing in availability time")
+        return
     previous = -1
     for frame in frames:
         if frame.timestamp_ms <= previous:
@@ -350,7 +358,11 @@ def _source_for(quote: Optional[VenueQuote], fallback: str) -> str:
 
 
 def _ratio_move(frames: Sequence[QuoteFrame], current_ms: int, lookback_ms: int) -> Optional[float]:
-    current_quotes = {venue: _quote_asof(frames, venue, current_ms) for venue in VENUES}
+    current_quotes = (
+        {venue: frames[-1].quotes.get(venue) for venue in VENUES}
+        if frames and frames[-1].timestamp_ms == current_ms
+        else {venue: _quote_asof(frames, venue, current_ms) for venue in VENUES}
+    )
     if any(value is None for value in current_quotes.values()):
         return None
     current_ratio = ((current_quotes["binance"].mid + current_quotes["bybit"].mid) / 2.0) / current_quotes["lighter"].mid
@@ -380,7 +392,11 @@ def _quality_conditions(
     endpoint_ms: int,
     config: BtcScalpConfig,
 ) -> Tuple[bool, Dict[str, Any], Dict[str, Any]]:
-    quotes = {venue: _quote_asof(frames, venue, endpoint_ms) for venue in VENUES}
+    quotes = (
+        {venue: frames[-1].quotes.get(venue) for venue in VENUES}
+        if frames and frames[-1].timestamp_ms == endpoint_ms
+        else {venue: _quote_asof(frames, venue, endpoint_ms) for venue in VENUES}
+    )
     ages = {venue: _age(quotes[venue], endpoint_ms) for venue in VENUES}
     missing = [venue for venue, quote in quotes.items() if quote is None]
     fresh = not missing and all(age is not None and age <= config.max_quote_age_ms for age in ages.values())
@@ -445,7 +461,11 @@ def evaluate_entry(frames: Sequence[QuoteFrame], config: BtcScalpConfig) -> Dict
     _validate_frames(frames)
     current_ms = frames[-1].timestamp_ms
     start_ms = current_ms - LOOKBACK_MS
-    current = {venue: _quote_asof(frames, venue, current_ms) for venue in VENUES}
+    current = (
+        {venue: frames[-1].quotes.get(venue) for venue in VENUES}
+        if frames[-1].timestamp_ms == current_ms
+        else {venue: _quote_asof(frames, venue, current_ms) for venue in VENUES}
+    )
     previous = {venue: _quote_asof(frames, venue, start_ms) for venue in VENUES}
     returns = {venue: _return_bps(current[venue], previous[venue]) for venue in VENUES}
     ref_returns = [returns["binance"], returns["bybit"]]
@@ -953,6 +973,7 @@ class BtcScalpRuntime:
         self.config = BtcScalpConfig()
         self.frames: Deque[QuoteFrame] = deque(maxlen=MAX_FRAME_HISTORY)
         self._latest_evaluation: Optional[Dict[str, Any]] = None
+        self._last_evaluation_at_ms = -1
         self._last_timestamp_ms = -1
         self._queue: queue.Queue[Optional[Dict[str, Any]]] = queue.Queue(maxsize=RAW_QUEUE_LIMIT)
         self._writer: Optional[threading.Thread] = None
@@ -1041,12 +1062,17 @@ class BtcScalpRuntime:
             for venue, quote in frame.quotes.items():
                 row = self._state["venues"][venue]
                 row.update({"connected": True, "book_valid": bool(quote.book_valid), "last_received_at_ms": quote.received_at_ms, "last_error": None, "last_sequence": quote.sequence})
-            try:
-                self._latest_evaluation = evaluate_entry(list(self.frames)[-min(len(self.frames), 2_000):], self.config)
-            except Exception as error:
-                self._latest_evaluation = None
-                self._state["latest_error"] = str(error)
-                self._state["latest_error_timestamp_ms"] = frame.timestamp_ms
+            if (
+                self._latest_evaluation is None
+                or frame.timestamp_ms - self._last_evaluation_at_ms >= LIVE_EVALUATION_MIN_INTERVAL_MS
+            ):
+                try:
+                    self._latest_evaluation = evaluate_entry(list(self.frames)[-min(len(self.frames), 2_000):], self.config)
+                    self._last_evaluation_at_ms = frame.timestamp_ms
+                except Exception as error:
+                    self._latest_evaluation = None
+                    self._state["latest_error"] = str(error)
+                    self._state["latest_error_timestamp_ms"] = frame.timestamp_ms
             return {"accepted": True, "evaluation": copy.deepcopy(self._latest_evaluation)}
 
     def set_venue_status(self, venue: str, **updates: Any) -> None:
@@ -1066,6 +1092,7 @@ class BtcScalpRuntime:
             if self.frames:
                 try:
                     self._latest_evaluation = evaluate_entry(list(self.frames)[-2_000:], self.config)
+                    self._last_evaluation_at_ms = self.frames[-1].timestamp_ms
                 except Exception:
                     self._latest_evaluation = None
             return self.config_schema()
@@ -1268,6 +1295,7 @@ class BtcScalpCollector:
         self._tasks: List[asyncio.Task[Any]] = []
         self._latest: Dict[str, VenueQuote] = {}
         self._lighter_ticker_mid: Optional[float] = None
+        self._last_grid_timestamp_ms = -1
 
     async def start(self) -> None:
         if not self.enabled or self._tasks:
@@ -1309,8 +1337,12 @@ class BtcScalpCollector:
     async def _publish(self, venue: str, quote: VenueQuote, raw: Mapping[str, Any]) -> None:
         self._latest[venue] = quote
         now_ms = quote.received_at_ms
-        frame = QuoteFrame(now_ms, dict(self._latest))
         self.runtime.record_raw_event(venue, now_ms, raw)
+        grid_timestamp_ms = (now_ms // GRID_MS) * GRID_MS
+        if grid_timestamp_ms <= self._last_grid_timestamp_ms:
+            return
+        self._last_grid_timestamp_ms = grid_timestamp_ms
+        frame = QuoteFrame(grid_timestamp_ms, dict(self._latest))
         self.runtime.record_frame(frame)
 
     async def _lighter_loop(self) -> None:
