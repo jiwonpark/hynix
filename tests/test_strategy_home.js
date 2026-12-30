@@ -34,7 +34,8 @@ assert.match(terminal, /if \(!strategyView\) localStorage.setItem\("skhynix_acti
 for (const route of routes.slice(slugs.length)) assert.match(read(route.split("?")[0]), /strategies\.html/);
 assert.doesNotMatch(html, /localStorage|<iframe|127\.0\.0\.1/);
 assert.deepEqual([...html.matchAll(/fetch\("([^"]+)"/g)].map(m=>m[1]), ["./api/strategy-desk/status"]);
-assert.ok(routes.includes("hold-replay.html") && routes.includes("confirmed-turns-replay.html"));
+assert.ok(routes.includes("hold-replay.html?year=2026") && routes.includes("confirmed-turns-replay.html"));
+assert.match(html, /Monthly overlay · 43 complete months/);
 assert.equal(read("hold-replay.html"), read("confirmed-turns-replay.html"));
 
 async function switches() {

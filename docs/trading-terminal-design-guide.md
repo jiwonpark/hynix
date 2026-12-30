@@ -253,6 +253,16 @@ Preserve the dated correction evidence in
 `docs/tab11-eth-validation-2026-11-27.md`.
 
 
+## Hold yearly replay
+
+Use [Hold · All idle hours](https://control.jiwonova.com/skhynix/hold-replay.html?year=2026#monthly)
+as the reference for Hold's historical views. Keep the year table, clickable
+monthly return bands, overlaid daily equity paths, and KST calendar connected
+to the same candles, moving averages, entry signals, position P&L, portfolio
+equity, adverse drawdown and trade ledger. Preserve the coin and selected month
+on reload. Keep partial periods explicit and compare complete months only.
+Changes to other strategies' replays remain separate.
+
 # Account, chart, and time verification
 
 These are mandatory basic checks for every affected trading tab after deployment,

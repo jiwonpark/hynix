@@ -49,6 +49,29 @@
     tr:hover,tr.selected { background:#163246 }
     .up { color:#64dec1 }
     .down,#error { color:#ff858e }
+    .month-link { color:#8df2d7; border-color:#346e67 }
+    #monthHeading { display:flex; gap:6px 14px; justify-content:space-between; align-items:baseline; flex-wrap:wrap }
+    #monthHeading h2 { margin-top:6px }
+    #monthHeading label,#monthNote { font-size:12px; color:#abc2d4 }
+    #monthNote { min-height:18px; margin:0 0 4px }
+    #monthNote a { border:0; padding:0; background:none; color:#8df2d7 }
+    #monthly { scroll-margin:12px; margin-top:18px; padding:8px clamp(10px,1.4vw,22px) 12px; background:#101f2e; border:1px solid #2a4052; border-radius:10px }
+    #curves { display:block; width:100%; height:clamp(225px,30vh,345px); touch-action:pan-y }
+    #curves text { font:11px -apple-system,BlinkMacSystemFont,sans-serif; fill:#a4bfcb }
+    #curveLegend { display:grid; grid-template-columns:repeat(auto-fit,minmax(80px,1fr)); gap:4px }
+    #curveLegend button { display:flex; flex-direction:column; gap:2px; padding:4px 8px; font-size:12px; text-align:left; border-top:2px solid var(--trace) }
+    #curveLegend button:is(:hover,:focus-visible,[aria-pressed=true]) { background:#223e54; border-color:var(--trace) }
+    #calendar { overflow:auto }
+    #calendar th,#calendar td { text-align:center; padding:3px; font-size:12px }
+    #calendar th:first-child { position:sticky; left:0 }
+    #calendar a { display:block; font-weight:600; color:inherit; padding:6px 4px; border-color:transparent }
+    #calendar a:is(:hover,:focus-visible,[aria-current]) { border-color:#dbf0ff }
+    #calendar small:not([hidden]) { display:block; color:#b3c7db; font-size:11px; font-weight:400 }
+    #calendar .empty { color:#70879a }
+    #calendarNote { margin:8px 0 0 }
+    @media(min-width:651px) and (max-width:1040px) {
+      #curveLegend { grid-template-columns:repeat(6,minmax(0,1fr)) }
+    }
     @media(max-width:650px) {
       .ranges { margin:0 } .tools { gap:8px }
       .annual :is(th,td) { padding:5px 8px }
@@ -57,7 +80,8 @@
   </style>
 </head>
 <body>
-  <nav><a href="strategies.html">← Strategies</a>HYPERION &nbsp; / &nbsp; YEARLY REPLAY
+  <nav><a href="strategies.html?v=20261230-months">← Strategies</a>HYPERION &nbsp; / &nbsp; YEARLY REPLAY
+    <a class="hold month-link" href="#monthly">Monthly overlay ↓</a>
     <a id="compare"><span class="hold">Confirmed turns · shared →</span><span class="turns">Hold · All idle hours →</span></a>
   </nav>
   <h1 class="hold">Hold · All idle hours</h1>
@@ -87,11 +111,30 @@
       <label><input type="checkbox" id="averages" checked> MA 7 / 24 / 60</label>
       <label><input type="checkbox" id="calls" checked> Entry signals</label>
       <label><input type="checkbox" id="triangles" checked> Position P&amp;L</label>
+      <label class="hold"><input type="checkbox" id="bands" checked> Monthly overlay</label>
+      <label class="hold"><input type="checkbox" id="risk" checked disabled> Drawdown</label>
       <div class="ranges"><button data-days="7">7D</button><button data-days="30">30D</button><button data-days="90">90D</button><button data-days="all">Fit year</button></div>
     </div>
     <div id="quote" aria-live="off"></div>
+    <div id="monthNote" class="hold"></div>
     <div id="chart" aria-label="Hourly candles, moving averages and shared portfolio equity"></div>
     <p>1h closes · KST · <span class="up">▲ Long</span> and <span class="down">▼ short</span> signals<span class="turns">, hollow for supplemental calls</span>. Shaded triangles show simulated positions by net profit or loss. The blue line tracks the combined equity of all six coins in USDT.</p>
+    <section id="monthly" class="hold" aria-label="Monthly overlay">
+      <p id="monthStatus" role="status">Loading archived monthly returns…</p>
+      <div id="analysis" hidden>
+        <div id="monthHeading">
+          <h2>Monthly overlay · <span id="curveYear"></span></h2>
+          <label><input type="checkbox" id="benchmark" checked> Show HistGB benchmark in table</label>
+        </div>
+        <p id="monthSummary"></p>
+        <svg id="curves" role="img" aria-label="Daily cumulative portfolio returns from the start of each complete KST month"></svg>
+        <div id="curveLegend"></div>
+        <h2>Monthly returns · 2023–2026</h2>
+        <p id="calendarSummary"></p>
+        <div id="calendar"></div>
+        <p id="calendarNote">Each return uses the combined equity of all six coins after fees and funding. The second line shows the original five-coin HistGB research benchmark. Dashes mark incomplete or unavailable months.</p>
+      </div>
+    </section>
     <h2 id="title"></h2>
     <p id="tally"></p>
     <div class="ledger">
@@ -103,6 +146,6 @@
     <p>Open positions use the final mark. Returns use total entry notional. Fill timestamps use the original five-minute simulation clock.</p>
   </main>
   <script src="lightweight-charts.standalone.production.js?v=4.2.3"></script>
-  <script src="confirmed-turns-replay.js?v=20261230-yearly"></script>
+  <script src="confirmed-turns-replay.js?v=20261230-months"></script>
 </body>
 </html>

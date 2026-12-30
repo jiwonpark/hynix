@@ -50,7 +50,7 @@ function showYears(periods) {
   document.querySelector(".annual").hidden = false;
 }
 
-function render(data) {
+function render(data, monthly) {
   const coin = $("coin");
   for (const name of Object.keys(data.coins)) coin.add(new Option(name, name));
   coin.value = Object.hasOwn(data.coins, requestedCoin) ? requestedCoin : "ETH";
@@ -75,11 +75,12 @@ function render(data) {
   const timestamp = offset => data.start * 60 + offset * 300;
   const at = index => timestamp(data.first + 12 * index);
   // The 2023 end mark coincides with its last bar. Other periods include a partial final hour.
-  equity.setData(data.equity.map((value,i) => ({
+  const marks = data.equity.map((value,i) => ({
     time:i === 0 ? timestamp(0) : i === data.equity.length-1 ? data.end * 60 : at(i-1), value
-  })));
+  }));
+  equity.setData(marks);
 
-  let asset, precision, selected, latest;
+  let asset, precision, selected, latest, overlay;
   // Draw in series coordinates, including fractional hours for the simulated fills.
   // The chart repaints primitives on both horizontal and vertical scale changes.
   function draw(ctx) {
@@ -155,6 +156,7 @@ function render(data) {
       if (point) cells.push('<span style="color:'+colors[i]+'">MA'+spans[i]+' '+fmt(point.value,precision)+'</span>');
     });
     cells.push("Equity at close " + fmt(data.equity[index+1]));
+    if (overlay && $("risk").checked) cells.push('<span class="down">DD ' + fmt(overlay.risk[index]) + '%</span>');
     $("quote").innerHTML = cells.join(" &nbsp; ");
   }
   chart.subscribeCrosshairMove(event => quote(event.seriesData.get(price) || latest));
@@ -172,6 +174,24 @@ function render(data) {
       button.setAttribute("aria-pressed", String(!!range && Math.abs(range.from-start)<1 && Math.abs(range.to-end)<1));
     }
   });
+
+  function showLedger(month) {
+    const a = month ? marks[month.a].time : -Infinity;
+    const b = month ? marks[month.b].time : Infinity;
+    let count = 0;
+    for (const row of $("positions").rows) {
+      const [open,exit] = asset.trades[Number(row.dataset.index)];
+      row.hidden = timestamp(open) >= b || timestamp(exit) < a;
+      if (!row.hidden) count++;
+    }
+    $("title").textContent = coin.value + " · " + count + " simulated positions" +
+      (month ? " active in " + month.key : "");
+    $("tally").textContent = month
+      ? "Rows show the full position result within this replay period. The chart measures portfolio equity changes during the selected month."
+      : asset.entry_signals.length + " independent entry signals · " + asset.fills +
+        " simulated fills · Net " + fmt(asset.net) + " USDT";
+    document.querySelector(".ledger").scrollTop = 0;
+  }
 
   function switchCoin() {
     updateLinks(coin.value);
@@ -196,13 +216,11 @@ function render(data) {
     });
     if (range && range.to > range.from) scale.setVisibleLogicalRange(range);
     quote(latest);
-    $("title").textContent = coin.value + " · " + asset.trades.length + " simulated positions";
-    $("tally").textContent = asset.entry_signals.length + " independent entry signals · " + asset.fills +
-      " simulated fills · Net " + fmt(asset.net) + " USDT";
     const body = $("positions");
     body.replaceChildren();
     asset.trades.forEach(([open,exit,dir,p,q,qty,fees,funding,net,pct,count,marked],i) => {
       const row = body.insertRow(0);
+      row.dataset.index = i;
       const focus = document.createElement("button");
       focus.textContent = asset.trades[i][14] ? "Carried in · " + kst(timestamp(open)) : kst(timestamp(open));
       row.insertCell().append(focus);
@@ -221,14 +239,20 @@ function render(data) {
         $("chart").scrollIntoView({block:"center"});
       };
     });
-    document.querySelector(".ledger").scrollTop = 0;
+    showLedger(overlay?.focusedMonth());
   }
 
   switchCoin();
   setDays("all");
+  if (monthly) {
+    overlay = monthly.module.mount({chart,price,marks,year,coin,query,archive:monthly.archive,showLedger});
+    $("risk").addEventListener("change", () => quote(latest));
+    quote(latest);
+  }
   coin.onchange = () => {
     switchCoin();
-    history.replaceState(null, "", query(year, coin.value));
+    if (overlay) overlay.updateLinks();
+    else history.replaceState(null, "", query(year, coin.value));
   };
 }
 
@@ -241,9 +265,16 @@ async function load() {
       if (!response.ok) throw new Error("HTTP " + response.status);
       return response.json();
     }
-    const [periods,archive] = await Promise.all([
+    const [periods,archive,monthly] = await Promise.all([
       read("burst-years.json").then(index => { showYears(index[strategy]); return index[strategy]; }),
-      read(year === "2026" ? strategy+"-360.json" : "burst-"+year+".json")
+      read(year === "2026" ? strategy+"-360.json" : "burst-"+year+".json"),
+      isHold ? Promise.all([import("./hold-monthly.js?v=20261230-months"),read("hold-monthly.json")])
+        .then(([module,archive]) => ({module,archive}))
+        .catch(() => {
+          $("monthStatus").innerHTML = 'Monthly data unavailable. <a href="">Retry</a>';
+          for (const id of ["bands","risk"]) $(id).closest("label").hidden = true;
+          return null;
+        }) : null
     ]);
     const data = year === "2026" ? archive : archive[strategy];
     if (year !== "2026") {
@@ -253,7 +284,7 @@ async function load() {
     if (data.start !== period.start || data.end !== period.end || data.stop !== period.stop ||
         data.equity[0] !== period.initial) throw new Error("Replay period mismatch");
     document.querySelector("main").hidden = false;
-    render(data);
+    render(data, monthly);
   } catch (error) {
     document.querySelector("main").hidden = true;
     $("error").hidden = false;
