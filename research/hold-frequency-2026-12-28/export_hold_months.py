@@ -1,4 +1,4 @@
-"""Build Hold's daily paths and risk strip from the same frozen base case as export_turns.py."""
+"""Build daily paths and risk strips from the frozen hourly base cases."""
 from datetime import datetime, timezone, timedelta
 import csv
 import gzip
@@ -19,12 +19,19 @@ def export():
     with urlopen("http://127.0.0.1:60192/catalog", timeout=90) as response:
         content = response.read()
         catalog = json.loads(gzip.decompress(content) if response.headers.get("Content-Encoding") == "gzip" else content)
-    strategy = STRATEGIES["hold"]
-    hold, proxy = (catalog["items"][i] for i in (strategy, 0))
-    assert (hold["rule"], proxy["rule"]) == ("release_hold_pool", "gb_check_5")
+    for slug, strategy in STRATEGIES.items():
+        export_strategy(catalog, slug, strategy)
+
+
+def export_strategy(catalog, slug, strategy):
+    current, proxy = (catalog["items"][i] for i in (strategy, 0))
+    assert current["rule"] == {"hold": "release_hold_pool", "confirmed-turns": "hold_frequency_retrace_one",
+                               "histgb": "gb_check_5"}[slug]
+    assert proxy["rule"] == "gb_check_5"
+    column = "retrace_one" if slug == "confirmed-turns" else "hold"
     with Path(__file__).with_name("all-months.csv").open() as source:
-        published = {row["month"]: float(row["hold"]) for row in csv.DictReader(source)}
-    periods = json.loads((ROOT / "burst-years.json").read_text())["hold"]
+        published = {row["month"]: float(row[column]) for row in csv.DictReader(source)}
+    periods = json.loads((ROOT / "burst-years.json").read_text())[slug]
     months, risk = {}, {}
     for w, name in enumerate(catalog["windows"]):
         row = read_chart(strategy, w, 0)
@@ -42,12 +49,14 @@ def export():
             assert 0 < begin < stop < len(row["equity"]) - 1
             series = row["equity"][begin:stop+1:24]
             key = start[:7]
-            net = hold["tests"][0]["ret"][i]
+            net = current["tests"][0]["ret"][i]
             benchmark = proxy["tests"][0]["ret"][i]
-            assert abs(net - published[key]) < .000001
+            if slug != "histgb":
+                assert abs(net - published[key]) < .000001
             assert abs(net - 100*(series[-1]/series[0]-1)) < .00001
             assert abs(benchmark - 100*(row["reference"][stop]/row["reference"][begin]-1)) < .00001
-            months[key] = dict(daily=series, net=net, benchmark=benchmark)
+            # Use Hold for the proxy's own comparison to avoid comparing it to itself.
+            months[key] = dict(daily=series, net=net, benchmark=published[key] if slug == "histgb" else benchmark)
         for year, p in periods.items():
             if not row["start"] <= p["start"] < p["end"] <= row["end"]:
                 continue
@@ -60,7 +69,7 @@ def export():
             # corresponding equity mark. Do not reset the peak at New Year.
             risk[year] = [round(x*100) for x in samples]
     assert months.keys() == published.keys() and risk.keys() == periods.keys()
-    write("hold-monthly", dict(months=months, riskBps=risk))
+    write(f"{slug}-monthly", dict(months=months, riskBps=risk))
 
 
 if __name__ == "__main__":

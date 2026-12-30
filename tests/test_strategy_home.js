@@ -6,8 +6,8 @@ const read = file => fs.readFileSync(path.join(__dirname, "..", file), "utf8");
 const html = read("strategies.html");
 const terminal = read("index.html");
 const routes = [...html.matchAll(/<a [^>]*href="([^"]+)"/g)].map(m => m[1]);
-assert.equal(routes.length, 11);
-assert.equal(new Set(routes).size, 11);
+assert.equal(routes.length, 12);
+assert.equal(new Set(routes).size, 12);
 const config = terminal.match(/<script>([^]*?const strategyView = [^]*?)<\/script>/)[1];
 const restore = terminal.match(/\/\/ Restore saved tab on load([^]*?)\$\("refresh"\)/)[1];
 function open(search) {
@@ -36,7 +36,7 @@ assert.match(terminal, /if \(!strategyView\) localStorage.setItem\("skhynix_acti
 const linksIn = nav => [...nav.matchAll(/<a [^>]*href="([^"]+)"/g)].map(m=>m[1]);
 const groups = [...html.matchAll(/<nav class="paired [^"]+"[^>]*>([^]*?)<\/nav>/g)].map(m=>linksIn(m[1]));
 assert.deepEqual(groups, [
-  ["./?desk=hold","hold-replay.html?year=2026","confirmed-turns-replay.html"],
+  ["./?desk=hold",...["hold","confirmed-turns","histgb"].map(key=>"binance-hourly-replay.html?strategy="+key)],
   ["./?desk=ema-trend","ema-trend-yearly-replay.html?from=strategies"],
   ["./?desk=quant-4h","forecast-trader-yearly-replay.html?from=strategies"]
 ]);
@@ -44,9 +44,15 @@ const other = html.match(/<nav class="others"[^>]*>([^]*?)<\/nav>/)[1];
 assert.deepEqual(linksIn(other),["./?desk=lighter-ou","./?desk=btc-scalping","./?desk=kimchi-squeeze","./?desk=perp-arb"]);
 for (const route of groups.flatMap(group => group.slice(1))) assert.match(read(route.split("?")[0]), /strategies\.html/);
 assert.doesNotMatch(html, /localStorage|<iframe|127\.0\.0\.1/);
-assert.deepEqual([...html.matchAll(/fetch\("([^"]+)"/g)].map(m=>m[1]), ["./api/strategy-desk/status"]);
+const sharedStatus=read("hourly-status.js");
+assert.deepEqual([...sharedStatus.matchAll(/fetch\("([^"]+)"/g)].map(m=>m[1]), ["./api/strategy-desk/status"]);
 assert.match(html, /Monthly overlay · 43 complete months/);
-assert.equal(read("hold-replay.html"), read("confirmed-turns-replay.html"));
+const unified=read("binance-hourly-replay.html");
+for(const alias of ["hold-replay.html","confirmed-turns-replay.html"]) assert.equal(read(alias),unified);
+for(const key of ["hold","confirmed-turns","histgb"]) {
+  for(const source of [html,unified]) assert.ok(source.includes('id="live-'+key+'" hidden'));
+  assert.ok(unified.includes('data-strategy="'+key+'"'));
+}
 
 async function switches() {
   const nodes = {};
@@ -55,28 +61,45 @@ async function switches() {
     pair:{strategy:"ou_quant",enabled:true,retrying:true},
     quant:{enabled:false}, server_time_ms:Date.now()
   };
+  let expiry;
   const env = {
     document:{getElementById:id=>nodes[id] ??= {dataset:{}},addEventListener(){}},
     window:{addEventListener(){}}, time:{format:()=>"10:00:00"}, setInterval(){},
-    setTimeout,clearTimeout,AbortController,fetch:async()=>({ok:true,json:async()=>data})
+    setTimeout:(fn,ms)=>{if(ms>15000) expiry=fn},clearTimeout(){},AbortController,fetch:async()=>({ok:true,json:async()=>data})
   };
+  vm.runInNewContext(sharedStatus,env);
   vm.runInNewContext([...html.matchAll(/<script>([^]*?)<\/script>/g)].at(-1)[1],env);
   await nodes.sync.onclick();
   assert.equal(nodes.binanceName.textContent,"Configured · Hold · All idle hours");
   assert.equal(nodes.binance.textContent,"Enabled");
+  assert.equal(nodes["live-hold"].textContent,"Active");
+  assert.equal(nodes["live-confirmed-turns"].hidden,true);
+  expiry();
+  assert.ok(nodes["live-hold"].hidden);
+  assert.equal(nodes.binance.textContent,"Unavailable");
+  await nodes.sync.onclick();
   assert.equal(nodes.pair.textContent,"Enabled · Retrying");
   assert.equal(nodes.quant.textContent,"Off");
   data.binance.strategy="hold_frequency_retrace_one";
+  await nodes.sync.onclick();
+  assert.equal(nodes["live-confirmed-turns"].textContent,"Active");
+  assert.ok(nodes["live-hold"].hidden);
+  data.binance.enabled=false;
+  await nodes.sync.onclick();
+  assert.equal(nodes["live-confirmed-turns"].textContent,"Off");
+  data.binance.enabled=true;
   data.binance.attention=true;
   await nodes.sync.onclick();
   assert.equal(nodes.binanceName.textContent,"Configured · Confirmed turns · shared");
   assert.equal(nodes.binance.textContent,"Enabled · Check");
+  assert.equal(nodes["live-confirmed-turns"].textContent,"Enabled · Check");
   data.binance.strategy="sz_r48_gb_percoin_cv";
   await nodes.sync.onclick();
   assert.equal(nodes.binanceName.textContent,"Configured · Burst HistGB");
   data.server_time_ms-=60000;
   await nodes.sync.onclick();
   assert.equal(nodes.binanceName.textContent,"Configured strategy unavailable");
+  assert.ok(nodes["live-histgb"].hidden);
   assert.equal(nodes.binance.textContent,"Unavailable");
   env.fetch=async()=>{throw Error("timeout")};
   await nodes.sync.onclick();
@@ -132,7 +155,8 @@ for (const [name,years] of Object.entries(periods)) {
   assert.equal(years[2023].end,years[2024].start);
   for (const [key,p] of Object.entries(years)) {
     const year = Number(key);
-    const data = year === 2026 ? (name === "hold" ? hold : replay) : archive[year][name];
+    const data = name==="histgb" ? JSON.parse(read("histgb-"+year+".json")) :
+      year === 2026 ? (name === "hold" ? hold : replay) : archive[year][name];
     const days = [365,335,335,360][year-2023];
     assert.equal(p.end-p.start,days*1440);
     assert.equal(p.initial,data.equity[0]);
@@ -141,9 +165,10 @@ for (const [name,years] of Object.entries(periods)) {
     assert.equal(data.equity.length,days*24+1);
     assert.ok(Math.abs(data.equity.at(-1)-p.stop)<.001);
     const series = Object.entries(data.coins);
-    assert.equal(series.length,6);
+    assert.equal(series.length,name==="histgb" ? 5 : 6);
+    if(name==="histgb") assert.ok(!data.coins.XRP);
     for (const [coin,asset] of series) {
-      const bars = asset.bars || archive[year].bars[coin];
+      const bars = asset.bars || (year===2026 ? hold.coins[coin].bars : archive[year].bars[coin]);
       assert.equal(bars.length,days*24-(year===2023 ? 0 : 1));
       if (year===2024) assert.deepEqual(asset.warmup,archive[2023].bars[coin].slice(-59).map(b=>b[3]));
       assert.ok(asset.entry_signals.every(([tick,side,kind]) =>
@@ -166,4 +191,4 @@ assert.deepEqual(Object.values(periods.hold).map(p=>(100*(p.stop/p.initial-1)).t
   ["511.55","237.78","348.81","463.45"]);
 assert.deepEqual(Object.values(periods.hold).map(p=>p.drawdown.toFixed(2)),
   ["-27.01","-31.39","-26.42","-30.79"]);
-console.log("Both yearly replays reconcile on every coin, including carried positions");
+console.log("All three hourly replays reconcile on every coin, including carried positions");

@@ -5,19 +5,54 @@ const fmt = (n, digits = 2) => n.toLocaleString("en-US", {minimumFractionDigits:
 const kst = seconds => new Date((seconds + 9 * 3600) * 1000).toISOString().slice(0,16).replace("T"," ");
 const colors = ["#f2bd54", "#92a8ff", "#d38cef"];
 const spans = [7, 24, 60];
-const strategy = isHold ? "hold" : "confirmed-turns";
-const otherReplay = isHold ? "confirmed-turns-replay.html" : "hold-replay.html";
-const params = new URLSearchParams(location.search);
-const year = ["2023","2024","2025","2026"].includes(params.get("year")) ? params.get("year") : "2026";
-const requestedCoin = params.get("coin");
+const {strategies} = HourlyStatus;
+const page = "binance-hourly-replay.html";
 const dateLabel = new Intl.DateTimeFormat("en-GB", {day:"numeric",month:"short",year:"numeric",timeZone:"Asia/Seoul"});
-const query = (period, symbol) => "?year=" + period + "&coin=" + encodeURIComponent(symbol);
+const selector = document.querySelector(".strategies");
+const originalMain = document.querySelector("main").cloneNode(true);
+const query = (period, symbol, key=strategy) => page+"?strategy="+key+"&year="+period+"&coin="+encodeURIComponent(symbol);
+let strategy, year, requestedCoin, task, dispose, previousUrl;
 
-function updateLinks(symbol) {
-  $("compare").href = otherReplay + query(year, symbol);
-  for (const link of document.querySelectorAll("#years a")) {
-    link.href = query(link.textContent, symbol);
+HourlyStatus.watch($("sync"), (data,name) => {
+  const bot = data?.binance;
+  const state = !name || typeof bot.enabled !== "boolean" ? "Live status unavailable" :
+    !bot.enabled ? "Bot off · "+name+" configured" :
+    bot.attention ? "Enabled · Check dashboard · "+name : "Active · "+name;
+  $("liveStatus").textContent = state;
+});
+
+function updateLinks(symbol,month="") {
+  for (const link of selector.querySelectorAll("a")) {
+    const key=link.dataset.strategy;
+    link.href=query(year,symbol,key)+(month?"&month="+month:"");
+    if (key===strategy) link.setAttribute("aria-current","page");
+    else link.removeAttribute("aria-current");
   }
+  for (const link of document.querySelectorAll("#years a")) link.href=query(link.textContent,symbol);
+}
+
+function onFocus(symbol,month) {
+  updateLinks(symbol,month);
+  const url=query(year,symbol)+(month?"&month="+month:location.hash);
+  history.replaceState(null,"",url);
+  previousUrl=location.search;
+}
+
+function configure() {
+  const params=new URLSearchParams(location.search);
+  const legacy=location.pathname.endsWith("/confirmed-turns-replay.html") ? "confirmed-turns" : "hold";
+  strategy=Object.hasOwn(strategies,params.get("strategy")) ? params.get("strategy") : legacy;
+  year=["2023","2024","2025","2026"].includes(params.get("year")) ? params.get("year") : "2026";
+  requestedCoin=params.get("coin") || "ETH";
+  const proxy=strategy==="histgb";
+  $("coinNotice").hidden=!(proxy && requestedCoin==="XRP");
+  $("replayName").textContent=strategies[strategy].name+(proxy?" · historical proxy":"");
+  document.title=$("replayName").textContent+" — Binance Futures hourly replay";
+  document.querySelector(".portfolio").textContent=proxy?"Five-coin portfolio":"Six-coin portfolio";
+  for(const el of document.querySelectorAll("[data-for]")) el.hidden=!el.dataset.for.split(" ").includes(strategy);
+  for(const el of document.querySelectorAll(".benchmarkName")) el.textContent=proxy?"Hold":"HistGB";
+  updateLinks(requestedCoin,params.get("month"));
+  previousUrl=location.search;
 }
 
 function showYears(periods) {
@@ -43,10 +78,9 @@ function showYears(periods) {
     kst(p.start*60) + " – " + kst(p.end*60) + " KST";
   $("basis").textContent = year === "2024" ? "Opening equity carries over from 2023." :
     year === "2023" ? "The closing balance continues into 2024." : "Independent test starting with 1,000 USDT.";
-  if (isHold && (year === "2023" || year === "2024")) {
+  if (strategy==="hold" && (year === "2023" || year === "2024")) {
     $("basis").textContent += " One BTC position spans New Year. Its P&L is split at the boundary mark without an extra fill.";
   }
-  updateLinks(requestedCoin || "ETH");
   document.querySelector(".annual").hidden = false;
 }
 
@@ -60,11 +94,13 @@ function render(data, monthly) {
     grid:{vertLines:{color:"#192738"}, horzLines:{color:"#192738"}},
     localization:{timeFormatter:kst},
     timeScale:{timeVisible:true, secondsVisible:false, minBarSpacing:.01, fixLeftEdge:true, fixRightEdge:true,
-      lockVisibleTimeRangeOnResize:isHold,
+      lockVisibleTimeRangeOnResize:true,
       tickMarkFormatter:(time, type) => type === 0 ? kst(time).slice(0,4) : type >= 3 ? kst(time).slice(11) : kst(time).slice(5,10)},
     rightPriceScale:{scaleMargins:{top:.07,bottom:.32}},
     leftPriceScale:{visible:true,scaleMargins:{top:.78,bottom:.04}}
   });
+  let overlay;
+  dispose=()=>{overlay?.destroy();chart.remove();};
   const price = chart.addCandlestickSeries({
     upColor:"#28c6a1", downColor:"#f36d81", wickUpColor:"#28c6a1", wickDownColor:"#f36d81",
     borderVisible:false, priceLineVisible:false
@@ -81,7 +117,7 @@ function render(data, monthly) {
   }));
   equity.setData(marks);
 
-  let asset, precision, selected, latest, overlay;
+  let asset, precision, selected, latest;
   // Draw in series coordinates, including fractional hours for the simulated fills.
   // The chart repaints primitives on both horizontal and vertical scale changes.
   function draw(ctx) {
@@ -151,7 +187,7 @@ function render(data, monthly) {
   // Index zero is the opening account mark. A selected month can end well
   // before the last candle in the archive, including after the cursor leaves.
   function visibleBar(range=scale.getVisibleLogicalRange()) {
-    if (!isHold || !range || !asset) return latest;
+    if (!range || !asset) return latest;
     const index = Math.max(1,Math.min(asset.bars.length,Math.floor(range.to+1e-6)));
     return price.dataByIndex(index) || latest;
   }
@@ -177,7 +213,7 @@ function render(data, monthly) {
   const ranges = document.querySelectorAll("[data-days]");
   for (const button of ranges) button.onclick = () => setDays(button.dataset.days);
   scale.subscribeVisibleLogicalRangeChange(range => {
-    if (isHold && range) quote(visibleBar(range));
+    if (range && asset) quote(visibleBar(range));
     for (const button of ranges) {
       const end = data.equity.length-1;
       const start = button.dataset.days === "all" ? 0 : end - Number(button.dataset.days)*24;
@@ -204,7 +240,6 @@ function render(data, monthly) {
   }
 
   function switchCoin() {
-    updateLinks(coin.value);
     const range = scale.getVisibleLogicalRange();
     selected = -1;
     asset = data.coins[coin.value];
@@ -255,53 +290,95 @@ function render(data, monthly) {
   switchCoin();
   setDays("all");
   if (monthly) {
-    overlay = monthly.module.mount({chart,price,marks,year,coin,query,archive:monthly.archive,showLedger});
+    overlay = monthly.module.mount({chart,price,marks,year,coin,query,archive:monthly.archive,showLedger,name:strategies[strategy].name,onFocus});
     $("risk").addEventListener("change", () => quote(visibleBar()));
     quote(visibleBar());
-  }
+  } else onFocus(coin.value,"");
   coin.onchange = () => {
+    $("coinNotice").hidden=true;
     switchCoin();
     if (overlay) overlay.updateLinks();
-    else history.replaceState(null, "", query(year, coin.value));
+    else onFocus(coin.value,"");
   };
 }
 
+// Keep annual market data for the displayed year only. Strategy changes
+// reuse the same candles and never mutate a cached strategy's trade stream.
+const market = new Map();
+async function read(file, signal) {
+  if (market.has(file)) return market.get(file);
+  const response = await fetch(file, {signal});
+  if (!response.ok) throw Error("HTTP "+response.status);
+  const value=await response.json();
+  if (!signal.aborted && (file.endsWith(year+".json") || file.endsWith("-360.json"))) market.set(file,value);
+  return value;
+}
+
 async function load() {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30000);
+  task?.abort();
+  dispose?.();
+  dispose=null;
+  const old=document.querySelector("main");
+  const main=originalMain.cloneNode(true);
+  for(const checkbox of old.querySelectorAll('input[type="checkbox"]')) {
+    main.querySelector("#"+checkbox.id).checked=checkbox.checked;
+  }
+  old.replaceWith(main);
+  $("years").replaceChildren();
+  document.querySelector(".annual").hidden=true;
+  $("period").textContent=$("basis").textContent="";
+  $("loading").hidden=false;
+  $("error").hidden=true;
+  const lastYear=year;
+  configure();
+  if (lastYear!==year) market.clear();
+  const controller=task=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),30000);
+  const get=file=>read(file,controller.signal);
   try {
-    async function read(file) {
-      const response = await fetch(file, {signal:controller.signal});
-      if (!response.ok) throw new Error("HTTP " + response.status);
-      return response.json();
-    }
-    const [periods,archive,monthly] = await Promise.all([
-      read("burst-years.json").then(index => { showYears(index[strategy]); return index[strategy]; }),
-      read(year === "2026" ? strategy+"-360.json" : "burst-"+year+".json"),
-      isHold ? Promise.all([import("./hold-monthly.js?v=20261230-focus"),read("hold-monthly.json")])
-        .then(([module,archive]) => ({module,archive}))
-        .catch(() => {
-          $("monthStatus").innerHTML = 'Monthly data unavailable. <a href="">Retry</a>';
-          for (const id of ["bands","risk"]) $(id).closest("label").hidden = true;
-          return null;
-        }) : null
+    const recent=year==="2026";
+    const proxy=strategy==="histgb";
+    const file=recent ? (proxy?"hold":strategy)+"-360.json" : "burst-"+year+".json";
+    const [index,archive,extra,monthly]=await Promise.all([
+      get("burst-years.json?v=20261230-unified"),
+      get(file),
+      proxy ? get("histgb-"+year+".json") : null,
+      Promise.all([import("./hourly-monthly.js?v=20261230-unified"),get(strategy+"-monthly.json")])
+        .then(([module,archive])=>({module,archive})).catch(()=>null)
     ]);
-    const data = year === "2026" ? archive : archive[strategy];
-    if (year !== "2026") {
-      for (const [coin,asset] of Object.entries(data.coins)) asset.bars = archive.bars[coin];
+    if (task!==controller) return;
+    const data=extra || (recent ? archive : archive[strategy]);
+    if (!recent || proxy) {
+      for (const [coin,asset] of Object.entries(data.coins)) asset.bars=recent ? archive.coins[coin].bars : archive.bars[coin];
     }
-    const period = periods[year];
-    if (data.start !== period.start || data.end !== period.end || data.stop !== period.stop ||
-        data.equity[0] !== period.initial) throw new Error("Replay period mismatch");
-    document.querySelector("main").hidden = false;
-    render(data, monthly);
+    const period=index[strategy][year];
+    if (data.start!==period.start || data.end!==period.end || data.stop!==period.stop ||
+        data.equity[0]!==period.initial) throw Error("Replay period mismatch");
+    showYears(index[strategy]);
+    if (!monthly) {
+      $("monthStatus").innerHTML='Monthly data unavailable. <a href="">Retry</a>';
+      for (const id of ["bands","risk"]) $(id).closest("label").hidden=true;
+    }
+    main.hidden=false;
+    render(data,monthly);
   } catch (error) {
-    document.querySelector("main").hidden = true;
-    $("error").hidden = false;
+    if (task!==controller) return;
+    main.hidden=true;
+    $("error").hidden=false;
     console.error(error);
   } finally {
     clearTimeout(timer);
-    $("loading").hidden = true;
+    if(task===controller) $("loading").hidden=true;
   }
 }
+
+selector.onclick=e=>{
+  const link=e.target.closest("a[data-strategy]");
+  if (!link || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  if (link.dataset.strategy===strategy) return;
+  history.pushState(null,"",link.href);
+  load();
+};
+window.addEventListener("popstate",()=>{if(previousUrl!==location.search) load();});
 load();

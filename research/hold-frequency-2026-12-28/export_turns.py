@@ -1,4 +1,4 @@
-"""Export the two base-case six-coin replays from the local research archive.
+"""Export the hourly base cases from the local research archive.
 
 Start open.sh first. The web server needs only static JSON, never account access,
 fitted models, or a second copy of the candles for the comparison strategy.
@@ -11,7 +11,7 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
 SPLIT = 365 * 288  # 5-minute offsets to the archived 2023/24 account mark
-STRATEGIES = {"hold": 182, "confirmed-turns": 257}
+STRATEGIES = {"hold": 182, "confirmed-turns": 257, "histgb": 0}
 SYMBOLS = ("BTC", "ETH", "SOL", "XRP", "BNB", "DOGE")
 
 
@@ -91,7 +91,7 @@ def periods(strategy, window, read):
                     equity=ref["equity"][a:b+1] if window == 0 else [round(v, 4) for v in ref["equity"]])
         for row in rows:
             signals = sorted([t-start, side, kind] for kind in ("signals", "secondary")
-                             for t, side in row[kind] if start < t <= end)
+                             for t, side in row.get(kind, []) if start < t <= end)
             trades = [[t[0]-start, t[1]-start, *t[2:]] for t in row["trades"] if start <= t[0] < end]
             fills = sum(start <= f[0] < end for f in row["fills"])
             bars = row["bars"][a:b]
@@ -124,13 +124,27 @@ def export(read=read_chart):
         archives = {}
         for name, strategy in STRATEGIES.items():
             for year, (data, dd) in periods(strategy, window, read).items():
+                if name == "histgb":
+                    excluded = data["coins"].pop("XRP")
+                    assert not any(excluded[k] for k in ("fills", "entry_signals", "trades", "net"))
                 trades = [t for asset in data["coins"].values() for t in asset["trades"]]
                 closed = [t for t in trades if not t[11]]
                 summary.setdefault(name, {})[year] = dict(
                     start=data["start"], end=data["end"], initial=data["equity"][0], stop=data["stop"],
                     drawdown=dd, opened=sum(len(t) == 14 for t in trades), closed=len(closed),
                     wins=sum(t[8] > 0 for t in closed), signals=data["allvotes"], fills=data["count"])
-                if year == 2026:
+                if name == "histgb":
+                    # The historical proxy can reuse the five matching market
+                    # histories without bundling a third copy of the latest year.
+                    if year == 2026:
+                        coins = json.loads((ROOT / "hold-360.json").read_text())["coins"]
+                        bars = {coin: asset["bars"] for coin, asset in coins.items()}
+                    else:
+                        bars = archives[year]["bars"]
+                    for coin, asset in data["coins"].items():
+                        assert asset.pop("bars") == bars[coin]
+                    write(f"histgb-{year}", data)
+                elif year == 2026:
                     write(f"{name}-360", data)
                 else:
                     chart = archives.setdefault(year, {"bars": {}})

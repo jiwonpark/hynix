@@ -6,16 +6,22 @@
 
 ## Published yearly replays
 
-[Hold monthly overlay](https://control.jiwonova.com/skhynix/hold-replay.html?year=2026#monthly)
-is the reference for Hold. Run `python3 -B export_hold_months.py` here after exporting
-the yearly files with the local archive running. The browser reads only static
-files. Run `node tests/test_hold_monthly.mjs` at the repository root to reconcile
-daily marks, compounded bands, drawdown and all 43 published monthly returns.
+The [hourly replay](https://control.jiwonova.com/skhynix/binance-hourly-replay.html?strategy=hold#monthly)
+uses Hold's monthly overlay for all three strategy choices. Existing Hold and
+Confirmed turns links still work. Run `python3 -B export_hold_months.py` here
+after exporting the yearly files with the local archive running. The browser
+loads static historical data and checks the live strategy separately using
+the read-only desk status endpoint. Run `node tests/test_hold_monthly.mjs`
+at the repository root to reconcile daily marks, compounded bands, drawdown
+and 43 complete months per strategy.
 
 The chart colors month segments by changes in portfolio equity, including
 unrealized P&L. Asterisks indicate partial months. The comparison panel includes
 only complete KST months, with the original five-coin HistGB research proxy as
-an optional benchmark. January 2024 includes the first nine hours in the 2023
+an optional benchmark. The HistGB view uses base-case row 0 and compares
+against Hold. XRP is excluded. The archive uses a historical approximation
+of HistGB and cannot reproduce the current model or its exact settings.
+January 2024 includes the first nine hours in the 2023
 chart. The independent December 2025 histories are never joined. Adverse
 drawdowns use the original simulation's running peak. The position list shows
 trades overlapping the focused month, with their full replay-period results.

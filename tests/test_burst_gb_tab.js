@@ -59,11 +59,15 @@ function verifyMissingStatus() {
     instance.draftConfig = {strategy_id:"release_hold_pool"};
     instance.renderScanner();
     assert.equal(get("bgbArchive").hidden,false);
-    assert.equal(get("bgbArchive").href,"hold-replay.html?coin=ETH");
+    assert.equal(get("bgbArchive").href,"binance-hourly-replay.html?strategy=hold&coin=ETH");
+    instance.draftConfig = {strategy_id:"sz_r48_gb_percoin_cv"};
+    instance.renderScanner();
+    assert.equal(get("bgbArchive").href,"binance-hourly-replay.html?strategy=histgb&coin=ETH");
+    assert.match(get("bgbArchive").textContent,/proxy/);
     instance.draftConfig = {strategy_id:"hold_frequency_retrace_one"};
     instance.selectedSymbol = "XRPUSDT";
     instance.renderScanner();
-    assert.equal(get("bgbArchive").href,"confirmed-turns-replay.html?coin=XRP");
+    assert.equal(get("bgbArchive").href,"binance-hourly-replay.html?strategy=confirmed-turns&coin=XRP");
     instance.statusPayload = {enabled:true, strategy_id:"release_hold_pool",account:{authenticated:false}};
     instance.renderHeaderAndAccount();
     assert.equal(get("bgbStateBadge").textContent,"UNKNOWN");

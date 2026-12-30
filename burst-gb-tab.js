@@ -1124,11 +1124,13 @@
     renderScanner() {
       const archive = document.getElementById("bgbArchive");
       if (archive) {
-        archive.hidden = !sixCoin(this.preview);
+        const target = this.draftConfig?.strategy_id || this.statusPayload?.strategy_id;
+        archive.hidden = !sixCoin(target) && target !== HIST;
         if (!archive.hidden) {
-          const page = this.preview === HOLD ? "hold" : "confirmed-turns";
-          archive.href = page + "-replay.html?coin=" + this.selectedSymbol.replace(/USDT$/, "");
-          archive.title = strategyName(this.preview) + " · Archived settings · 2023–2026 research periods";
+          const key = target === HOLD ? "hold" : target === TURNS ? "confirmed-turns" : "histgb";
+          archive.href = "binance-hourly-replay.html?strategy=" + key + "&coin=" + this.selectedSymbol.replace(/USDT$/, "");
+          archive.textContent = target === HIST ? "Yearly replay · proxy →" : "Yearly replay →";
+          archive.title = strategyName(target) + " · Archived settings · 2023–2026 research periods";
         }
       }
       const tbody = document.getElementById("bgbScannerBody");

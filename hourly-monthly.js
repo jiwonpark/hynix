@@ -1,4 +1,4 @@
-// Hold research replay. All calendar boundaries are midnight in Korea.
+// Binance hourly replays. All calendar boundaries are midnight in Korea.
 const $ = id => document.getElementById(id);
 const names = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const colors = ["#70c1ff","#fbd36d","#bca8ff","#fb828f","#67e0bc","#ed9fff",
@@ -25,7 +25,7 @@ export function segments(marks) {
   return result;
 }
 
-function calendar(months, year, select) {
+function calendar(months, year, select, name) {
   const rows = [];
   for (const y of new Set(Object.keys(months).map(k => k.slice(0,4)))) {
     const cells = names.map((_,i) => {
@@ -35,7 +35,7 @@ function calendar(months, year, select) {
       const tint = net >= 0 ? "44,199,160" : "244,92,120";
       const opacity = Math.min(.33,.06+Math.abs(net)/200);
       return '<td class="'+(net >= 0 ? "up" : "down")+'"><a data-key="'+key+'" style="background:rgba('+tint+','+opacity+')" '+
-        'aria-label="'+label(key)+' · Hold '+pct(net)+'">'+pct(net)+'<small>'+pct(benchmark)+'</small></a></td>';
+        'aria-label="'+label(key)+' · '+name+' '+pct(net)+'">'+pct(net)+'<small>'+pct(benchmark)+'</small></a></td>';
     });
     rows.push('<tr><th scope="row">'+y+'</th>'+cells.join("")+'</tr>');
   }
@@ -45,11 +45,12 @@ function calendar(months, year, select) {
   const wins = all.filter(m => m.net>0).length;
   const ahead = all.filter(m => m.net>m.benchmark).length;
   $("calendarSummary").textContent = all.length+" complete months · "+wins+" positive · "+all.filter(m => m.net<0).length+
-    " negative · Hold beat the benchmark in "+ahead+" months. Select a month to inspect its trades.";
+    " negative · "+name+" beat the benchmark in "+ahead+" months. Select a month to inspect its trades.";
   $("benchmark").onchange = () => {
     for (const el of $("calendar").querySelectorAll("small")) el.hidden = !$("benchmark").checked;
-    $("calendarNote").hidden = !$("benchmark").checked;
+    $("benchmarkNote").hidden = !$("benchmark").checked;
   };
+  $("benchmark").onchange();
   $("calendar").onclick = e => {
     const link = e.target.closest("a[data-key]");
     if (!link || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || !link.dataset.key.startsWith(year)) return;
@@ -112,7 +113,8 @@ function curves(months,year,select) {
       '<text text-anchor="middle" y="12" stroke="#101f2e" stroke-width="4" paint-order="stroke"></text></g>';
     highlight(active);
   }
-  new ResizeObserver(draw).observe(svg);
+  const observer = new ResizeObserver(draw);
+  observer.observe(svg);
   draw();
   svg.onpointermove = e => {
     const day = Math.max(0,Math.min(31,Math.round((e.clientX-svg.getBoundingClientRect().left-47)*31/(width-60))));
@@ -130,15 +132,15 @@ function curves(months,year,select) {
     button.onfocus = button.onpointerenter = () => { hover=button.dataset.key; highlight(hover); };
     button.onblur = button.onpointerleave = () => { hover=""; highlight(active); };
   }
-  return key => { active=key; highlight(hover || active); };
+  return {highlight:key=>{ active=key; highlight(hover || active); },destroy:()=>observer.disconnect()};
 }
 
-export function mount({chart,price,marks,year,coin,query,archive,showLedger}) {
+export function mount({chart,price,marks,year,coin,query,archive,showLedger,name,onFocus}) {
   const scale = chart.timeScale();
   const months = segments(marks);
   const risk = archive.riskBps[year].map(n=>n/100);
   if (risk.length !== marks.length-1 || !months.every(m=>m.partial ||
-      Math.abs(archive.months[m.key].net-m.net)<.0001)) throw Error("Hold monthly archive mismatch");
+      Math.abs(archive.months[m.key].net-m.net)<.0001)) throw Error("Monthly archive mismatch");
 
   const dd = chart.addHistogramSeries({priceScaleId:"adverse",color:"#e76077af",
     priceLineVisible:false,lastValueVisible:false,base:0,priceFormat:{type:"percent"}});
@@ -195,8 +197,8 @@ export function mount({chart,price,marks,year,coin,query,archive,showLedger}) {
   }
   $("monthStatus").hidden=true;
   $("analysis").hidden=false;
-  calendar(archive.months,year,select);
-  const highlight=curves(archive.months,year,select);
+  calendar(archive.months,year,select,name);
+  const paths=curves(archive.months,year,select);
   function updateLinks() {
     for (const link of $("calendar").querySelectorAll("a[data-key]")) {
       const key=link.dataset.key;
@@ -204,7 +206,7 @@ export function mount({chart,price,marks,year,coin,query,archive,showLedger}) {
       if (key===focused && key.startsWith(year)) link.setAttribute("aria-current","date");
       else link.removeAttribute("aria-current");
     }
-    history.replaceState(null,"",query(year,coin.value)+(focused?"&month="+focused:location.hash));
+    onFocus(coin.value,focused);
   }
   const focusedMonth=()=>months.find(m=>m.key===focused);
   function note() {
@@ -228,7 +230,7 @@ export function mount({chart,price,marks,year,coin,query,archive,showLedger}) {
     if (focused===key) return;
     focused=key;
     showLedger(focusedMonth());
-    highlight(key);
+    paths.highlight(key);
     note();
     updateLinks();
     repaint();
@@ -238,7 +240,11 @@ export function mount({chart,price,marks,year,coin,query,archive,showLedger}) {
   updateLinks();
   // Let the price scales reserve their widths before fitting a deep link.
   // Otherwise the first resize can move the right boundary of January.
-  if (initial) requestAnimationFrame(()=>requestAnimationFrame(()=>select(initial)));
+  let frame;
+  if (initial) frame=requestAnimationFrame(()=>{frame=requestAnimationFrame(()=>select(initial));});
   else if (location.hash==="#monthly") $("monthly").scrollIntoView();
-  return {risk,updateLinks,focusedMonth};
+  return {risk,updateLinks,focusedMonth,destroy(){
+    cancelAnimationFrame(frame);
+    paths.destroy();
+  }};
 }

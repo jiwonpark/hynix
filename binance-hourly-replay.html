@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Binance Futures · Hourly replay · Hyperion</title>
+  <style>
+    [hidden] { display:none !important }
+    .strategies { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:14px }
+    .strategies a { display:flex; gap:6px; flex-wrap:wrap; align-items:center; font-size:14px; padding:10px 12px }
+    .strategies [aria-current] { background:#173553; border-color:#76b7ef; color:#dbedff; box-shadow:inset 0 -2px #76b7ef }
+    .strategies [aria-current]::before { content:"✓"; color:#98cdfa }
+    .badge { margin-left:auto; font-weight:600; color:#c3d0de; background:#35465a; padding:2px 7px; border-radius:5px; font-size:11px }
+    .badge[data-state="on"] { color:#85f0c9; background:#104534 }
+    .badge[data-state="warn"] { color:#ffd692; background:#553c20 }
+    .daemon { display:flex; align-items:center; gap:4px 12px; flex-wrap:wrap; color:#acc4d9; font-size:12px; margin:6px 0 }
+    #sync { padding:3px 8px; font-size:12px }
+    #coinNotice { color:#ffd692 }
+    @media(min-width:731px) {
+      .strategies { position:sticky; top:0; z-index:3; background:#0b1521; padding:7px 0; margin-top:7px }
+      #monthly,#title { scroll-margin-top:66px }
+    }
+    @media(max-width:730px) {
+      .strategies { grid-template-columns:1fr; gap:4px }
+      .strategies a { padding:7px 10px }
+    }
+    * { box-sizing:border-box }
+    body { margin:auto; max-width:1560px; padding:20px clamp(12px,3vw,40px) 40px; background:#0b1521; color:#ebf1f6; font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-variant-numeric:tabular-nums; color-scheme:dark }
+    nav,.tools,.ranges { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px }
+    nav { color:#a4bfcb; font-size:12px; font-weight:600 }
+    a,button,select { display:inline-block; border:1px solid #345066; border-radius:7px; padding:7px 11px; color:#daedf8; font:inherit; text-decoration:none; cursor:pointer; background:#122639 }
+    button:hover,select:hover,a:hover { border-color:#66dcb7 }
+    h1 { font-size:clamp(22px,3vw,30px); letter-spacing:-.03em; margin:16px 0 3px }
+    h2 { font-size:17px; margin:19px 0 3px }
+    p,details { margin:4px 0 12px; font-size:13px; color:#a4bbcf }
+    summary { cursor:pointer; color:#77cde6 }
+    .annual { overflow:auto; background:#101f2e; border-radius:10px; border:1px solid #2a4052 }
+    .annual :is(th,td) { padding:6px 11px }
+    .annual td:first-child { padding:3px 10px }
+    .annual :is(th,td):first-child { position:sticky; left:0; background:#192b3c }
+    .annual th { font-size:12px; font-weight:550 }
+    .annual td:nth-child(2) { font-weight:650 }
+    .annual td:nth-child(4),.annual th:nth-child(4) { text-align:left; color:#abc2d4 }
+    .annual a { padding:3px 13px; color:#a7dfff; font-weight:650 }
+    .annual tr.active,.annual tr.active td:first-child { background:#13383f }
+    .annual a[aria-current],.ranges button[aria-pressed="true"] { color:#8df2d7; background:#123f41; border-color:#54caae }
+    #period { margin:10px 0 1px; font-weight:600; color:#d5e4ee }
+    #basis { color:#aac1d4; font-size:12px }
+    .tools { margin:13px 0 8px; font-size:13px }
+    .ranges { gap:4px; margin-left:auto }
+    label { white-space:nowrap; cursor:pointer }
+    input { accent-color:#63dbc1; vertical-align:middle }
+    #quote { color:#c7d5e3; font:12px/1.7 ui-monospace,monospace; min-height:21px }
+    #chart { height:clamp(365px,55vh,700px); margin-top:6px; border-block:1px solid #233749 }
+    .ledger { overflow:auto; max-height:450px; border-radius:8px; border:1px solid #233749 }
+    table { width:100%; white-space:nowrap; border-collapse:collapse; text-align:right; font-size:13px }
+    th { position:sticky; top:0; background:#192b3c; color:#adc3d5 }
+    th,td { padding:7px 12px; border-bottom:1px solid #233749 }
+    td:first-child,th:first-child { text-align:left }
+    td button { padding:3px 6px }
+    tr:hover,tr.selected { background:#163246 }
+    .up { color:#64dec1 }
+    .down,#error { color:#ff858e }
+    .month-link { color:#8df2d7; border-color:#346e67 }
+    #monthHeading { display:flex; gap:6px 14px; justify-content:space-between; align-items:baseline; flex-wrap:wrap }
+    #monthHeading h2 { margin-top:6px }
+    #monthHeading label,#monthNote { font-size:12px; color:#abc2d4 }
+    #monthNote { min-height:18px; margin:0 0 4px }
+    #monthNote a { border:0; padding:0; background:none; color:#8df2d7 }
+    #monthly { scroll-margin:12px; margin-top:18px; padding:8px clamp(10px,1.4vw,22px) 12px; background:#101f2e; border:1px solid #2a4052; border-radius:10px }
+    #curves { display:block; width:100%; height:clamp(225px,30vh,345px); touch-action:pan-y }
+    #curves text { font:11px -apple-system,BlinkMacSystemFont,sans-serif; fill:#a4bfcb }
+    #curveLegend { display:grid; grid-template-columns:repeat(auto-fit,minmax(80px,1fr)); gap:4px }
+    #curveLegend button { display:flex; flex-direction:column; gap:2px; padding:4px 8px; font-size:12px; text-align:left; border-top:2px solid var(--trace) }
+    #curveLegend button:is(:hover,:focus-visible,[aria-pressed=true]) { background:#223e54; border-color:var(--trace) }
+    #calendar { overflow:auto }
+    #calendar th,#calendar td { text-align:center; padding:3px; font-size:12px }
+    #calendar th:first-child { position:sticky; left:0 }
+    #calendar a { display:block; font-weight:600; color:inherit; padding:6px 4px; border-color:transparent }
+    #calendar a:is(:hover,:focus-visible,[aria-current]) { border-color:#dbf0ff }
+    #calendar small:not([hidden]) { display:block; color:#b3c7db; font-size:11px; font-weight:400 }
+    #calendar .empty { color:#70879a }
+    #calendarNote { margin:8px 0 0 }
+    @media(min-width:651px) and (max-width:1040px) {
+      #curveLegend { grid-template-columns:repeat(6,minmax(0,1fr)) }
+    }
+    @media(max-width:650px) {
+      .ranges { margin:0 } .tools { gap:8px }
+      .annual :is(th,td) { padding:5px 8px }
+      nav { font-size:0; gap:5px } nav a { font-size:12px }
+    }
+  </style>
+</head>
+<body>
+  <nav><a href="strategies.html?v=20261230-unified">← Strategies</a>BINANCE FUTURES &nbsp; / &nbsp; HOURLY REPLAY
+    <a class="month-link" href="#monthly">Monthly overlay ↓</a>
+    <a href="./?desk=hold">Hourly dashboard →</a>
+  </nav>
+  <nav class="strategies" aria-label="Replay strategy">
+    <a data-strategy="hold" href="?strategy=hold">Hold · All idle hours<span class="badge" id="live-hold" hidden></span></a>
+    <a data-strategy="confirmed-turns" href="?strategy=confirmed-turns">Confirmed turns · shared<span class="badge" id="live-confirmed-turns" hidden></span></a>
+    <a data-strategy="histgb" href="?strategy=histgb">Burst HistGB · proxy<span class="badge" id="live-histgb" hidden></span></a>
+  </nav>
+  <div class="daemon">
+    <span id="liveStatus">Checking live strategy…</span>
+    <button id="sync" type="button" title="Refresh live strategy status">Checking…</button>
+    <span>Changing the replay leaves live trading unchanged.</span>
+  </div>
+  <h1 id="replayName"></h1>
+  <p><span class="portfolio"></span> · Binance USDT perpetuals · Simulated with 5 bps per fill and funding · Select a year to replay its trades.</p>
+  <p data-for="histgb" hidden>Historical five-coin proxy. The live HistGB model and its settings can differ from this archived simulation.</p>
+  <details>
+    <summary>Strategy and backtest assumptions</summary>
+    <p data-for="histgb" hidden>Hourly price and turnover breakouts set direction. Supervised histogram gradient-boosted trees size each coin separately. Positions exit on a profit target or holding limit. The proxy excludes XRP and uses no reinforcement learning.</p>
+    <p data-for="hold" hidden>Each hour, Hold looks for a four-hour move above two normalized units in either direction and turnover above twice its baseline. A 30-day risk check limits direction. The original trade request ends after an 8% favorable five-minute close or 48 hours. During idle hours, Hold can keep an existing position if the 24-hour price channel or forecast supports it.</p>
+    <p data-for="confirmed-turns" hidden>Hourly breakout signals use four-hour price moves and turnover. Three extra setups look for a reversal after a quiet shock, a pullback after a broad breakout, or a high-volume turn aligned with the weekly move. Supplemental calls share 10% of equity within spare capacity. A primary call takes priority.</p>
+    <p data-for="hold confirmed-turns" hidden>Rules determine direction. Supervised trees and a neural network size positions, with trees alone for XRP. Ridge forecasts help decide when to keep a position. This study used no reinforcement learning. The same history was used to select the strategy.</p>
+    <p>The portfolio has a 5× entry cap. Fills use simulated execution prices with a delay of at least five minutes. Some historical funding inputs are estimates. Drawdown uses adverse intrabar prices and the account’s running peak. Win rate counts closed positions only.</p>
+    <p>Year labels follow the original research periods. The 2023 and 2024 periods share one account. The 2025 and 2026 tests each start with 1,000 USDT. These hourly tests have no forward results for 2022.</p>
+  </details>
+  <div class="annual" hidden>
+    <table aria-label="Year-by-year portfolio growth">
+      <thead><tr><th>Replay</th><th>Net return</th><th>Max DD</th><th>Test period · KST</th><th>Start USDT</th><th>End USDT</th><th>Signals</th><th>Fills</th><th>Opened</th><th>Closed</th><th>Win rate</th></tr></thead>
+      <tbody id="years"></tbody>
+    </table>
+  </div>
+  <p id="period"></p>
+  <p id="basis"></p>
+  <p id="loading" role="status">Loading the archived simulation…</p>
+  <p id="error" role="alert" hidden>Replay unavailable. <a href="">Retry</a></p>
+  <main hidden>
+    <p id="coinNotice" role="status" hidden>XRP is outside the HistGB portfolio. Showing ETH instead.</p>
+    <div class="tools">
+      <select aria-label="Coin" id="coin"></select>
+      <label><input type="checkbox" id="averages" checked> MA 7 / 24 / 60</label>
+      <label><input type="checkbox" id="calls" checked> Entry signals</label>
+      <label><input type="checkbox" id="triangles" checked> Position P&amp;L</label>
+      <label><input type="checkbox" id="bands" checked> Monthly overlay</label>
+      <label><input type="checkbox" id="risk" checked disabled> Drawdown</label>
+      <div class="ranges"><button data-days="7">7D</button><button data-days="30">30D</button><button data-days="90">90D</button><button data-days="all">Fit year</button></div>
+    </div>
+    <div id="quote" aria-live="off"></div>
+    <div id="monthNote"></div>
+    <div id="chart" aria-label="Hourly candles, moving averages and shared portfolio equity"></div>
+    <p>1h closes · KST · <span class="up">▲ Long</span> and <span class="down">▼ short</span> signals<span data-for="confirmed-turns" hidden>, hollow for supplemental calls</span>. Shaded triangles show simulated positions by net profit or loss. The blue line tracks the combined portfolio equity in USDT.</p>
+    <section id="monthly" aria-label="Monthly overlay">
+      <p id="monthStatus" role="status">Loading archived monthly returns…</p>
+      <div id="analysis" hidden>
+        <div id="monthHeading">
+          <h2>Monthly overlay · <span id="curveYear"></span></h2>
+          <label><input type="checkbox" id="benchmark" checked> Show <span class="benchmarkName"></span> benchmark in table</label>
+        </div>
+        <p id="monthSummary"></p>
+        <svg id="curves" role="img" aria-label="Daily cumulative portfolio returns from the start of each complete KST month"></svg>
+        <div id="curveLegend"></div>
+        <h2>Monthly returns · 2023–2026</h2>
+        <p id="calendarSummary"></p>
+        <div id="calendar"></div>
+        <p id="calendarNote">Each return uses the combined portfolio equity after fees and funding. <span id="benchmarkNote">The second line shows the <span class="benchmarkName"></span> research benchmark.</span> Dashes mark incomplete or unavailable months.</p>
+      </div>
+    </section>
+    <h2 id="title"></h2>
+    <p id="tally"></p>
+    <div class="ledger">
+      <table>
+        <thead><tr><th>Focus entry · KST</th><th>Exit · KST</th><th>Side</th><th>Avg entry</th><th>Avg exit / mark</th><th>Fills</th><th>Fees</th><th>Funding</th><th>Net USDT</th><th>Net %</th></tr></thead>
+        <tbody id="positions"></tbody>
+      </table>
+    </div>
+    <p>Open positions use the final mark. Returns use total entry notional. Fill timestamps use the original five-minute simulation clock.</p>
+  </main>
+  <script src="lightweight-charts.standalone.production.js?v=4.2.3"></script>
+  <script src="hourly-status.js?v=20261230-unified"></script>
+  <script src="binance-hourly-replay.js?v=20261230-unified"></script>
+</body>
+</html>

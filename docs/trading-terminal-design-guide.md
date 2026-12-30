@@ -253,15 +253,20 @@ Preserve the dated correction evidence in
 `docs/tab11-eth-validation-2026-11-27.md`.
 
 
-## Hold yearly replay
+## Binance Futures hourly replay
 
-Use [Hold · All idle hours](https://control.jiwonova.com/skhynix/hold-replay.html?year=2026#monthly)
-as the reference for Hold's historical views. Keep the year table, clickable
+Use [Hold's monthly overlay](https://control.jiwonova.com/skhynix/binance-hourly-replay.html?strategy=hold#monthly)
+as the shared layout for Hold, Confirmed turns and the five-coin HistGB
+research proxy. Keep the year table, clickable
 monthly return bands, overlaid daily equity paths, and KST calendar connected
 to the same candles, moving averages, entry signals, position P&L, portfolio
 equity, adverse drawdown and trade ledger. Preserve the coin and selected month
 on reload. Keep partial periods explicit and compare complete months only.
-Changes to other strategies' replays remain separate.
+The desk and replay both use the current Binance strategy and enabled flag
+from the read-only strategy desk status endpoint. Show Active only for the
+enabled strategy with fresh status and no warning. Distinguish an attention
+flag from a clean active state. Clear the badge on stale or missing responses.
+Keep the replay selection visually distinct and never send it to live controls.
 
 # Account, chart, and time verification
 

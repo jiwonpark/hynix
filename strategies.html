@@ -24,6 +24,14 @@
     .headings h2:first-child { padding-right:20px }
     #historical { padding-left:20px }
     #sync { margin-left:auto; padding:5px 0 5px 6px; background:none; border:0; color:var(--muted); cursor:pointer; font:500 12px/1.3 -apple-system,BlinkMacSystemFont,sans-serif; font-variant-numeric:tabular-nums }
+    .reports.hourly { display:block }
+    .reports.hourly>small { margin:0; padding:12px 20px 4px; font-size:12px }
+    .reports.hourly b { color:var(--ink) }
+    .reports.hourly a { min-height:42px; padding-block:8px; gap:10px }
+    .reports.hourly strong { font-size:15px }
+    .reports.hourly .play { width:17px; height:17px }
+    .reports.hourly .status { margin:0; flex:none }
+    .status[hidden] { display:none }
     #sync:hover { color:#087564 }
     a { display:flex; align-items:center; color:inherit; text-decoration:none; gap:14px; padding:13px 20px; min-height:80px }
     a:focus-visible,#sync:focus-visible { outline:2px solid #168274; outline-offset:-3px; border-radius:10px }
@@ -99,6 +107,11 @@
       small { font-size:12px }
       .status { margin-left:5px }
     }
+    @media(max-width:790px) {
+      .reports.hourly a { min-height:46px; padding-inline:12px }
+      .reports.hourly>small { padding-inline:12px }
+      .reports.hourly strong { font-size:14px }
+    }
     @media(max-width:390px) { .glyph { width:32px; height:32px; padding:6px } a { gap:9px } .reports a { padding-left:16px } }
   </style>
 </head>
@@ -132,18 +145,22 @@
           <small id="binanceName">Checking configured strategy…</small></div>
         <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
       </a>
-      <div class="reports">
-        <a href="hold-replay.html?year=2026">
+      <div class="reports hourly">
+        <small><b>Hourly replay</b> · 2023–2026 · Monthly overlay · 43 complete months</small>
+        <a href="binance-hourly-replay.html?strategy=hold">
           <svg class="play" aria-hidden="true"><use href="#play"/></svg>
-          <div><strong>Hold · All idle hours</strong><small><span class="action">Replay</span> · 2023–2026 · Monthly overlay · 43 complete months</small></div>
+          <strong>Hold · All idle hours</strong><span class="status" id="live-hold" hidden></span>
           <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
-          <svg class="art" viewBox="0 0 160 100" aria-hidden="true"><path d="M1 97h19V81h28V62h26V43h34V19h35V5h20"/><path d="M1 107h27V91h28V72h26V53h34V29h35V15h20M1 117h35v-16h28V82h26V63h34V39h35V25h20" opacity=".4"/></svg>
         </a>
-        <a href="confirmed-turns-replay.html">
+        <a href="binance-hourly-replay.html?strategy=confirmed-turns">
           <svg class="play" aria-hidden="true"><use href="#play"/></svg>
-          <div><strong>Confirmed turns · shared</strong><small><span class="action">Replay</span> · 2023–2026 · 4 periods</small></div>
+          <strong>Confirmed turns · shared</strong><span class="status" id="live-confirmed-turns" hidden></span>
           <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
-          <svg class="art" viewBox="0 0 160 100" aria-hidden="true"><path d="m1 90 30-36 20 19 38-54 32 42 48-55"/><path d="m1 101 30-33 20 19 38-51 32 42 48-55" opacity=".36"/><g fill="#fff"><circle cx="31" cy="54" r="4"/><circle cx="51" cy="73" r="4"/><circle cx="89" cy="19" r="4"/><circle cx="121" cy="61" r="4"/></g></svg>
+        </a>
+        <a href="binance-hourly-replay.html?strategy=histgb">
+          <svg class="play" aria-hidden="true"><use href="#play"/></svg>
+          <strong>Burst HistGB · proxy</strong><span class="status" id="live-histgb" hidden></span>
+          <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
         </a>
       </div>
     </nav>
@@ -222,16 +239,10 @@
       mesh.append(line);
     }
   </script>
+  <script src="hourly-status.js?v=20261230-unified"></script>
   <script>
     const byId = id => document.getElementById(id);
-    const sync = byId("sync");
-    const hourly = new Map([
-      ["release_hold_pool", "Hold · All idle hours"],
-      ["hold_frequency_retrace_one", "Confirmed turns · shared"],
-      ["sz_r48_gb_percoin_cv", "Burst HistGB"]
-    ]);
-    function paintSwitches(data) {
-      const strategy = hourly.get(data?.binance?.strategy);
+    HourlyStatus.watch(byId("sync"), (data,strategy) => {
       byId("binanceName").textContent = strategy ? "Configured · " + strategy : "Configured strategy unavailable";
       const pair = data?.pair;
       byId("pairName").textContent = pair?.strategy === "ou_quant" ? "Lighter · OU mean reversion"
@@ -244,34 +255,7 @@
         status.textContent = known ? (bot.enabled ? "Enabled" : "Off") + (flag ? " · " + flag : "") : "Unavailable";
         status.dataset.state = !known || flag ? "warn" : bot.enabled ? "on" : "off";
       }
-      sync.textContent = data ? "↻  " + time.format(data.server_time_ms) + " KST" : "↻  Retry status";
-    }
-    async function checkSwitches() {
-      if (sync.disabled || document.hidden) return;
-      sync.disabled = true;
-      const request = new AbortController();
-      const timeout = setTimeout(() => request.abort(), 10000);
-      try {
-        const response = await fetch("./api/strategy-desk/status", {cache:"no-store", signal:request.signal});
-        if (!response.ok) throw new Error("Status unavailable");
-        const data = await response.json();
-        if (!Number.isFinite(data.server_time_ms) || Math.abs(Date.now() - data.server_time_ms) > 30000)
-          throw new Error("Stale status");
-        paintSwitches(data);
-      } catch {
-        paintSwitches(null);
-      } finally {
-        clearTimeout(timeout);
-        sync.disabled = false;
-      }
-    }
-    sync.onclick = checkSwitches;
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) paintSwitches(null);
-      else checkSwitches();
     });
-    window.addEventListener("pageshow", checkSwitches);
-    setInterval(checkSwitches, 30000);
   </script>
 </body>
 </html>
