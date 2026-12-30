@@ -292,6 +292,10 @@ function testForecastInspector() {
   row.trace.hybrid = {time_ms:t, updates:31, levels:10, prints:7,
     activations:{cnn:Array(12).fill(-.3), gru:Array(8).fill(.4), tcn:Array(16).fill(.1)},
     forecasts:[5,15,30,60].map(n=>({horizon_ms:n*1000,probabilities:[.2,.3,.5],magnitude_bps:.45,volatility_bps:.68}))};
+  row.trace.hybrid.candidates = row.trace.hybrid.forecasts.map(f=>({...f, raw_action:1, expected_move_bps:.7,
+    expected_edge_bps:.55, edge_filter_passed:true}));
+  row.hybrid_multi = {...row.trace.hybrid.candidates[2], action:1,execution:"filled", spread_bps:.15,
+    confidence_enabled:true, confidence_threshold:.45, edge_filter_enabled:true, edge_filter_threshold_bps:.5};
   row.trace.mlp = {incoming:[[0,.75,2,.1]], inputs:Array(96).fill(.2), hidden:[.5,...Array(23).fill(0)], updates:11,
     weights:[Array(24).fill(-.1),Array(24).fill(0),Array(24).fill(.5)],bias:[0,0,0]};
   const batch = {
@@ -320,6 +324,10 @@ function testForecastInspector() {
   assert.match(r.traceHybrid.innerHTML,/60s/);
   assert.match(r.traceHybridSource.textContent,/31 online updates/);
   assert.match(r.traceHybridAction.innerHTML,/below expected edge/);
+  assert.match(r.traceHybridAction.innerHTML,/Multi · 30s.*filled/);
+  assert.match(r.traceHybrid.innerHTML,/30s · best/);
+  assert.match(r.traceHybrid.innerHTML,/0\.550.*PASS/);
+  assert.doesNotMatch(r.traceHybrid.innerHTML,/undefined|NaN/);
   press("traceWeights");
   assert.match(r.traceAdaptive.innerHTML,/Depth balance → Up .*1.000/);
   assert.match(r.traceMlp.innerHTML,/Depth balance → ReLU 1/);
@@ -759,6 +767,26 @@ async function run() {
   assert.match(tab.refs.hybridProgress.innerHTML,/52.2%/);
   assert.match(tab.refs.classHistograms.innerHTML,/CNN \+ GRU \+ TCN/);
   assert.doesNotMatch(tab.refs.hybridProgress.innerHTML,/NaN|undefined/);
+  comparison.models.hybrid_multi = {...wallet, started_ms:wallNow-8000,
+    trades:[{side:-1, qty:.002, opened_ms:wallNow-61000, closed_ms:wallNow, entry:50000,exit:49990,
+      pnl:.02, horizon_ms:60000,expected_edge_bps:.712}]};
+  comparison.wallet_matched = {started_ms:wallNow-8000, forecasts:13,eligible:10,by_horizon:{"60000":{entries:1,signals:2}},
+    models:Object.fromEntries(Object.keys(comparison.models).map(k=>[k,{...wallet,start_equity:10000,equity_change:.25}]))};
+  comparison.predictions[0].hybrid_multi = {horizon_ms:60000,expected_edge_bps:.712,action:-1,raw_action:-1,execution:"filled"};
+  tab.refs.modelFilter.value = "hybrids";
+  tab.refs.modelFilter.listeners.get("change")();
+  assert.match(tab.refs.walletComparison.innerHTML,/Hybrid · multi.*13 forecasts.*60s.*2 \/ 1/s);
+  assert.match(tab.refs.equityTable.innerHTML,/CNN \+ GRU \+ TCN.*Hybrid · multi/s);
+  assert.doesNotMatch(tab.refs.equityTable.innerHTML,/Adaptive/);
+  assert.match(tab.refs.historyRows.innerHTML,/60s.*0\.712/);
+  assert.doesNotMatch(tab.refs.matchedResults.innerHTML,/Hybrid · multi/);
+  tab.refs.modelFilter.value = "hybrid_multi";
+  tab.refs.modelFilter.listeners.get("change")();
+  click("predictions");
+  assert.match(tab.refs.historyRows.innerHTML,/60s.*0\.712.*Short.*filled/s);
+  assert.doesNotMatch(tab.refs.historyRows.innerHTML,/NaN|undefined|✓|×/);
+  assert.match(tab.refs.matchedResults.innerHTML,/CNN \+ GRU \+ TCN/);
+  click("trades");
   tab.refs.modelFilter.value = "frozen";
   tab.refs.modelFilter.listeners.get("change")();
   assert.match(tab.refs.historyRows.innerHTML, /No paper fills/);

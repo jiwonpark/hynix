@@ -326,9 +326,9 @@ def _majority(counts: Sequence[int]) -> Tuple[Optional[str], Optional[float]]:
     return CLASS_NAMES[best], int(counts[best]) / total
 
 
-def _action(probabilities: Sequence[float]) -> int:
+def _action(probabilities: Sequence[float], threshold: float = CONFIDENCE_THRESHOLD) -> int:
     best = max(range(len(probabilities)), key=probabilities.__getitem__)
-    if best == 1 or probabilities[best] < CONFIDENCE_THRESHOLD:
+    if best == 1 or probabilities[best] < threshold:
         return 0
     return 1 if best == 2 else -1
 
@@ -394,6 +394,8 @@ class LighterOnlineQuoteModel:
         # the runtime wires this gate to the authenticated evaluator condition.
         self._edge_filter_enabled = False
         self._min_expected_edge_bps = DEFAULT_MIN_EXPECTED_EDGE_BPS
+        self._hybrid_confidence = CONFIDENCE_THRESHOLD
+        self._hybrid_confidence_enabled = True
         self._feature_history: Deque[List[float]] = deque(maxlen=SEQUENCE_LENGTH - 1)
         self._state = self._default_state()
         self._recent: Deque[Tuple[int, int, int]] = deque()
@@ -523,15 +525,55 @@ class LighterOnlineQuoteModel:
                     error * float(feature) - L2 * float(row[index])
                 )
 
-    def configure_edge_filter(self, *, enabled: bool, min_expected_edge_bps: float) -> None:
+    def configure_edge_filter(self, *, enabled: bool, min_expected_edge_bps: float,
+                              hybrid_confidence: float = CONFIDENCE_THRESHOLD,
+                              use_hybrid_confidence: bool = True) -> None:
         """Wire the shared evaluator's expected-edge condition into model actions."""
 
         threshold = float(min_expected_edge_bps)
         if not math.isfinite(threshold) or threshold < 0:
             raise ValueError("min_expected_edge_bps must be finite and non-negative")
+        if not 0 <= hybrid_confidence <= 1:
+            raise ValueError("hybrid_confidence must be between zero and one")
         with self._lock:
             self._edge_filter_enabled = bool(enabled)
             self._min_expected_edge_bps = threshold
+            self._hybrid_confidence = hybrid_confidence
+            self._hybrid_confidence_enabled = use_hybrid_confidence
+
+    def _hybrid_threshold(self):
+        return self._hybrid_confidence if self._hybrid_confidence_enabled else 0.
+
+    def _multi_horizon(self, forecasts, spread):
+        """Choose one execution horizon from the same pre-update predictions.
+
+        Size is trained on all returns, including flat labels. Restore the
+        conditional up/down bias so move probability isn't counted twice.
+        """
+        candidates = []
+        for f in forecasts:
+            down, flat, up = probs = f["probabilities"]
+            magnitude = f["magnitude_bps"]
+            move = magnitude * ((up - down) / (up + down)) if up + down else 0.
+            edge = abs(move) - spread
+            raw = _action(probs, self._hybrid_threshold()) if up != down else 0
+            passed = not self._edge_filter_enabled or edge >= self._min_expected_edge_bps
+            candidates.append({
+                "horizon_ms": f["horizon_ms"], "probabilities": probs,
+                "magnitude_bps": magnitude, "expected_move_bps": move,
+                "expected_edge_bps": edge, "raw_action": raw,
+                "edge_filter_passed": passed, "action": raw if passed else 0,
+            })
+        # Break ties in favour of the shorter hold. With no eligible class,
+        # retain the strongest rejected estimate for inspection only.
+        best = max(candidates, key=lambda c: (
+            bool(c["raw_action"]), c["expected_edge_bps"], -c["horizon_ms"]))
+        decision = dict(best, spread_bps=spread,
+                        confidence_threshold=self._hybrid_threshold(),
+                        confidence_enabled=self._hybrid_confidence_enabled,
+                        edge_filter_enabled=self._edge_filter_enabled,
+                        edge_filter_threshold_bps=self._min_expected_edge_bps)
+        return decision, candidates
 
     @staticmethod
     def _expected_edge(
@@ -561,8 +603,9 @@ class LighterOnlineQuoteModel:
 
     def _action_with_edge(
         self, probabilities: Sequence[float], quote: Mapping[str, Any],
+        threshold: float = CONFIDENCE_THRESHOLD,
     ) -> Tuple[int, float, float, bool]:
-        raw_action = _action(probabilities)
+        raw_action = _action(probabilities, threshold)
         expected_move, expected_edge = self._expected_edge(
             probabilities,
             quote,
@@ -675,7 +718,8 @@ class LighterOnlineQuoteModel:
                     self._hybrid_error = str(error)[:180] or type(error).__name__
             if hybrid_trace:
                 predictions["hybrid"] = hybrid_trace["forecasts"][0]["probabilities"]
-            decisions = {key: self._action_with_edge(values, quote)
+            decisions = {key: self._action_with_edge(
+                values, quote, self._hybrid_threshold() if key == "hybrid" else CONFIDENCE_THRESHOLD)
                          for key, values in predictions.items()}
             (adaptive_action, adaptive_expected_move,
              adaptive_expected_edge, adaptive_edge_passed) = decisions["adaptive"]
@@ -712,7 +756,7 @@ class LighterOnlineQuoteModel:
                     forecasts[key] = {
                         "class": max(range(3), key=values.__getitem__),
                         "action": action,
-                        "raw_action": _action(values),
+                        "raw_action": _action(values, self._hybrid_threshold() if key == "hybrid" else CONFIDENCE_THRESHOLD),
                         "probabilities": values,
                         "expected_move_bps": expected_move,
                         "expected_edge_bps": expected_edge,
@@ -720,6 +764,10 @@ class LighterOnlineQuoteModel:
                         "edge_filter_threshold_bps": self._min_expected_edge_bps,
                         "edge_filter_passed": edge_passed,
                     }
+                if "hybrid" in forecasts and (executable or "hybrid_execution" in comparison):
+                    forecasts["hybrid_multi"], candidates = self._multi_horizon(
+                        hybrid_trace["forecasts"], quote["spread_bps"])
+                    hybrid_trace = dict(hybrid_trace, candidates=candidates)
                 # Keep the exact five-level execution book used before the
                 # ten-level learner joined. All wallets use this same book.
                 book = dict(quote, bids=quote["bids"][:5], asks=quote["asks"][:5])
@@ -835,6 +883,8 @@ class LighterOnlineQuoteModel:
                 "observe_max_age_ms": MODEL_OBSERVE_MAX_AGE_MS,
                 "min_move_bps": MIN_MOVE_BPS,
                 "confidence_threshold": CONFIDENCE_THRESHOLD,
+                "hybrid_confidence": {"enabled": self._hybrid_confidence_enabled,
+                                      "threshold": self._hybrid_confidence},
                 "edge_filter": {
                     "enabled": self._edge_filter_enabled,
                     "min_expected_edge_bps": self._min_expected_edge_bps,

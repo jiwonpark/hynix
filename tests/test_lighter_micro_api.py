@@ -1262,3 +1262,19 @@ def test_forecast_sse_sends_incremental_batches_and_stops_on_disconnect(monkeypa
 
     asyncio.run(consume())
     assert cursors == [0, 500]
+
+
+def test_paper_hybrid_confidence_setting_is_authenticated_config_backed(tmp_path, monkeypatch):
+    path = tmp_path / "micro.json"
+    runtime = LighterMicroRuntime(NoOrderClient(), path)
+    monkeypatch.setattr(server, "lighter_micro_runtime", runtime)
+    setting = {"key": "hybrid_min_confidence", "enabled": False, "threshold": .52}
+    schema = server._lighter_micro_apply_config_payload({"conditions": [setting]})
+    assert schema["raw"]["entry"]["hybrid_confidence"] == .52
+    assert runtime.online_model.status()["hybrid_confidence"] == dict(enabled=False, threshold=.52)
+    assert runtime.online_model.status()["confidence_threshold"] == .45
+    runtime._save()
+    restored = LighterMicroRuntime(NoOrderClient(), path)
+    assert restored.online_model.status()["hybrid_confidence"] == dict(enabled=False, threshold=.52)
+    with pytest.raises(ValueError):
+        server._lighter_micro_apply_config_payload({"conditions": [dict(setting, threshold=1.01)]})

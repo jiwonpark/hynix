@@ -67,16 +67,20 @@ weights), Sequence MLP, CNN + GRU + TCN and the Uniform control. Each starts
 with $10,000 in an independent paper wallet on its first executable book
 with a forecast. Preserve prior balances, trades, learned weights, original
 frozen weights and pending calls. No historical signals create fills.
-The default comparison begins at hybrid enrollment and scores only books
+The five-second forecast comparison begins at hybrid enrollment and scores only books
 with all five forecasts. The earlier four-model scores continue under
-`mlp_matched`. Signals, entries and equity change cover each wallet's activity
-since enrollment, including activity while another model is warming up.
+`mlp_matched`. The sixth wallet is a second execution policy for the same
+network. Keep its results out of five-second prediction statistics. Track
+signals, entries, closes, wins and equity change separately in `wallet_matched`
+from the first executable multi-horizon forecast. Include wallet activity
+while another model is warming up. The "Both hybrid wallets" filter compares
+two portfolios but displays their shared forecast accuracy only once.
 Display lifetime balances and per-model start times separately. Balanced
 direction accuracy averages up and down recall once both have occurred.
 
 The Lighter equity chart and its table use one period selector, one model
 filter and the same book timestamp. Highlight the table column plotted.
-Matched period is the default once there is a shared start. Plot each
+Matched period defaults to the latest shared wallet start. Plot each
 wallet's change from its own equity at that instant, with a zero reference.
 Lifetime plots actual USD equity from each launch with a $10,000 reference
 and reports net P&L from that balance. Remember the choice locally. The
@@ -100,9 +104,26 @@ show probabilities, absolute move size and realized volatility in basis points.
 Volatility is the square root of the sum of squared book-to-book returns.
 
 Each 5, 15, 30 and 60 second head learns move probability and conditional
-direction along with size and volatility. Only the five-second probabilities
-enter the shared wallet rules, including the existing class-average expected
-edge and five levels of execution depth. A gap over five seconds invalidates
+direction along with size and volatility. The original hybrid uses five-second
+probabilities and class-average returns. Hybrid · multi uses the same four
+outputs without any additional training. For each horizon, estimate the signed
+move as `size × (up − down) / (up + down)`. Size is trained on all returns,
+so use the conditional directional bias. Zero directional mass or tied
+directions give no signal. Estimate net edge as the absolute signed move
+less the current full spread, in basis points. This is a forecast heuristic,
+not a guaranteed return.
+
+Among heads with a winning directional class and sufficient confidence,
+select the largest net edge, preferring a shorter hold on ties. Apply the
+shared expected-edge rule to the winner. Both hybrid wallets use the same
+configurable confidence floor (initially 0.45) and the authenticated minimum
+net edge setting. The confidence setting applies only to forward hybrid
+wallets. The strategy replay cannot simulate either hybrid policy. Show
+forecast-time estimates and condition verdicts in the model inspector.
+Record signals even when the wallet is occupied or depth is insufficient.
+Fix the due time and forecast edge at the fill. A new estimate cannot change
+an open trade's exit time. Both policies consume the same five levels of
+execution depth. A gap over five seconds invalidates
 incomplete training paths and restarts the eight-book context. Pending
 five-second paper calls still follow the common scoring and exit windows.
 Online updates train all encoders on newly observed outcomes and persist with
@@ -122,7 +143,9 @@ Score the original forecast on every resolved book, even while occupied.
 Up vs down compares the two probabilities on actual non-flat moves, including
 skipped entries. An exact tie earns half credit. The three-class score breaks
 ties down. Show rolling 100-label accuracy and wait for two complete windows
-before reporting a change. The uniform control never signals.
+before reporting a change. The uniform control never signals. In the
+prediction history, actual returns and correctness marks refer to five
+seconds. The multi column displays the decision, horizon and estimated edge.
 
 The BTC hit and miss histograms group realized five-second moves in basis
 points. The flat bin includes both ±0.2 bps boundaries. The other cutoffs

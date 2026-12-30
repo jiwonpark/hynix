@@ -112,7 +112,8 @@
     adaptive: {label: "Adaptive", color: "#70c3ff", note: "Updates on each label"},
     anchor: {label: "Frozen at launch", color: "#ffbd61", note: "Same starting weights"},
     sequence_mlp: {label: "Sequence MLP", color: "#dc99ff", note: "16 snapshots · online learning"},
-    hybrid: {label: "CNN + GRU + TCN", color: "#53d6bc", note: "Raw book + trades · 5s execution"},
+    hybrid: {label: "CNN + GRU + TCN", color: "#53d6bc", note: "Original · 5s"},
+    hybrid_multi: {label: "Hybrid · multi", color: "#ff9d83", note: "Same CNN + GRU + TCN · 5 / 15 / 30 / 60s"},
     frozen: {label: "Uniform", color: "#a4b6cc", note: "Equal probabilities"},
   };
   const MODEL_IDS = Object.keys(PAPER_MODELS);
@@ -152,7 +153,7 @@
       const name = PAPER_MODELS[key];
       return `<article class="lm-wallet" data-wallet="${key}" style="--model-color:${name.color}">
         <div class="lm-wallet-head"><div>${nameTag(key)} <small>${name.note}</small></div>
-        <div>${pos ? `${sideText(pos.side)} ${pos.qty.toFixed(6)} BTC` : "Flat"}</div></div>
+        <div>${pos ? `${sideText(pos.side)} ${pos.qty.toFixed(6)} BTC${pos.horizon_ms ? " · "+pos.horizon_ms/1000+"s" : ""}` : "Flat"}</div></div>
         <div class="lm-wallet-values">
           <div><small>Equity · USD</small><strong>${usd(w.equity)}</strong></div>
           <div><small>Net P&amp;L</small>${pnlText(w.equity - data.initial_usd)}</div>
@@ -168,11 +169,12 @@
   // Build the chart and ledger from one snapshot and one set of baselines.
   // The latest mark is the same value in the table, line and tooltip.
   function equityView(data, selected, period) {
-    const matched = period === "matched" && Boolean(data.matched);
+    const cohort = data.wallet_matched || data.matched;
+    const matched = period === "matched" && Boolean(cohort);
     const reference = matched ? 0 : data.initial_usd;
     const rows = selected.map(key => {
-      const wallet = data.models[key], score = data.matched?.models?.[key];
-      const since = matched ? data.matched.started_ms : wallet.started_ms ?? data.started_ms;
+      const wallet = data.models[key], score = cohort?.models?.[key];
+      const since = matched ? cohort.started_ms : wallet.started_ms ?? data.started_ms;
       const base = finiteNumber(matched ? score?.start_equity : data.initial_usd);
       const marked = wallet.marked_ms === data.as_of_ms && (!matched || score?.equity_change !== null);
       const end = marked ? finiteNumber(wallet.equity) : null;
@@ -250,7 +252,7 @@
         if (split || t === last) dots += `<circle cx="${xx}" cy="${yy}" r="2.5" fill="${color}"/>`;
         prev = t;
       }
-      const dash = key === "adaptive" ? "" : key === "anchor" ? "7 4" : key === "sequence_mlp" ? "12 3" : key === "hybrid" ? "8 3 2 3" : "2 5";
+      const dash = key === "adaptive" ? "" : key === "anchor" ? "7 4" : key === "sequence_mlp" ? "12 3" : key === "hybrid" ? "8 3 2 3" : key === "hybrid_multi" ? "4 2" : "2 5";
       return `<path d="${path}" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="${dash}"/>${dots}`;
     }).join("");
     const dateLabel = t => new Date(t+9*3600000).toISOString().slice(5,10);
@@ -373,18 +375,29 @@
   const isVector = (v, size) => Array.isArray(v) && v.length === size && v.every(Number.isFinite);
   const isMatrix = W => Array.isArray(W) && W.length === 3 && W.every(w => isVector(w, MODEL_INPUTS.length));
 
-  function hybridDiagram(trace) {
+  function hybridDiagram(trace, multi) {
     const values = trace?.activations;
     if (!isVector(values?.cnn,12) || !isVector(values?.gru,8) || !isVector(values?.tcn,16)
         || !trace.forecasts?.every(f => isVector(f.probabilities,3))) return "";
     const layer = (name, units) => `<div><strong>${name}</strong>
       <div class="lm-activation">${units.map((v,i) =>
         `<i style="background:${v < 0 ? "#ff8188" : "#53d6bc"};opacity:${.1+.9*Math.abs(v)}" title="Unit ${i+1} · ${signed(v,4)}"></i>`).join("")}</div></div>`;
+    const candidates = multi && trace.candidates;
+    const verdict = (on, passed) => !on ? "OFF" : passed ? '<b class="lm-positive">PASS</b>' : "WAITING";
     const rows = trace.forecasts.map(f => {
       const [down, flat, up] = f.probabilities;
-      return [f.horizon_ms === 5000 ? "<b>5s · wallet</b>" : (f.horizon_ms/1000)+"s",
+      const chosen = multi?.raw_action && multi.horizon_ms === f.horizon_ms;
+      const row = [chosen ? '<b style="color:#ff9d83">'+f.horizon_ms/1000+'s · best</b>' : f.horizon_ms/1000+"s",
         pctScore(down), pctScore(flat), pctScore(up),
         finiteNumber(f.magnitude_bps)?.toFixed(2) ?? "—", finiteNumber(f.volatility_bps)?.toFixed(2) ?? "—"];
+      if (candidates) {
+        const c = candidates.find(x => x.horizon_ms === f.horizon_ms);
+        if (!c) return [...row, "—", "—", "—", "—"];
+        row.push(signed(c.expected_move_bps,3), signed(c.expected_edge_bps,3),
+          c.probabilities[1] === Math.max(...c.probabilities) ? "Flat" : verdict(multi.confidence_enabled,c.raw_action),
+          verdict(multi.edge_filter_enabled,c.edge_filter_passed));
+      }
+      return row;
     });
     return `<div class="lm-hybrid-grid">
         ${layer("Book CNN · "+ Number(trace.levels) +" levels per side", values.cnn)}
@@ -392,7 +405,10 @@
         ${layer("Causal TCN · 8 books", values.tcn)}
       </div>
       <div class="lm-source">Latest book and tape encodings feed the temporal network · green positive, red negative · brightness shows activation strength</div>
-      <div class="scroll">${paperTable(["Horizon","Down","Flat","Up","Size · bps","Volatility · bps"],rows,"")}</div>`;
+      <div class="scroll">${paperTable(["Horizon","Down","Flat","Up","Size · bps","Volatility · bps",
+        ...(candidates ? ["Signed · bps","Net · bps","Confidence","Edge"] : [])],rows,"")}</div>
+      ${candidates ? `<div class="lm-source">Hybrid · multi estimates price change from size × direction bias among non-flat moves. Net is the absolute estimate less ${multi.spread_bps.toFixed(3)} bps spread.
+        Confidence ${multi.confidence_enabled ? "≥ "+pctScore(multi.confidence_threshold) : "off"} · net edge ${multi.edge_filter_enabled ? "≥ "+multi.edge_filter_threshold_bps+" bps" : "off"} · best eligible direction wins, shorter horizon breaks ties.</div>` : ""}`;
   }
 
   function modelDiagram(width, features, weights, prediction, raw) {
@@ -680,9 +696,9 @@
       if (target && target.frame !== row) {
         target.frame = row;
         const hybrid = row?.trace?.hybrid;
-        target.innerHTML = row?.hybrid ? hybridDiagram(hybrid) : "";
+        target.innerHTML = row?.hybrid ? hybridDiagram(hybrid, row.hybrid_multi) : "";
         this.tab.setText("traceHybridSource", target.innerHTML
-          ? `${kstClock(row.time_ms)} KST · ${displayValue(hybrid.updates)} online updates · forecast-time activations · only 5s drives the wallet`
+          ? `${kstClock(row.time_ms)} KST · ${displayValue(hybrid.updates)} online updates · forecast-time activations · original wallet uses 5s${row.hybrid_multi ? " · multi compares all four" : ""}`
           : "No hybrid forecast for this book");
         this.r.traceHybridAction.innerHTML = "";
       }
@@ -746,7 +762,9 @@
       };
       r.traceAdaptiveAction.innerHTML = decision(row.adaptive);
       r.traceFrozenAction.innerHTML = decision(row.anchor);
-      if (r.traceHybridAction) r.traceHybridAction.innerHTML = row.hybrid ? decision(row.hybrid) : "";
+      if (r.traceHybridAction) r.traceHybridAction.innerHTML = row.hybrid
+        ? "Original · " + decision(row.hybrid) + (row.hybrid_multi
+          ? `<br><span style="color:#ff9d83">Multi${row.hybrid_multi.raw_action ? " · "+row.hybrid_multi.horizon_ms/1000+"s" : ""}</span> · ${decision(row.hybrid_multi)}` : "") : "";
       if (r.traceMlpAction) r.traceMlpAction.innerHTML = row.sequence_mlp ? decision(row.sequence_mlp) : "";
     }
   }
@@ -1350,6 +1368,11 @@
           @media(max-width:850px){.lm-diagrams{grid-template-columns:minmax(0,1fr)}.lm-frame .lm-source{margin:0}.lm-diagram{padding:10px}}
           @media(max-width:480px){.lm-inspector .lm-btn{font-size:11px;padding:6px 7px}.lm-inspector-tools{gap:5px}.lm-frame{font-size:11px}}
           .lm-compare-heading{margin:16px 0 8px}.lm-compare-heading h3,.lm-comparison h3{margin:0;font-size:15px}
+          [data-micro-ref="walletComparison"]{margin-bottom:10px}
+          .lm-multi-counts{padding:10px 12px;background:#1e252f;border-left:3px solid #ff9d83;border-radius:4px;margin-top:8px;color:#c4d2e0;font-size:12px;line-height:1.6}
+          .lm-multi-counts strong{color:#ff9d83;margin-right:9px}
+          .lm-multi-counts div{display:flex;flex-wrap:wrap;gap:3px 18px;margin-top:3px;font-variant-numeric:tabular-nums}
+          .lm-multi-counts b{color:#f0f7ff}
           .lm-equity-period{display:flex;gap:3px;flex-wrap:wrap;background:#0b141e;padding:3px;border-radius:8px}
           .lm-equity-period .lm-btn{padding:7px 10px;font-size:12px;color:#afc2d7;background:transparent;border-color:transparent}
           .lm-equity-period .lm-btn[aria-pressed=true]{background:#233e58;border-color:#5484ae;color:#f0f7ff}
@@ -1509,9 +1532,11 @@
               <div><h3>Model comparison</h3><div class="lm-source" data-micro-ref="comparisonSummary"></div></div>
               <select data-micro-ref="modelFilter" aria-label="Models in charts and history">
                 <option value="all">All models</option>
+                <option value="hybrids">Both hybrid wallets</option>
                 ${MODEL_IDS.map(id => `<option value="${id}">${PAPER_MODELS[id].label}</option>`).join("")}
               </select>
             </div>
+            <section class="lm-panel" aria-label="Matched wallet results" data-micro-ref="walletComparison" hidden></section>
             <section class="lm-panel" aria-label="Matched model results">
               <div class="scroll" data-micro-ref="matchedResults"></div>
               <div class="lm-source" data-micro-ref="matchedNote"></div>
@@ -1684,7 +1709,7 @@
 
             <section class="lm-panel" aria-label="Authenticated evaluator configuration">
               <h3>Authenticated evaluator configuration</h3>
-              <div class="lm-live-note">Read-only by default. Saving changes shared PAPER/LIVE evaluator thresholds only. Live execution remains locked unless the backend explicitly reports an implemented order submitter; this module has no order route.</div>
+              <div class="lm-live-note">Read-only by default. Hybrid confidence applies to both forward paper wallets only. Strategy replay excludes both hybrid policies. Live execution remains locked unless the backend explicitly reports an implemented order submitter; this module has no order route.</div>
               <div class="lm-safeguard" aria-label="Live execution status">
                 <div><strong>Live execution</strong><small data-micro-ref="executionLockHelp">Shadow/paper only · no live order submitter or arm route</small></div>
                 <span class="lm-badge blocked" data-micro-ref="executionLockStatus">LOCKED</span>
@@ -2922,14 +2947,21 @@
 
     selectedModels() {
       const selected = this.refs.modelFilter.value;
+      if (selected === "hybrids") return ["hybrid","hybrid_multi"];
       return MODEL_IDS.includes(selected) ? [selected] : MODEL_IDS;
+    }
+
+    selectedForecasters(data) {
+      const selected = this.selectedModels().map(k => k === "hybrid_multi" ? "hybrid" : k);
+      return [...new Set(selected)].filter(k => (data.matched || data).models?.[k]);
     }
 
     renderEquity() {
       const d = this.status?.online_model?.comparison;
       const refs = this.refs;
-      const matched = Boolean(d?.matched?.models && this.equityPeriod === "matched");
-      refs.equityMatched.disabled = !d?.matched?.models;
+      const cohort = d?.wallet_matched || d?.matched;
+      const matched = Boolean(cohort?.models && this.equityPeriod === "matched");
+      refs.equityMatched.disabled = !cohort?.models;
       refs.equityLifetime.disabled = !d?.models;
       refs.equityMatched.setAttribute("aria-pressed", String(matched));
       refs.equityLifetime.setAttribute("aria-pressed", String(!matched && !!d?.models));
@@ -2972,7 +3004,7 @@
     renderPaperPlots() {
       const d = this.status?.online_model?.comparison;
       if (!d) return;
-      const ids = this.selectedModels().filter(k => d.models?.[k]);
+      const ids = this.selectedForecasters(d);
       const scores = d.matched || d;
       this.renderEquity();
       const target = this.refs.accuracyPlot;
@@ -3010,10 +3042,37 @@
         : "Waiting for basis-point ranges");
     }
 
+    renderWalletComparison(d) {
+      const paired = d?.wallet_matched, panel = this.refs.walletComparison;
+      panel.hidden = !paired;
+      if (!paired) { panel.innerHTML = ""; return; }
+      const keys = this.selectedModels().filter(k => paired.models[k]);
+      const rows = keys.map(key => {
+        const w = paired.models[key];
+        return [nameTag(key), w.signals, w.entries, w.closed,
+          w.closed ? pctScore(w.wins / w.closed) : "—",
+          w.equity_change == null ? "Delayed" : pnlText(w.equity_change)];
+      });
+      const counts = [5, 15, 30, 60].map(s => {
+        const n = paired.by_horizon[s * 1000];
+        return `<span><b>${s}s</b> &nbsp;${n?.signals || 0} / ${n?.entries || 0}</span>`;
+      }).join("");
+      const multi = paired.models.hybrid_multi;
+      panel.innerHTML = `<div class="lm-chart-head"><h3>Paper execution</h3>
+          <small class="lm-source">${this.comparisonStale ? "STALE · " : ""}Lighter BTC · ${formatKstDateTime(d.as_of_ms)}</small></div>
+        <div class="lm-source">Matched wallets since ${formatKstDateTime(paired.started_ms)} · includes open P&amp;L</div>
+        <div class="scroll">${paperTable(["Wallet","Signals","Entries","Closed","Won","Period P&L"],rows,"Waiting for wallets")}</div>
+        ${keys.includes("hybrid_multi") ? `<div class="lm-multi-counts">
+          <strong>Hybrid · multi</strong> ${displayValue(paired.forecasts)} forecasts · ${displayValue(paired.eligible)} with an eligible direction · ${displayValue(multi.signals)} signals
+          <div><span>Signals / entries</span>${counts}</div>
+        </div>` : ""}`;
+    }
+
     renderComparison() {
       const model = this.status?.online_model, d = model?.comparison;
       const refs = this.refs;
       this.renderHistory();
+      this.renderWalletComparison(d);
       if (!d || !["adaptive", "anchor", "frozen"].every(k => d.models?.[k])) {
         this.renderEquity();
         for (const ref of ["wallets", "matchedResults", "hybridProgress", "accuracyPlot", "hitMissPlot", "classHistograms", "progressTable"]) {
@@ -3025,13 +3084,13 @@
         return;
       }
       const scores = d.matched || d;
-      const ids = this.selectedModels().filter(k => d.models[k]), {adaptive, anchor} = scores.models;
+      const ids = this.selectedForecasters(d), {adaptive, anchor} = scores.models;
       const launch = d.matched?.models?.hybrid ? "hybrid" : "MLP";
       const h = model.hybrid;
       refs.hybridProgress.innerHTML = "";
       if (model.hybrid_error) {
         refs.hybridProgress.innerHTML = '<div class="lm-delayed">Hybrid learning unavailable · ' + escapeHtml(model.hybrid_error) + '</div>';
-      } else if (h?.scores && ["all","hybrid",""].includes(refs.modelFilter.value)) {
+      } else if (h?.scores && ["all","hybrid","hybrid_multi","hybrids",""].includes(refs.modelFilter.value)) {
         const info = h.pretrain, change = h.last_change || {};
         const deltas = ["cnn","gru","tcn"].map(k => k.toUpperCase()+" "+(finiteNumber(change[k])?.toExponential(1) ?? "—")).join(" · ");
         refs.hybridProgress.innerHTML = `<h4>Hybrid learning · ${displayValue(h.steps)} online updates</h4>
@@ -3043,19 +3102,19 @@
           <div class="lm-source">Live scores use continuous book paths since training began. Gaps over 5s invalidate a path. Test scores use the reserved end of the historical tape. MAE is mean absolute error.</div>`;
       }
       refs.matchedResults.innerHTML = d.matched ? paperTable(
-        ["Model", "Down / flat / up", "Up vs down", "Balanced", "Brier ↓", "Signals", "Entries", "Equity change"],
+        ["5s forecast", "Down / flat / up", "Up vs down", "Balanced", "Brier ↓", ...(d.wallet_matched ? [] : ["Signals", "Entries", "Equity change"])],
         ids.map(key => {
           const w = scores.models[key];
           return [nameTag(key), pctScore(w.accuracy), key === "frozen" ? "Tie" : pctScore(w.up_down_accuracy), pctScore(w.balanced_direction),
-            w.brier?.toFixed(4) ?? "—", w.signals, w.entries, w.equity_change == null ? "Delayed" : pnlText(w.equity_change)];
+            w.brier?.toFixed(4) ?? "—", ...(d.wallet_matched ? [] : [w.signals, w.entries, w.equity_change == null ? "Delayed" : pnlText(w.equity_change)])];
         })) : "";
       this.setText("matchedNote", d.matched
-        ? `Up vs down compares probabilities on ${scores.moves} non-flat moves, including skipped trades. Ties count half. Balanced gives both directions equal weight. Wallet changes include all activity since the ${launch} joined.${this.comparisonStale ? " Last known results · feed stale." : ""}`
+        ? `Up vs down compares probabilities on ${scores.moves} non-flat moves, including skipped trades. Ties count half. Balanced gives both directions equal weight. ${d.wallet_matched ? "The two hybrid wallets share one network. Scores here cover its 5s head only." : `Wallet changes include all activity since the ${launch} joined.`}${this.comparisonStale ? " Last known results · feed stale." : ""}`
         : "Waiting for the Sequence MLP wallet’s first eligible book");
       refs.wallets.innerHTML = paperWallets(d);
       this.setText("walletSource", `Lighter BTC · book ${formatKstDateTime(d.as_of_ms)} · ${usd(d.initial_usd, 0)} each at launch · lifetime totals`);
-      this.setText("walletTerms", `Each wallet tracks the model’s directional signals with one position up to ${usd(d.stake_usd, 0)}. Entries cross the spread at the touch. Exits use the first fresh book with enough depth after ${model.horizon_ms / 1000}s. Fees ${model.exchange_fee_bps} bps. Delayed fills can outlive a missed label. Uniform assigns equal probabilities, breaks ties down for accuracy and never signals. Strategy replay and real balances are separate.`);
-      this.setText("comparisonSummary", `${d.matched ? "Matched since " + launch + " launch" : "Since"} ${formatKstDateTime(scores.started_ms)} · ${scores.scored} scored · ${scores.pending} pending · ${scores.missed} missed`);
+      this.setText("walletTerms", `Each wallet tracks the model’s directional signals with one position up to ${usd(d.stake_usd, 0)}. Entries cross the spread at the touch. Exits use the first fresh book with enough depth at or after the forecast horizon (${model.horizon_ms / 1000}s for the original wallets, 5 / 15 / 30 / 60s for Hybrid · multi). Fees ${model.exchange_fee_bps} bps. Delayed fills can outlive a missed label. Uniform assigns equal probabilities, breaks ties down for accuracy and never signals. Strategy replay and real balances are separate.`);
+      this.setText("comparisonSummary", `${d.matched ? "Matched since " + launch + " launch" : "Since"} ${formatKstDateTime(scores.started_ms)} · ${scores.scored} scored · ${scores.pending} pending · ${scores.missed} missed · 5s forecasts`);
       this.setText("progressSummary", `Rolling accuracy · last ${Math.min(scores.scored, d.window)} labels · Adaptive vs Frozen ${pctDelta(adaptive.recent_accuracy, anchor.recent_accuracy)}${d.matched ? " · MLP vs Adaptive " + pctDelta(scores.models.sequence_mlp.recent_accuracy, adaptive.recent_accuracy) : ""}`);
       this.renderPaperPlots();
       refs.progressTable.innerHTML = paperTable(["Model", "Recent", "Previous", "All", "Directional", "Brier ↓"], ids.map(k => {
@@ -3107,14 +3166,16 @@
           if (!w) return [];
           return [...w.trades, ...(w.position ? [{...w.position, pnl: w.unrealized}] : [])].map(t => ({...t, model:k}));
         }).sort((a,b) => b.opened_ms - a.opened_ms);
-        table = paperTable(["Model", "Side", "Opened · KST", "Exit · KST", "BTC", "Entry", "Exit / mark", "Held", "P&L"],
-          trades.map(t => [nameTag(t.model), sideText(t.side), kstClock(t.opened_ms),
+        table = paperTable(["Model", "Side", "Horizon", "Est. net · bps", "Opened · KST", "Exit · KST", "BTC", "Entry", "Exit / mark", "Held", "P&L"],
+          trades.map(t => [nameTag(t.model), sideText(t.side),
+            (t.horizon_ms ?? (t.due_ms - t.opened_ms)) > 0 ? (t.horizon_ms ?? (t.due_ms - t.opened_ms))/1000+"s" : "—",
+            finiteNumber(t.expected_edge_bps)?.toFixed(3) ?? "—", kstClock(t.opened_ms),
             t.closed_ms ? `${kstClock(t.closed_ms)}${t.late ? " · late" : ""}` : "Open",
             t.qty.toFixed(7), usd(t.entry, 2), usd(t.exit ?? t.mark, 2),
             `${((Number(t.closed_ms || t.marked_ms) - t.opened_ms) / 1000).toFixed(1)}s`, pnlText(t.pnl)]),
           d ? "No paper fills for the selected models" : "Paper trade history unavailable");
       } else {
-        description = "Latest 60 forecasts · class probability and signal outcome · ✓ correct · × incorrect";
+        description = "Latest 60 forecasts · ✓ / × and outcomes apply to 5s only · multi shows its chosen hold and estimated net edge";
         const labels = ["Down", "Flat", "Up"];
         const reason = {filled: "filled", occupied: "busy", depth: "thin book", stale: "stale", capacity: "capacity", edge: "edge below threshold"};
         const visible = (d?.predictions || []).filter(p => {
@@ -3124,12 +3185,17 @@
           if (outcome === "signals") return ids.some(k => p[k]?.action);
           return true;
         });
-        table = paperTable(["Forecast · KST", "Actual", "Move · bps", ...ids.map(nameTag), "Mid", "Resolved · KST"],
+        table = paperTable(["Forecast · KST", "Actual · 5s", "Move · bps", ...ids.map(nameTag), "Mid", "Resolved · KST"],
           visible.map(p => {
             const scored = Number.isInteger(p.actual);
             const cells = ids.map(k => {
               const call = p[k];
               if (!call) return "No forecast";
+              if (k === "hybrid_multi") {
+                if (!call.raw_action) return "No eligible direction";
+                const entry = call.action ? `${sideText(call.action)} · ${reason[call.execution] || "unfilled"}` : "Below expected edge";
+                return `${call.horizon_ms/1000}s · ${signed(call.expected_edge_bps,3)} bps<small>${entry}</small>`;
+              }
               const hit = !scored ? "" : call.class === p.actual ? '<b class="lm-positive">✓</b>' : '<b class="lm-negative">×</b>';
               const action = call.action ? `${sideText(call.action)} · ${reason[call.execution] || "—"}` : call.execution === "edge" ? "Below expected edge" : "No signal";
               return `${hit} ${labels[call.class]} ${pctScore(call.probabilities[call.class])}<small>${action}</small>`;
@@ -3170,6 +3236,7 @@
       if (this.comparisonStale !== Boolean(stale)) {
         this.comparisonStale = Boolean(stale);
         this.renderEquity();
+        this.renderWalletComparison(model?.comparison);
       }
       this.inspector.clock();
       this.renderHistoryHealth();

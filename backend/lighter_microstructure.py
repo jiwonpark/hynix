@@ -137,8 +137,13 @@ class MicrostructureEntryConfig:
     taker_fee_bps_per_side: float = 1.0
     slippage_bps_per_side: float = 0.5
     extra_round_trip_cost_bps: float = 0.0
+    # Used by the two online hybrid paper wallets, outside strategy replay.
+    use_hybrid_confidence: bool = True
+    hybrid_confidence: float = 0.45
 
     def __post_init__(self) -> None:
+        if not 0 <= self.hybrid_confidence <= 1:
+            raise ValueError("hybrid_confidence must be between zero and one")
         if int(self.depth_levels) < 1:
             raise ValueError("depth_levels must be at least 1")
         if int(self.trade_flow_lookback_ms) < 1:

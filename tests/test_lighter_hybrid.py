@@ -173,3 +173,96 @@ def test_invalid_seed_or_historical_data_cannot_create_calls(tmp_path):
     assert other.status()["hybrid_error"]
     other.observe(book(1234))
     assert "adaptive" in report(other)["models"]
+
+
+def forecasts(sizes=(1, 3, 2, 4)):
+    return [dict(horizon_ms=h, probabilities=p, magnitude_bps=m, volatility_bps=1.)
+            for h, p, m in zip(net.HORIZONS, [
+                [.3, .1, .6], [.1, .1, .8], [.1, .8, .1], [.75, .1, .15]], sizes)]
+
+
+def test_multi_ranks_all_heads_using_directional_size_and_spread(tmp_path):
+    model = load(tmp_path)
+    model.configure_edge_filter(enabled=True, min_expected_edge_bps=.5)
+    heads = forecasts()
+    win, estimates = model._multi_horizon(heads, .25)
+    assert [x["horizon_ms"] for x in estimates] == list(net.HORIZONS)
+    assert [x["expected_move_bps"] for x in estimates] == pytest.approx([1/3, 7/3, 0, -8/3])
+    assert win["action"] == -1 and win["horizon_ms"] == 60000
+    assert win["expected_edge_bps"] == pytest.approx(8/3 - .25)
+    assert estimates[0]["raw_action"] == 1 and estimates[0]["action"] == 0
+    assert estimates[2]["raw_action"] == 0
+    blocked, _ = model._multi_horizon(heads, 2.5)
+    assert blocked["raw_action"] == -1 and blocked["action"] == 0
+    # Never let an ineligible but very large estimate hide a qualifying head.
+    heads[3].update(probabilities=[.44, .42, .14], magnitude_bps=30)
+    assert model._multi_horizon(heads, .25)[0]["horizon_ms"] == 15000
+    model.configure_edge_filter(enabled=True, min_expected_edge_bps=.5, use_hybrid_confidence=False)
+    assert model._multi_horizon(heads, .25)[0]["horizon_ms"] == 60000
+    for head in heads:
+        head.update(probabilities=[.1, .2, .7], magnitude_bps=1.)
+    assert model._multi_horizon(heads[::-1], .25)[0]["horizon_ms"] == 5000
+    heads[2]["magnitude_bps"] = 10
+    assert model._multi_horizon(heads, .25)[0]["horizon_ms"] == 30000
+    model.configure_edge_filter(enabled=False, min_expected_edge_bps=100, hybrid_confidence=.9)
+    assert model._multi_horizon(heads, .25)[0]["raw_action"] == 0
+
+
+def test_multi_wallet_joins_existing_run_and_persists_due_time(tmp_path, monkeypatch):
+    seed(tmp_path)
+    m = load(tmp_path)
+    for i in range(1, 11):
+        m.observe(book(i*1000))
+    # Simulate an original five-model checkpoint with outstanding forecasts.
+    c = m._state["comparison"]
+    del c["hybrid_execution"]
+    for p in m._pending:
+        p["comparison"].pop("hybrid_multi", None)
+    for p in c["curve"]:
+        p["equity"].pop("hybrid_multi", None)
+    m.flush()
+    m = load(tmp_path)
+    m.configure_edge_filter(enabled=True, min_expected_edge_bps=.5)
+    monkeypatch.setattr(m._hybrid, "observe", lambda *args: {"forecasts": forecasts()})
+    m.observe(book(11000), executable=False)
+    assert "hybrid_multi" not in report(m)["models"]
+    assert report(m)["wallet_matched"] is None
+    before = report(m)
+    m.observe(book(12000))
+    start = report(m)
+    assert start["matched"]["started_ms"] == before["matched"]["started_ms"] == 8000
+    assert "hybrid_multi" not in start["matched"]["models"]
+    assert start["wallet_matched"]["started_ms"] == 12000
+    assert start["wallet_matched"]["models"]["hybrid"]["start_equity"] == before["models"]["hybrid"]["equity"]
+    assert start["models"]["hybrid"]["entries"] == before["models"]["hybrid"]["entries"]
+    w = start["models"]["hybrid_multi"]
+    assert w["entries"] == 1 and w["available"] == pytest.approx(9900)
+    assert w["position"]["side"] == -1 and w["position"]["due_ms"] == 72000
+    assert start["curve"][-1]["equity"]["hybrid_multi"] == w["equity"]
+    assert start["predictions"][0]["hybrid"]["execution"] == "edge"
+    assert start["predictions"][0]["hybrid_multi"]["execution"] == "filled"
+    m.observe(book(13000))
+    m.observe(book(14000), executable=False)
+    view = report(m)
+    assert view["predictions"][1]["hybrid_multi"]["execution"] == "occupied"
+    assert view["predictions"][0]["hybrid_multi"]["execution"] == "stale"
+    assert view["wallet_matched"]["models"]["hybrid_multi"]["equity_change"] is None
+    assert view["wallet_matched"]["by_horizon"]["60000"] == {"signals": 3, "entries": 1}
+    assert [s["horizon_ms"] for s in view["entry_signals"] if s["model"]=="hybrid_multi"] == [60000]*3
+    m.flush()
+    restored = load(tmp_path)
+    assert report(restored)["wallet_matched"] == view["wallet_matched"]
+    # The learner loses context. The portfolio must close on the first
+    # executable book after its stored horizon even with no new forecast.
+    restored.observe(book(71000, 49900))
+    assert report(restored)["models"]["hybrid_multi"]["closed"] == 0
+    restored.observe(book(72000, 49900), executable=False)
+    assert report(restored)["models"]["hybrid_multi"]["closed"] == 0
+    restored.observe(book(80000, 49900))
+    done = report(restored)
+    w = done["models"]["hybrid_multi"]
+    assert w["closed"] == 1 and w["position"] is None
+    assert w["trades"][0]["late"] and w["trades"][0]["horizon_ms"] == 60000
+    assert w["trades"][0]["exit"] == pytest.approx(49900.1)
+    assert w["equity"] == pytest.approx(10000 + w["realized"]) and w["equity"] > 10000
+    assert done["wallet_matched"]["models"]["hybrid_multi"]["equity_change"] == pytest.approx(w["realized"])

@@ -167,13 +167,52 @@ def _scores():
     }
 
 
-def _wallet(timestamp_ms):
+def _portfolio(timestamp_ms):
     return {
-        **_scores(), "started_ms": timestamp_ms,
+        "started_ms": timestamp_ms,
         "signals": 0, "entries": 0, "closed": 0, "wins": 0,
         "position": None, "trades": [], "realized": 0.0, "unrealized": 0.0,
         "equity": INITIAL_USD, "peak": INITIAL_USD, "max_drawdown": 0.0,
     }
+
+
+def _wallet(timestamp_ms):
+    return {**_scores(), **_portfolio(timestamp_ms)}
+
+
+def _wallets(state):
+    # A second execution policy is not a sixth five-second forecaster.
+    if "hybrid_execution" not in state:
+        return state["models"]
+    return {**state["models"], "hybrid_multi": state["hybrid_execution"]["wallet"]}
+
+
+def _enroll_multi(state, now):
+    execution = state["hybrid_execution"] = {
+        "wallet": _portfolio(now), "forecasts": 0, "eligible": 0, "by_horizon": {},
+    }
+    execution["baseline"] = {
+        key: {k: w[k] for k in ("equity", "signals", "entries", "closed", "wins")}
+        for key, w in _wallets(state).items()
+    }
+
+
+def _wallet_report(state, wallets):
+    execution = state.get("hybrid_execution")
+    if not execution:
+        return None
+    rows = {}
+    for key, baseline in execution["baseline"].items():
+        w = wallets[key]
+        rows[key] = {
+            **{k: w[k] - baseline[k] for k in ("signals", "entries", "closed", "wins")},
+            "start_equity": baseline["equity"],
+            "equity_change": (w["equity"] - baseline["equity"]
+                              if w.get("marked_ms") == state["as_of_ms"] else None),
+        }
+    return {"started_ms": execution["wallet"]["started_ms"], "models": rows,
+            "forecasts": execution["forecasts"], "eligible": execution["eligible"],
+            "by_horizon": execution["by_horizon"]}
 
 
 def start(timestamp_ms, weights):
@@ -341,7 +380,7 @@ def _point(state):
     return {
         "time_ms": state["as_of_ms"],
         "equity": {k: w["equity"] if w.get("marked_ms") == state["as_of_ms"] else None
-                   for k, w in state["models"].items()},
+                   for k, w in _wallets(state).items()},
         "accuracy": {k: _mean(w["recent"][-WINDOW:]) for k, w in scores.items()},
     }
 
@@ -360,7 +399,7 @@ def _archive_equity(state, point):
 
     # Thin the most densely sampled spans first. Preserve the endpoints,
     # enrollment points and both sides of outages wherever possible.
-    launches = {w.get("started_ms") for w in state["models"].values()}
+    launches = {w.get("started_ms") for w in _wallets(state).values()}
 
     def priority(i):
         left, current, right = history[i-1], history[i], history[i+1]
@@ -386,7 +425,7 @@ def restore_equity_history(state, saved):
         if not isinstance(t, int) or not state["started_ms"] <= t < cutoff:
             continue
         values = {}
-        for name, wallet in state["models"].items():
+        for name, wallet in _wallets(state).items():
             if t < wallet.get("started_ms", state["started_ms"]):
                 continue
             v = row["equity"].get(name)
@@ -407,10 +446,14 @@ def record(state, quote, forecasts, executable, horizon, lag):
     if "hybrid" in forecasts and "hybrid_matched" not in state:
         state["models"].setdefault("hybrid", _wallet(now))
         state["hybrid_matched"] = _cohort(state["models"], now)
+    joined = "hybrid_multi" in forecasts and "hybrid_execution" not in state
+    if joined:
+        _enroll_multi(state, now)
+    wallets = _wallets(state)
     # Even during a context warm-up or an unavailable forecast, mark and
     # close existing positions on the same book. Never synthesize a signal.
-    for name in state["models"].keys() - forecasts.keys():
-        _mark(state["models"][name], quote, 0, executable, horizon, lag)
+    for name in wallets.keys() - forecasts.keys():
+        _mark(wallets[name], quote, 0, executable, horizon, lag)
     state["as_of_ms"] = now
     row = {"time_ms": now, "mid": quote["mid"], **forecasts}
     for name, call in forecasts.items():
@@ -421,10 +464,23 @@ def record(state, quote, forecasts, executable, horizon, lag):
             and call.get("edge_filter_passed") is False
         )
         # An entry veto must never prevent an existing mark or a due exit.
-        result = _mark(state["models"][name], quote, call["action"], executable, horizon, lag)
+        wallet = wallets[name]
+        hold = call.get("horizon_ms", horizon)
+        result = _mark(wallet, quote, call["action"], executable, hold, lag)
         call["execution"] = "edge" if edge_blocked and result is None else result
+        if name == "hybrid_multi":
+            execution = state["hybrid_execution"]
+            execution["forecasts"] += 1
+            execution["eligible"] += int(bool(call["raw_action"]))
+            if call["action"]:
+                counts = execution["by_horizon"].setdefault(str(hold), {"signals": 0, "entries": 0})
+                counts["signals"] += 1
+                if result == "filled":
+                    counts["entries"] += 1
+                    wallet["position"].update(horizon_ms=hold,
+                                              expected_edge_bps=call["expected_edge_bps"])
     curve = state["curve"]
-    if not curve or now == state.get("hybrid_matched", state.get("matched", {})).get("started_ms") or now - curve[-1]["time_ms"] >= CHART_INTERVAL_MS:
+    if joined or not curve or now == state.get("hybrid_matched", state.get("matched", {})).get("started_ms") or now - curve[-1]["time_ms"] >= CHART_INTERVAL_MS:
         curve.append(_point(state))
         while len(curve) > CHART_POINTS:
             _archive_equity(state, curve.pop(0))
@@ -495,10 +551,11 @@ def report(state, pending):
     predictions[1:] = [{k: v for k, v in row.items() if k != "trace"}
                        for row in predictions[1:]]
     models = {}
-    for name, wallet in state["models"].items():
+    for name, wallet in _wallets(state).items():
         pos = wallet["position"]
         models[name] = {
-            **_public_scores(wallet, wallet.get("scored", state["scored"])),
+            **(_public_scores(wallet, wallet.get("scored", state["scored"]))
+               if name != "hybrid_multi" else {k: v for k, v in wallet.items() if k != "peak"}),
             "started_ms": wallet.get("started_ms", state["started_ms"]),
             "available": INITIAL_USD + wallet["realized"] - (pos["qty"] * pos["entry"] if pos else 0),
         }
@@ -516,6 +573,7 @@ def report(state, pending):
         "anchor_weights": state["anchor_weights"],
         "scored": state["scored"], "missed": state["missed"],
         "matched": _matched_report(state, pending, "hybrid_matched") or _matched_report(state, pending),
+        "wallet_matched": _wallet_report(state, models),
         "mlp_matched": _matched_report(state, pending) if "hybrid_matched" in state else None,
         "class_stats_coverage": class_stats_coverage,
         "class_stats_seeded": bool(state.get("class_stats_seeded")),
@@ -526,7 +584,8 @@ def report(state, pending):
         "predictions": predictions, "models": models, "curve": curve,
         "equity_archive": state.get("equity_archive", []),
         "entry_signals": [
-            {"time_ms": p["time_ms"], "model": name, "side": p[name]["action"]}
-            for p in predictions for name in state["models"] if name in p and p[name]["action"]
+            {"time_ms": p["time_ms"], "model": name, "side": p[name]["action"],
+             **({"horizon_ms": p[name]["horizon_ms"]} if name == "hybrid_multi" else {})}
+            for p in predictions for name in models if name in p and p[name]["action"]
         ],
     }

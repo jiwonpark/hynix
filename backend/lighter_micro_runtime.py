@@ -282,6 +282,8 @@ class LighterMicroRuntime:
         self.online_model.configure_edge_filter(
             enabled=self.entry_config.use_min_expected_edge,
             min_expected_edge_bps=self.entry_config.min_expected_edge_bps,
+            use_hybrid_confidence=self.entry_config.use_hybrid_confidence,
+            hybrid_confidence=self.entry_config.hybrid_confidence,
         )
 
     def _default_state(self) -> Dict[str, Any]:
@@ -499,6 +501,8 @@ class LighterMicroRuntime:
         self.online_model.configure_edge_filter(
             enabled=self.entry_config.use_min_expected_edge,
             min_expected_edge_bps=self.entry_config.min_expected_edge_bps,
+            use_hybrid_confidence=self.entry_config.use_hybrid_confidence,
+            hybrid_confidence=self.entry_config.hybrid_confidence,
         )
         self._snapshots = deque(
             old_snapshots[-runtime.raw_snapshot_history_limit :],
