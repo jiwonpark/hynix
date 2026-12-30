@@ -60,6 +60,7 @@ function render(data, monthly) {
     grid:{vertLines:{color:"#192738"}, horzLines:{color:"#192738"}},
     localization:{timeFormatter:kst},
     timeScale:{timeVisible:true, secondsVisible:false, minBarSpacing:.01, fixLeftEdge:true, fixRightEdge:true,
+      lockVisibleTimeRangeOnResize:isHold,
       tickMarkFormatter:(time, type) => type === 0 ? kst(time).slice(0,4) : type >= 3 ? kst(time).slice(11) : kst(time).slice(5,10)},
     rightPriceScale:{scaleMargins:{top:.07,bottom:.32}},
     leftPriceScale:{visible:true,scaleMargins:{top:.78,bottom:.04}}
@@ -144,8 +145,16 @@ function render(data, monthly) {
   for (const id of ["triangles","calls"]) $(id).onchange = () => refreshOverlay();
   $("averages").onchange = () => {
     averages.forEach(line => line.applyOptions({visible:$("averages").checked}));
-    quote(latest);
+    quote(visibleBar());
   };
+
+  // Index zero is the opening account mark. A selected month can end well
+  // before the last candle in the archive, including after the cursor leaves.
+  function visibleBar(range=scale.getVisibleLogicalRange()) {
+    if (!isHold || !range || !asset) return latest;
+    const index = Math.max(1,Math.min(asset.bars.length,Math.floor(range.to+1e-6)));
+    return price.dataByIndex(index) || latest;
+  }
 
   function quote(bar) {
     if (!bar) return;
@@ -159,7 +168,7 @@ function render(data, monthly) {
     if (overlay && $("risk").checked) cells.push('<span class="down">DD ' + fmt(overlay.risk[index]) + '%</span>');
     $("quote").innerHTML = cells.join(" &nbsp; ");
   }
-  chart.subscribeCrosshairMove(event => quote(event.seriesData.get(price) || latest));
+  chart.subscribeCrosshairMove(event => quote(event.seriesData.get(price) || visibleBar()));
 
   function setDays(days) {
     const end = data.equity.length-1;
@@ -168,6 +177,7 @@ function render(data, monthly) {
   const ranges = document.querySelectorAll("[data-days]");
   for (const button of ranges) button.onclick = () => setDays(button.dataset.days);
   scale.subscribeVisibleLogicalRangeChange(range => {
+    if (isHold && range) quote(visibleBar(range));
     for (const button of ranges) {
       const end = data.equity.length-1;
       const start = button.dataset.days === "all" ? 0 : end - Number(button.dataset.days)*24;
@@ -215,7 +225,7 @@ function render(data, monthly) {
       }));
     });
     if (range && range.to > range.from) scale.setVisibleLogicalRange(range);
-    quote(latest);
+    quote(visibleBar());
     const body = $("positions");
     body.replaceChildren();
     asset.trades.forEach(([open,exit,dir,p,q,qty,fees,funding,net,pct,count,marked],i) => {
@@ -246,8 +256,8 @@ function render(data, monthly) {
   setDays("all");
   if (monthly) {
     overlay = monthly.module.mount({chart,price,marks,year,coin,query,archive:monthly.archive,showLedger});
-    $("risk").addEventListener("change", () => quote(latest));
-    quote(latest);
+    $("risk").addEventListener("change", () => quote(visibleBar()));
+    quote(visibleBar());
   }
   coin.onchange = () => {
     switchCoin();
@@ -268,7 +278,7 @@ async function load() {
     const [periods,archive,monthly] = await Promise.all([
       read("burst-years.json").then(index => { showYears(index[strategy]); return index[strategy]; }),
       read(year === "2026" ? strategy+"-360.json" : "burst-"+year+".json"),
-      isHold ? Promise.all([import("./hold-monthly.js?v=20261230-months"),read("hold-monthly.json")])
+      isHold ? Promise.all([import("./hold-monthly.js?v=20261230-focus"),read("hold-monthly.json")])
         .then(([module,archive]) => ({module,archive}))
         .catch(() => {
           $("monthStatus").innerHTML = 'Monthly data unavailable. <a href="">Retry</a>';

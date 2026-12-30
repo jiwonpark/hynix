@@ -236,7 +236,9 @@ export function mount({chart,price,marks,year,coin,query,archive,showLedger}) {
   const initial=new URLSearchParams(location.search).get("month");
   note();
   updateLinks();
-  if (initial) select(initial);
+  // Let the price scales reserve their widths before fitting a deep link.
+  // Otherwise the first resize can move the right boundary of January.
+  if (initial) requestAnimationFrame(()=>requestAnimationFrame(()=>select(initial)));
   else if (location.hash==="#monthly") $("monthly").scrollIntoView();
   return {risk,updateLinks,focusedMonth};
 }
