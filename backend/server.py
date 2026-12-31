@@ -5693,6 +5693,26 @@ async def get_upbit_inventory_carry() -> Dict[str, Any]:
     return upbit_arb_scanner.inventory_carry.snapshot()
 
 
+@app.get("/api/upbit/open-wallet-arb/inventory-carry/comparison")
+async def get_upbit_carry_comparison() -> Dict[str, Any]:
+    return upbit_arb_scanner.carry_comparison.snapshot()
+
+
+@app.post("/api/upbit/open-wallet-arb/inventory-carry/comparison/restart")
+async def restart_upbit_carry_comparison(request: Request) -> JSONResponse:
+    """Start a matched paper experiment. Leaves the standalone inventory ledger untouched."""
+    if not terminal_authorized(request):
+        return JSONResponse({"ok": False, "error": "Unlock the terminal first"}, status_code=401)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Expected comparison settings")
+        upbit_arb_scanner.carry_comparison.restart(body.get("rules"), body.get("started_at_ms"))
+        return JSONResponse({"ok": True})
+    except (ValueError, TypeError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
 @app.post("/api/upbit/open-wallet-arb/inventory-carry/config")
 async def configure_upbit_inventory_carry(request: Request) -> JSONResponse:
     """Update dual-account Inventory Carry paper settings (authenticated; strictly paper-only)."""

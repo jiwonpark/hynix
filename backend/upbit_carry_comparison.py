@@ -1,0 +1,278 @@
+"""Paired, forward-only Inventory Carry paper experiment. No exchange clients."""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import threading
+from collections import defaultdict
+from dataclasses import asdict
+from pathlib import Path
+from typing import Optional
+
+from .upbit_inventory_carry import (
+    InventoryCarryConfig, InventoryCarryTracker, PASS, WAITING, OFF,
+    _extract_two_way_quotes, _format_kst, evaluate_carry_candidates,
+)
+
+log = logging.getLogger("skhynix-daemon")
+ARMS = ("four", "basket")
+RULE_KEYS = (
+    "use_min_funding_8h", "min_funding_8h_pct", "use_max_entry_premium",
+    "max_entry_premium_pct", "use_take_profit", "take_profit_spread_pct",
+    "use_funding_bleed_exit", "funding_bleed_exit_8h_pct", "reentry_cooldown_sec",
+    "funding_exit_lead_min", "funding_exit_immediate_pct",
+)
+BASKET_DEFAULTS = {
+    "min_funding_8h_pct": -0.05, "max_entry_premium_pct": 0.25,
+    "ticket_usd": 10.0, "weight_spikes": True, "use_spike_budget": True,
+    "use_funding_budget": True, "funding_budget_pct": 0.20,
+}
+
+
+def trial_rules(key, edits):
+    """Only experiment parameters are editable. Each arm always starts flat at $500 + $500."""
+    defaults = asdict(InventoryCarryConfig())
+    rules = {k: defaults[k] for k in RULE_KEYS}
+    if key == "basket":
+        rules.update(BASKET_DEFAULTS)
+    if not isinstance(edits, dict) or set(edits) - rules.keys():
+        raise ValueError("Unknown trial settings")
+    for k, v in edits.items():
+        if isinstance(rules[k], bool):
+            if not isinstance(v, bool):
+                raise ValueError(f"Expected switch for {k}")
+        elif type(v) not in (int, float) or not math.isfinite(v):
+            raise ValueError(f"Expected a number for {k}")
+        rules[k] = v
+    normalized = asdict(InventoryCarryConfig.from_dict(rules))
+    for k in RULE_KEYS:
+        if normalized[k] != rules[k]:
+            raise ValueError(f"Invalid range or precision for {k}")
+    if key == "basket" and not (1 <= rules["ticket_usd"] <= 500 and 0.01 <= rules["funding_budget_pct"] <= 5):
+        raise ValueError("Invalid ticket or funding budget")
+    return rules
+
+
+def basket_candidates(rows, insights, config, rules, history):
+    """Use only previously completed spikes. A peak is a screening proxy, never booked income."""
+    # The public insights restrict profiles to 20 symbols. Include all completed events.
+    if history:
+        peaks = defaultdict(list)
+        for event in history:
+            peaks[event["symbol"]].append(float(event["peak_net_pct"]))
+        profiles = [dict(symbol=s, count=len(v), avg_peak_net_pct=sum(v)/len(v), peak_net_pct=max(v))
+                    for s, v in peaks.items()]
+        insights = dict(insights, symbol_profiles=profiles)
+    candidates = evaluate_carry_candidates(rows, insights, config)
+    hours = max(8.0, float(insights.get("data_span_hours") or 0))
+    for c in candidates:
+        count = c["hist_spikes"]
+        c["size_weight"] = 1 + count / (1 + count) if rules["weight_spikes"] else 1
+        # Cap each historical opportunity at the intended harvest. Ignore negative room.
+        room = max(0, c["hist_avg_peak_pct"] - max(0, c["entry_premium_pct"]) - c["rt_fee_pct"])
+        credit = (min(config.take_profit_spread_pct, room) if config.use_take_profit else room) * count * 8 / hours
+        rate = c["bn_funding_8h_pct"]
+        status = OFF
+        if rules["use_spike_budget"]:
+            status = "UNAVAILABLE" if rate is None else PASS if rate >= -credit else WAITING
+        c["conditions"]["spike_budget"] = {
+            "value": rate, "threshold": round(-credit, 6), "status": status,
+        }
+        c["entry_signal"] = c["entry_signal"] and status in (PASS, OFF)
+    return candidates
+
+
+def _metrics():
+    return dict(peak=1000.0, max_dd_pct=0.0, closed=0, wins=0, captured=0,
+                covered=0, signals=0, deployed_sum=0.0, fills=0)
+
+
+class CarryComparison:
+    """Two synchronized portfolios, stored together, independent of the original tracker."""
+
+    def __init__(self, path: Optional[Path] = None):
+        self.path = path
+        self.lock = threading.RLock()
+        self.error = None
+        self._new({})
+        if path and path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                self._new(data["rules"])
+                self.stats = data["stats"]
+                self.active = data["active"]
+                self.spikes = data["spikes"]
+                self.curve = data["curve"]
+                self.last_ms = data["last_ms"]
+                for key, book in self.books.items():
+                    book.restore_state(data["ledgers"][key])
+                    if book.last_eval_ms != self.last_ms or book.config != InventoryCarryConfig.from_dict(self.rules[key]):
+                        raise ValueError("Mismatched carry checkpoint")
+                if self.last_ms and self.books["four"].started_at_ms != self.books["basket"].started_at_ms:
+                    raise ValueError("Mismatched start")
+            except Exception:
+                self.error = "Comparison checkpoint unavailable. Original paper tracker unaffected."
+                log.exception("Unable to restore paired carry ledgers")
+
+    def _new(self, settings):
+        rules = {k: trial_rules(k, settings.get(k, {})) for k in ARMS}
+        self.rules = rules
+        self.books = {k: InventoryCarryTracker(storage_path=None) for k in ARMS}
+        self.stats = {k: _metrics() for k in ARMS}
+        self.active = {}
+        self.spikes = 0
+        self.curve = []
+        self.last_ms = 0
+        self.current = None
+        for key, book in self.books.items():
+            book.config = InventoryCarryConfig.from_dict(rules[key])
+
+    def _save(self):
+        if not self.path:
+            return
+        state = dict(rules=self.rules, stats=self.stats, active=self.active, spikes=self.spikes,
+                     curve=self.curve, last_ms=self.last_ms,
+                     ledgers={k: b.export_state() for k, b in self.books.items()})
+        temp = self.path.with_suffix(".tmp")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temp.write_text(json.dumps(state, allow_nan=False, separators=(",", ":")), encoding="utf-8")
+        os.replace(temp, self.path)
+
+    def restart(self, settings, expected_start_ms):
+        with self.lock:
+            if self.error or not self.current or self.current["started_at_ms"] != expected_start_ms:
+                raise ValueError("Refresh the comparison before starting a new run")
+            if not isinstance(settings, dict) or set(settings) != set(ARMS):
+                raise ValueError("Both trial arms are required")
+            # Commit the replacement before retiring the current comparison in memory.
+            fresh = CarryComparison()
+            fresh._new(settings)
+            fresh.path = self.path
+            fresh._save()
+            self._new(fresh.rules)
+
+    def held_symbols(self):
+        with self.lock:
+            return set().union(*(book.open_positions for book in self.books.values()))
+
+    def snapshot(self):
+        with self.lock:
+            if self.error:
+                return {"ok": False, "error": self.error}
+            return self.current or {"ok": False, "error": "Waiting for a synchronized scan"}
+
+    def update(self, rows, insights, now_ms, active_spikes, extra_rows=(), history=()):
+        with self.lock:
+            if self.error or now_ms <= self.last_ms:
+                return
+            try:
+                self._advance(rows, insights or {}, now_ms, active_spikes, extra_rows, history)
+                self._save()
+            except Exception:
+                self.error = "Comparison paused after a processing or checkpoint error."
+                log.exception("Carry comparison failed")
+
+    def _advance(self, rows, insights, now_ms, active_spikes, extra_rows, history):
+        # A fallback ticker is never an executable quote. Fetch extra books for exits only.
+        def quoted(row):
+            return row.get("used_orderbook") and row.get("upbit_buy_vwap_krw") and _extract_two_way_quotes(row)
+        quotes = {r["symbol"]: q for r in rows if (q := quoted(r))}
+        universe = [r for r in rows if r["symbol"] in quotes]
+        marks = {r["symbol"]: q for r in extra_rows if (q := quoted(r))}
+        if not self.last_ms:
+            for book in self.books.values():
+                book.reset(now_ms=now_ms)
+            self.curve = [[now_ms, 0, 0]]
+        # An event is covered only by a pair held BEFORE its first qualifying scan.
+        self.active = {s: ev for s, ev in self.active.items() if s in active_spikes}
+        for sym, started in active_spikes.items():
+            if sym in self.active or started < self.books["four"].started_at_ms:
+                continue
+            self.spikes += 1
+            self.active[sym] = {}
+            for k, book in self.books.items():
+                if sym in book.open_positions:
+                    self.active[sym][k] = book.open_positions[sym]["entry_ms"]
+                    self.stats[k]["covered"] += 1
+
+        results = {}
+        for key, book in self.books.items():
+            rules = self.rules[key]
+            candidates = (basket_candidates(universe, insights, book.config, rules, history) if key == "basket"
+                          else evaluate_carry_candidates(universe, insights, book.config))
+            # Keep full quote precision for sub-cent assets.
+            for c in candidates:
+                c.update(quotes[c["symbol"]])
+            budget = rules.get("funding_budget_pct") if rules.get("use_funding_budget") else None
+            book.process_candidates(candidates, now_ms, exit_marks=marks,
+                                    basket_ticket_usd=rules.get("ticket_usd"), funding_budget_pct=budget)
+            results[key] = self._result(key, book, candidates, marks, budget, now_ms)
+
+        self.last_ms = now_ms
+        four, basket = (results[k] for k in ARMS)
+        valid = not (four["stale_symbols"] or basket["stale_symbols"])
+        point = [now_ms, four["net_if_closed_usd"], basket["net_if_closed_usd"]]
+        if valid and (len(self.curve) == 1 or now_ms - self.curve[-1][0] >= 300_000):
+            self.curve.append(point)
+            self.curve = self.curve[-288:]
+        curve = self.curve.copy()
+        if valid and point != curve[-1]:
+            curve.append(point)
+        start = self.books["four"].started_at_ms
+        self.current = dict(
+            ok=True, paper_only=True, started_at_ms=start, started_at_kst=_format_kst(start),
+            last_eval_ms=now_ms, last_eval_kst=_format_kst(now_ms), scans=self.books["four"].eval_count,
+            rules=self.rules, spike_count=self.spikes, curve=curve,
+            net_difference_usd=round(point[2] - point[1], 6) if valid else None, **results,
+        )
+
+    def _result(self, key, book, candidates, marks, budget, now_ms):
+        m = self.stats[key]
+        snapshot = book.snapshot(now_ms=now_ms)
+        for trade in reversed(book.closed_trades):
+            if trade["exit_ms"] != now_ms:
+                break
+            m["closed"] += 1
+            m["wins"] += int(trade["net_pnl_usd"] > 0)
+            event = self.active.get(trade["symbol"], {})
+            if trade["exit_reason"] == "TAKE_PROFIT" and event.get(key) == trade["entry_ms"]:
+                m["captured"] += 1
+        positions = snapshot["open_positions"]
+        stale = []
+        quotes = {**marks, **{c["symbol"]: c for c in candidates}}
+        for p in positions:
+            sym = p["symbol"]
+            if p["last_seen_ms"] != now_ms:
+                stale.append(sym)
+                continue
+            pos, quote = book.open_positions[sym], quotes[sym]
+            mtm = book._compute_position_mtm(pos, quote)
+            p["exits"] = book.exit_conditions(pos, quote, mtm, now_ms, budget)
+        combined = snapshot["accounts"]["combined"]
+        net = combined["net_if_closed_usd"]
+        if not stale:
+            equity = combined["start_usd"] + net
+            m["peak"] = max(m["peak"], equity)
+            m["max_dd_pct"] = max(m["max_dd_pct"], 100 * (1 - equity / m["peak"]))
+        deployed = sum(p["notional_usd"] + p["margin_locked_usd"] for p in book.open_positions.values())
+        utilization = 100 * deployed / combined["start_usd"]
+        m["deployed_sum"] += utilization
+        signals = [c["symbol"] for c in candidates if c["entry_signal"]]
+        m["signals"] += len(signals)
+        m["fills"] += sum(p["entry_ms"] == now_ms for p in positions)
+        # The underlying ledger bounds its display history. Report full-run totals here.
+        combined.update(closed_trades_count=m["closed"], entry_signals_count=m["signals"],
+                        win_rate_pct=round(100*m["wins"]/m["closed"], 1) if m["closed"] else None)
+        return dict(
+            net_if_closed_usd=net, accounts=snapshot["accounts"], open_positions=positions,
+            closed_trades=snapshot["closed_trades"], stale_symbols=stale,
+            max_dd_pct=round(m["max_dd_pct"], 4), closed=m["closed"], wins=m["wins"],
+            captured=m["captured"], covered=m["covered"], signal_count=m["signals"],
+            entry_signals=[dict(symbol=s, ts_ms=now_ms) for s in signals], fills=m["fills"],
+            utilization_pct=round(utilization, 2), mean_utilization_pct=round(m["deployed_sum"]/book.eval_count, 2),
+            candidates=[{k: c[k] for k in ("symbol", "conditions", "entry_signal", "all_safeguards_pass",
+                                          "entry_premium_pct", "bn_funding_8h_pct", "hist_spikes")}
+                        for c in candidates],
+        )

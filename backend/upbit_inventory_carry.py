@@ -81,9 +81,12 @@ class InventoryCarryConfig:
     use_max_entry_premium: bool = True
     # Do not spend the harvest edge on an already-positive Upbit premium.
     max_entry_premium_pct: float = 0.0
+    use_take_profit: bool = True
     take_profit_spread_pct: float = 0.80
     use_funding_bleed_exit: bool = True
     funding_bleed_exit_8h_pct: float = -0.15
+    funding_exit_lead_min: int = 45
+    funding_exit_immediate_pct: float = -0.5
     prefer_lighter_0bp: bool = True
     require_empirical_history: bool = False
     upbit_spot_fee_bps: float = 5.0
@@ -106,9 +109,12 @@ class InventoryCarryConfig:
             min_funding_8h_pct=round(_clamp(src.get("min_funding_8h_pct"), -2.0, 1.0, base.min_funding_8h_pct), 4),
             use_max_entry_premium=bool(src.get("use_max_entry_premium", base.use_max_entry_premium)),
             max_entry_premium_pct=round(_clamp(src.get("max_entry_premium_pct"), -5.0, 2.0, base.max_entry_premium_pct), 3),
+            use_take_profit=bool(src.get("use_take_profit", base.use_take_profit)),
             take_profit_spread_pct=round(_clamp(src.get("take_profit_spread_pct"), 0.25, 25.0, base.take_profit_spread_pct), 3),
             use_funding_bleed_exit=bool(src.get("use_funding_bleed_exit", base.use_funding_bleed_exit)),
             funding_bleed_exit_8h_pct=round(_clamp(src.get("funding_bleed_exit_8h_pct"), -5.0, 0.0, base.funding_bleed_exit_8h_pct), 4),
+            funding_exit_lead_min=int(_clamp(src.get("funding_exit_lead_min"), 0, 480, base.funding_exit_lead_min)),
+            funding_exit_immediate_pct=round(_clamp(src.get("funding_exit_immediate_pct"), -5, 0, base.funding_exit_immediate_pct), 4),
             prefer_lighter_0bp=bool(src.get("prefer_lighter_0bp", base.prefer_lighter_0bp)),
             require_empirical_history=bool(src.get("require_empirical_history", base.require_empirical_history)),
             upbit_spot_fee_bps=round(_clamp(src.get("upbit_spot_fee_bps"), 0.0, 25.0, base.upbit_spot_fee_bps), 2),
@@ -385,6 +391,13 @@ class InventoryCarryTracker:
             raw = json.loads(self.storage_path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict):
                 raise ValueError("Invalid carry state")
+            self.restore_state(raw)
+        except Exception:
+            self._reset_accounts_locked(int(time.time() * 1000))
+
+    def restore_state(self, raw: Mapping[str, Any]) -> None:
+        """Restore a standalone ledger or one arm of an atomic paired checkpoint."""
+        with self._lock:
             self.config = InventoryCarryConfig.from_dict(raw.get("config"))
             self.started_at_ms = int(raw.get("started_at_ms") or int(time.time() * 1000))
             self.last_eval_ms = int(raw.get("last_eval_ms") or 0)
@@ -404,13 +417,26 @@ class InventoryCarryTracker:
                 str(k): int(v) for k, v in (raw.get("cooldown_until_ms") or {}).items()
             }
             self._last_curve_ms = int(self.equity_curve[-1]["ts_ms"]) if self.equity_curve else 0
-        except Exception:
-            self._reset_accounts_locked(int(time.time() * 1000))
+            self._signal_dedup = {
+                sig["symbol"]: int(sig["ts_ms"]) // 900_000 for sig in self.entry_signals
+                if sig.get("symbol") and sig.get("ts_ms")
+            }
 
     def _persist_locked(self) -> None:
         if not self.storage_path:
             return
-        payload = {
+        payload = self.export_state()
+        try:
+            self.storage_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.storage_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.storage_path)
+        except Exception:
+            pass
+
+    def export_state(self) -> Dict[str, Any]:
+        """Call with exclusive access to this ledger."""
+        return {
             "config": asdict(self.config),
             "started_at_ms": self.started_at_ms,
             "last_eval_ms": self.last_eval_ms,
@@ -428,13 +454,6 @@ class InventoryCarryTracker:
             "equity_curve": self.equity_curve[-288:],
             "cooldown_until_ms": self._cooldown_until_ms,
         }
-        try:
-            self.storage_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.storage_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, self.storage_path)
-        except Exception:
-            pass
 
     def configure(self, updates: Mapping[str, Any], *, reset_accounts: bool = False, now_ms: Optional[int] = None) -> Dict[str, Any]:
         ts_now = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -577,6 +596,26 @@ class InventoryCarryTracker:
             self.closed_trades = self.closed_trades[-200:]
         self._cooldown_until_ms[sym] = now_ms + int(self.config.reentry_cooldown_sec) * 1000
 
+    def exit_conditions(self, pos, cand, mtm, now_ms, funding_budget_pct=None):
+        """Expose the very same exit verdicts to the trial dashboard and paper ledger."""
+        cfg = self.config
+        fr = cand.get("bn_funding_8h_pct")
+        ms_left = _ms_to_next_funding(now_ms, cand.get("bn_next_funding_ms"))
+        paid_pct = -100 * float(pos["funding_usd"]) / float(pos["notional_usd"])
+        return {
+            "TAKE_PROFIT": OFF if not cfg.use_take_profit else (
+                PASS if mtm["est_net_pnl_pct"] >= cfg.take_profit_spread_pct else WAITING
+            ),
+            "FUNDING_BLEED_GUARD": OFF if not cfg.use_funding_bleed_exit else (
+                UNAVAILABLE if fr is None else
+                PASS if fr <= cfg.funding_bleed_exit_8h_pct and (ms_left <= cfg.funding_exit_lead_min * 60_000 or fr <= cfg.funding_exit_immediate_pct)
+                else WAITING
+            ),
+            "FUNDING_BUDGET": OFF if funding_budget_pct is None else (
+                PASS if paid_pct >= funding_budget_pct else WAITING
+            ),
+        }
+
     def update(
         self,
         rows: Sequence[Mapping[str, Any]],
@@ -585,7 +624,23 @@ class InventoryCarryTracker:
     ) -> None:
         """Process one live scan tick: rank candidates, log independent signals, accrue funding, manage paper slots."""
         candidates = evaluate_carry_candidates(rows, insights, self.config)
-        cand_by_sym = {c["symbol"]: c for c in candidates}
+        self.process_candidates(candidates, now_ms)
+
+    def process_candidates(
+        self,
+        candidates: List[Dict[str, Any]],
+        now_ms: int,
+        *,
+        exit_marks: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        basket_ticket_usd: Optional[float] = None,
+        funding_budget_pct: Optional[float] = None,
+    ) -> None:
+        """Apply execution limits only after evaluating every entry signal.
+
+        Extra held-only quotes can mark positions but cannot create signals.
+        """
+        cand_by_sym = dict(exit_marks or {})
+        cand_by_sym.update((c["symbol"], c) for c in candidates)
         dirty = False
 
         with self._lock:
@@ -651,22 +706,12 @@ class InventoryCarryTracker:
                     to_close.append((sym, mtm, "MARGIN_SAFETY_GUARD"))
                     continue
 
-                # Take-Profit exit on live executable spread (after entry + exit fees & funding)
-                if cand is not None and mtm["est_net_pnl_pct"] >= self.config.take_profit_spread_pct:
-                    to_close.append((sym, mtm, "TAKE_PROFIT"))
-                    continue
-
-                # Funding-Bleed Guard: exit BEFORE settlement if 8h FR flips sharply negative
-                if (
-                    cand is not None
-                    and self.config.use_funding_bleed_exit
-                    and cand["bn_funding_8h_pct"] is not None
-                    and cand["bn_funding_8h_pct"] <= self.config.funding_bleed_exit_8h_pct
-                ):
-                    ms_left = _ms_to_next_funding(now_ms, cand.get("bn_next_funding_ms"))
-                    if ms_left <= 45 * 60 * 1000 or cand["bn_funding_8h_pct"] <= -0.50:
-                        to_close.append((sym, mtm, "FUNDING_BLEED_GUARD"))
-                        continue
+                if cand is not None:
+                    rules = self.exit_conditions(pos, cand, mtm, now_ms, funding_budget_pct)
+                    for reason, status in rules.items():
+                        if status == PASS:
+                            to_close.append((sym, mtm, reason))
+                            break
 
             for sym, mtm, reason in to_close:
                 self._close_position_locked(sym, mtm, reason, now_ms)
@@ -674,6 +719,10 @@ class InventoryCarryTracker:
 
             # 3. Open new hedged carry positions up to max_positions from ranked entry signals
             slots_free = self.config.max_positions - len(self.open_positions)
+            allocations = None
+            if basket_ticket_usd is not None:
+                allocations = self._basket_allocations(candidates, now_ms, basket_ticket_usd)
+                slots_free = len(allocations)
             if slots_free > 0:
                 target_slot_usd = min(
                     self.config.upbit_capital_usd,
@@ -700,8 +749,9 @@ class InventoryCarryTracker:
                     avail_upbit = self.upbit_cash_usd / (1.0 + up_fee_rate)
                     ratio_perp_to_upbit = float(cand["perp_bid_usd"]) / float(cand["up_buy_usd"])
                     avail_hedge = self.hedge_cash_usd / ((ratio_perp_to_upbit / lev) + ratio_perp_to_upbit * perp_fee_rate)
-                    slot_notional = min(target_slot_usd, avail_upbit, avail_hedge)
-                    if slot_notional < 25.0:
+                    target = target_slot_usd if allocations is None else allocations.get(sym, 0.0)
+                    slot_notional = min(target, avail_upbit, avail_hedge)
+                    if slot_notional < (25.0 if allocations is None else 0.01):
                         continue
 
                     qty = slot_notional / float(cand["up_buy_usd"])
@@ -766,6 +816,27 @@ class InventoryCarryTracker:
 
             if dirty:
                 self._persist_locked()
+
+    def _basket_allocations(
+        self, candidates: List[Dict[str, Any]], now_ms: int, ticket: float,
+    ) -> Dict[str, float]:
+        """Scale all *new* pairs together to fit both cash balances, including fees."""
+        targets = {}
+        hedge = 0.0
+        cfg = self.config
+        for cand in candidates:
+            sym = cand["symbol"]
+            if not cand["entry_signal"] or sym in self.open_positions or now_ms < self._cooldown_until_ms.get(sym, 0):
+                continue
+            target = ticket * cand.get("size_weight", 1.0)
+            targets[sym] = target
+            fee = 0.0 if cand["hedge_venue"] == "LIGHTER_0BP" else cfg.binance_fut_fee_bps / 10000
+            hedge += target * cand["perp_bid_usd"] / cand["up_buy_usd"] * (1 / cfg.hedge_leverage + fee)
+        if not targets:
+            return {}
+        spot = sum(targets.values()) * (1 + cfg.upbit_spot_fee_bps / 10000)
+        scale = min(1.0, self.upbit_cash_usd / spot, self.hedge_cash_usd / hedge)
+        return {sym: target * scale for sym, target in targets.items()}
 
     def _account_summary_locked(self, cand_by_sym: Mapping[str, Mapping[str, Any]], now_ms: int) -> Dict[str, Any]:
         upbit_pos_val = 0.0
@@ -839,6 +910,7 @@ class InventoryCarryTracker:
                 "total_funding_usd": round(self.hedge_funding_usd, 4),
                 "total_fees_usd": round(self.upbit_fees_usd + self.hedge_fees_usd, 4),
                 "est_close_fees_usd": round(open_est_exit_fees, 4),
+                "net_if_closed_usd": round(total_pnl - open_est_exit_fees, 6),
                 "imbalance_usd": round(imbalance_usd, 2),
                 "imbalance_pct": round(imbalance_pct, 2),
                 "open_positions_count": len(self.open_positions),
@@ -863,6 +935,7 @@ class InventoryCarryTracker:
                 "perp_source": pos.get("perp_source"),
                 "entry_ms": int(pos["entry_ms"]),
                 "entry_kst": pos["entry_kst"],
+                "last_seen_ms": pos.get("last_seen_ms"),
                 "hold_sec": max(0, int((now_ms - int(pos["entry_ms"])) / 1000)),
                 "notional_usd": round(float(pos["notional_usd"]), 2),
                 "margin_locked_usd": round(float(pos["margin_locked_usd"]), 2),

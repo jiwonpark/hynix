@@ -55,4 +55,5 @@ backend/lighter_paper_equity_history.json
 backend/crypto_bot_state.json
 research/ema-trend-yearly-replay/cache/
 research/forecast-trader-yearly-replay/cache/
-
+backend/upbit_inventory_carry_state*.json
+backend/upbit_inventory_carry_state*.tmp

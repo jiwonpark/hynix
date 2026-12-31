@@ -45,6 +45,7 @@ from .upbit_arb_insights import (
     classify_opportunity_empirically,
     extract_spike_insights,
 )
+from .upbit_carry_comparison import CarryComparison
 from .upbit_inventory_carry import (
     DEFAULT_CARRY_STATE_PATH,
     InventoryCarryTracker,
@@ -943,6 +944,10 @@ class UpbitArbScanner:
             else (DEFAULT_CARRY_STATE_PATH if storage_path == DEFAULT_SPIKES_PATH else None)
         )
         self.inventory_carry = InventoryCarryTracker(storage_path=resolved_carry_path)
+        self.carry_comparison = CarryComparison(
+            resolved_carry_path.with_name(resolved_carry_path.stem + "_comparison.json")
+            if resolved_carry_path else None
+        )
         self._cached_insights: Optional[Dict[str, Any]] = None
         self._cached_insights_count: int = -1
         self._cached_insights_at: float = 0.0
@@ -1211,16 +1216,26 @@ class UpbitArbScanner:
             if bench in overlap_syms and bench not in book_syms and len(book_syms) < 60:
                 book_syms.append(bench)
 
-        # Stage 2: Single Upbit L1-L15 order-book fetch for all top candidates
-        ob_rows = _http_get_json(
-            "https://api.upbit.com/v1/orderbook?markets=" + ",".join(f"KRW-{s}" for s in book_syms)
-        )
+        # Keep trial-only marks out of the scanner universe and the original tracker.
+        extra = sorted((self.carry_comparison.held_symbols() & set(overlap_syms)) - set(book_syms))
+        url = "https://api.upbit.com/v1/orderbook?markets="
+        def fetch_books(symbols):
+            return _http_get_json(url + ",".join(f"KRW-{s}" for s in symbols))
+
+        try:
+            ob_rows = fetch_books(book_syms + extra)
+        except Exception:
+            if not extra:
+                raise
+            logger.warning("Retrying order books without supplemental carry marks")
+            ob_rows = fetch_books(book_syms)
         up_books: Dict[str, List[Dict[str, Any]]] = {}
         for ob in ob_rows or []:
             m = str(ob.get("market") or "")
             if m.startswith("KRW-"):
                 up_books[m[4:]] = list(ob.get("orderbook_units") or [])
 
+        extra_books = {s: up_books.pop(s) for s in extra if s in up_books}
         usdt_units = up_books.get("USDT") or []
         if not usdt_units:
             raise RuntimeError("KRW-USDT orderbook unavailable from Upbit")
@@ -1259,8 +1274,14 @@ class UpbitArbScanner:
             self._connected = True
             self.recorder.update(canonical_rows, now_ms)
             insights_now = self._refresh_insights_locked(now_ms, maybe_journal=True)
+            active = {s: ev["started_at_ms"] for s, ev in self.recorder.active.items()}
+            history = list(self.recorder.history)
 
         self.inventory_carry.update(canonical_rows, insights_now, now_ms)
+        extra_rows = self._evaluate_raw(
+            dict(raw_state, overlap_syms=extra, upbit_books=extra_books), ArbStrategyConfig()
+        ) if extra_books else []
+        self.carry_comparison.update(canonical_rows, insights_now, now_ms, active, extra_rows, history)
 
         return self.snapshot(ArbStrategyConfig(), now_ms=now_ms)
 
@@ -1538,6 +1559,7 @@ class UpbitArbScanner:
             "empirical_insights": insights,
             "insights_journal": journal,
             "inventory_carry": self.inventory_carry.snapshot(now_ms=ts_now),
+            "carry_comparison": self.carry_comparison.snapshot(),
             "sources": {
                 "upbit_books": "api.upbit.com/v1/orderbook (L1-L15)",
                 "upbit_wallets": self._wallet_source,
