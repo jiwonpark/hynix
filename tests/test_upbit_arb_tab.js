@@ -122,13 +122,16 @@ const now = Date.now();
 const trial = {
   started_at_ms: now-5000, last_eval_ms:now, last_eval_kst:"TEST KST", ok:true,
   net_difference_usd:0.35, spike_count:0, scans:2, rules:{four:{},basket:{ticket_usd:10}},
-  four:{...arm,net_if_closed_usd:-0.50}, basket:{...arm,net_if_closed_usd:-0.15},
+  four:{...arm,net_if_closed_usd:-0.50}, basket:{...arm,net_if_closed_usd:-0.15,exit_pricing:{fixed_net_usd:-0.165,delta_usd:0.015}},
   curve:[[now-5000,0,0],[now,-0.50,-0.15]],
 };
 tab.payload = {carry_comparison:trial};
 tab.renderComparison();
 assert.ok(trialNodes["#uabTrialSummary"].innerHTML.includes("Basket ahead by $0.35"));
 assert.ok(trialNodes["#uabTrialSummary"].innerHTML.includes("-$0.50"));
+assert.ok(trialNodes["#uabTrialSummary"].innerHTML.includes("Exit sizing impact"));
+assert.ok(trialNodes["#uabTrialSummary"].innerHTML.includes("+$0.0150"));
+assert.ok(trialNodes["#uabTrialSummary"].innerHTML.includes("-$0.17"));
 assert.strictEqual(trialNodes["#uabTrialSummary"].innerHTML.match(/<polyline/g).length, 2);
 assert.ok(trialNodes["#uabTrialRules"].innerHTML.includes('data-rule="use_spike_budget"'));
 trialNodes["#uabTrialRules"].innerHTML = "editing";

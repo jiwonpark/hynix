@@ -248,13 +248,20 @@
     const row = (label, get) => `<tr><td>${label}</td>${[t.four, t.basket].map(a =>
       `<td class="uab-num">${get(a, a.accounts.combined)}</td>`).join("")}</tr>`;
     const rate = n => `${n} / ${t.spike_count}${t.spike_count ? ` · ${(100*n/t.spike_count).toFixed(0)}%` : ""}`;
-    const usd = v => `<span class="${v < 0 ? "uab-neg" : v > 0 ? "uab-pos" : ""}">${fmtSignedUsd(v)}</span>`;
+    const usd = (v, precision = 2) => {
+      if (!Number.isFinite(v)) return "—";
+      const n = Number(v.toFixed(precision));
+      const signed = `${n < 0 ? "−" : n > 0 ? "+" : ""}$${Math.abs(n).toFixed(precision)}`;
+      return `<span class="${n < 0 ? "uab-neg" : n > 0 ? "uab-pos" : ""}">${precision === 2 ? fmtSignedUsd(n) : signed}</span>`;
+    };
     return `<h3><span>Inventory Carry · Forward comparison</span><span class="uab-badge-ro">PAPER ONLY · $1,000 EACH</span></h3>
       <div class="uab-sub">Long Upbit spot · Short perpetual · $500 per account at 1× · Started ${esc(t.started_at_kst)}</div>
       <div class="uab-trial-grid">
         <div class="uab-table-wrap"><table class="uab-table" id="uabTrialScore"><thead><tr><th>Since start</th><th class="uab-num" style="color:#2563eb">Four pairs</th><th class="uab-num" style="color:#0f766e">Broad basket</th></tr></thead>
         <tbody>
           ${row("P&amp;L if closed", a => a.stale_symbols.length ? "Stale" : usd(a.net_if_closed_usd))}
+          ${row("At $1,000 quotes", a => usd(a.exit_pricing?.fixed_net_usd))}
+          ${row("Exit sizing impact", a => usd(a.exit_pricing?.delta_usd, 4))}
           ${row("Realized P&amp;L", (_, c) => usd(c.realized_pnl_usd))}
           ${row("Max drawdown", a => `${a.max_dd_pct.toFixed(3)}%`)}
           ${row("Open / closed", a => `${a.open_positions.length} / ${a.closed}`)}
@@ -270,11 +277,12 @@
           ${comparisonPlot(t.curve)}
           <div class="uab-sub"><b style="color:#2563eb">● Four pairs</b> &nbsp; <b style="color:#0f766e">● Broad basket</b> · ${Number(t.scans)} scans</div>
           <div class="uab-sub">${t.quoted_books} / ${t.expected_books} two-way books · ${t.eligible_books} pass market safeguards</div>
-          <p class="uab-sub">P&amp;L includes spreads, estimated closing fees and settled funding. Drawdown uses each fully priced scan. Capital used includes spot and short margin.</p>
+          <p class="uab-sub">Exit sizing impact compares selling the coins held and covering the same quantity with the old $1,000 Upbit quote and best hedge ask. Both estimates keep the same entries, funding and closed trades.</p>
+          <div class="uab-sub">Drawdown uses each fully priced scan. Capital used includes spot and short margin.</div>
         </div>
       </div>
       <div class="uab-sub">Signals count matching coins on every scan. A covered spike starts while the coin is held. A capture requires that pair to take profit during the spike. Counted once when the quoted Upbit sell premium over the perp ask reaches ${Number(t.spike_premium_pct).toFixed(2)}%, even when transfers are paused.</div>
-      <div class="uab-sub">Same $1,000 Upbit depth quotes for both portfolios. Lighter uses Binance proxy quotes and funding. Eight-hour settlement is simulated. Exchange minimums and actual fills are not modeled.</div>`;
+      <div class="uab-sub">New entries use the funded amount. Open P&amp;L includes both spreads and estimated closing fees. Historical entries retain their recorded fills. Lighter uses Binance proxy quotes and funding. Eight-hour settlement is simulated. Exchange minimums and actual fills are not modeled.</div>`;
   }
 
   function comparisonDetails(a, key, cfg) {
@@ -288,7 +296,7 @@
       const budget = rules.spike_budget;
       return `<tr><td>${esc(c.symbol)}</td><td>${fmtSignedPct(c.entry_premium_pct,3)}</td>
         <td>${c.bn_funding_8h_pct == null ? "—" : fmtSignedPct(c.bn_funding_8h_pct,4)}</td>
-        <td>${c.hist_spikes}</td><td>${status(rules.max_entry_premium,"Premium ≤ " + cfg.max_entry_premium_pct + "%")} ${status(rules.min_funding_8h,"Funding ≥ " + cfg.min_funding_8h_pct + "%")}
+        <td>$${Number(c.signal_ticket_usd).toFixed(2)}</td><td>${c.hist_spikes}</td><td>${status(rules.max_entry_premium,"Premium ≤ " + cfg.max_entry_premium_pct + "%")} ${status(rules.min_funding_8h,"Funding ≥ " + cfg.min_funding_8h_pct + "%")}
         ${budget ? status(budget,"History") + (budget.status === "OFF" ? "" : ` ≥ ${fmtSignedPct(budget.threshold,4)}`) : ""}</td>
         <td>${c.all_safeguards_pass ? "Pass" : "Blocked"}</td><td>${c.entry_signal ? "Signal" : "—"}</td></tr>`;
     });
@@ -296,17 +304,18 @@
       <td><b>${esc(p.symbol)}</b> · ${esc(p.perp_source)}</td><td>${fmtDuration(p.hold_sec)}</td><td>$${p.notional_usd.toFixed(2)}</td>
       <td>${fmtSignedPct(p.entry_premium_pct,3)} → ${fmtSignedPct(p.exit_premium_pct,3)}</td>
       <td>${p.funding_usd.toFixed(4)} · ${p.cur_funding_8h_pct == null ? "—" : fmtSignedPct(p.cur_funding_8h_pct,4)}</td><td>${p.exits ? `${fmtSignedUsd(p.est_net_pnl_usd)} · ${fmtSignedPct(p.est_net_pnl_pct,3)}` : "Stale"}</td>
+      <td class="uab-num">${p.exit_size_delta_usd == null ? "—" : `${p.exit_size_delta_usd < 0 ? "−" : "+"}$${Math.abs(p.exit_size_delta_usd).toFixed(4)}`}</td>
       <td>${p.exits ? `${condPillHtml(p.exits.TAKE_PROFIT,tpLabel)} ${condPillHtml(p.exits.FUNDING_BLEED_GUARD,rateLabel)}
         ${key === "basket" ? condPillHtml(p.exits.FUNDING_BUDGET,"Cost " + cfg.funding_budget_pct + "%") : ""}` : "Quote unavailable"}</td></tr>`);
     const closes = a.closed_trades.map(p=>`<tr><td>${esc(p.symbol)}</td><td>${esc(p.exit_kst)}</td><td>${esc(p.exit_reason)}</td>
       <td>${fmtDuration(p.hold_sec)}</td><td>${fmtSignedUsd(p.net_pnl_usd)} · ${fmtSignedPct(p.net_pnl_pct,3)}</td></tr>`);
     return `<div class="uab-score-strip">Spot cash $${acct.upbit.cash_usd.toFixed(2)} · Free collateral $${acct.hedge.free_collateral_usd.toFixed(2)} · Equity $${acct.combined.equity_usd.toFixed(2)} · ${key === "four" ? "4 slots · $125 target" : `All qualifying pairs · $${cfg.ticket_usd} base${cfg.weight_spikes ? " · spike weighted" : ""}`}</div>
       <div class="uab-carry-subh">Open pairs · exit checks</div>
-      ${table(["Pair / quote", "Held", "Spot", "Premium", "Paid or received / rate", "Net if closed", "Paper exits"], positions, "No open pairs")}
+      ${table(["Pair / quote", "Held", "Spot", "Premium", "Paid or received / rate", "Net if closed", "Size impact", "Paper exits"], positions, "No open pairs")}
       <div class="uab-carry-subh">Latest exits</div>
       ${table(["Coin","Closed","Reason","Held","Net"], closes, "No closed pairs yet")}
       <div class="uab-carry-subh">Entry checks · ${a.entry_signals.length} signals on the latest scan</div>
-      ${table(["Coin","Premium","Funding / 8h","Spikes","Paper rules","Safeguards","Match"],candidates, "No two-way books")}`;
+      ${table(["Coin","Premium","Funding / 8h","Signal size","Spikes","Paper rules","Safeguards","Match"],candidates, "No two-way books")}`;
   }
 
   function comparisonRules(t) {
@@ -408,6 +417,7 @@
     #carry-comparison summary { cursor: pointer; font-weight: 650; color: #334155; }
     #carry-comparison .uab-sub { line-height: 1.5; }
     #carry-comparison .uab-table-wrap { max-height: 360px; overflow: auto; }
+    #carry-comparison #uabTrialSummary .uab-table-wrap { max-height:none; }
     #carry-comparison .uab-table th { position: sticky; top: 0; background: white; }
     .uab-trial-grid { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1.12fr); align-items:center; gap:18px; margin-top:10px; }
     .uab-trial-plot { background:#f8fafc; padding:14px; border-radius:9px; font-variant-numeric:tabular-nums; }

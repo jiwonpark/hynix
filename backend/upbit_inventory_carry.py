@@ -312,7 +312,10 @@ def evaluate_carry_candidates(
             "all_safeguards_pass": hard_ok,
             "conditions": conditions,
             "entry_signal": entry_signal,
+            "signal_ticket_usd": row.get("signal_ticket_usd", target_slot_usd),
             "rank_score": round(score, 2),
+            # The paired trial must preserve full precision for fractional-dollar assets.
+            **(quotes if "signal_ticket_usd" in row else {}),
         })
 
     candidates.sort(
@@ -356,6 +359,7 @@ class InventoryCarryTracker:
         self._cooldown_until_ms: Dict[str, int] = {}
         self._signal_dedup: Dict[str, int] = {}
         self._last_candidates: List[Dict[str, Any]] = []
+        self.last_marks: Dict[str, Mapping[str, Any]] = {}
         self._last_curve_ms: int = 0
         self._load()
 
@@ -634,6 +638,7 @@ class InventoryCarryTracker:
         exit_marks: Optional[Mapping[str, Mapping[str, Any]]] = None,
         basket_ticket_usd: Optional[float] = None,
         funding_budget_pct: Optional[float] = None,
+        depth=None,
     ) -> None:
         """Apply execution limits only after evaluating every entry signal.
 
@@ -645,6 +650,7 @@ class InventoryCarryTracker:
 
         with self._lock:
             self._last_candidates = candidates
+            self.last_marks = cand_by_sym
             self.last_eval_ms = int(now_ms)
             self.eval_count += 1
 
@@ -680,6 +686,16 @@ class InventoryCarryTracker:
             to_close: List[tuple[str, Dict[str, Any], str]] = []
             for sym, pos in list(self.open_positions.items()):
                 cand = cand_by_sym.get(sym)
+                if depth is not None:
+                    # A missing book must never close a stale position, even via a safety exit.
+                    if cand is None or cand["perp_source"] != pos["perp_source"]:
+                        cand_by_sym.pop(sym, None)
+                        continue
+                    cand = depth.exit_quote(sym, cand, float(pos["qty"]))
+                    if cand is None:
+                        cand_by_sym.pop(sym, None)
+                        continue
+                    cand_by_sym[sym] = cand
                 if cand is not None:
                     pos["last_upbit_sell_usd"] = cand["up_sell_usd"]
                     pos["last_perp_ask_usd"] = cand["perp_ask_usd"]
@@ -691,7 +707,7 @@ class InventoryCarryTracker:
                     last_b = int(pos.get("last_funding_bucket") or cur_bucket)
                     if cur_bucket > last_b and cand["bn_funding_8h_pct"] is not None:
                         buckets_crossed = min(3, cur_bucket - last_b)
-                        mark_notional = float(pos["qty"]) * float(cand["perp_ask_usd"])
+                        mark_notional = float(pos["qty"]) * float(cand.get("top_ask_usd", cand["perp_ask_usd"]))
                         fr_delta = mark_notional * (float(cand["bn_funding_8h_pct"]) / 100.0) * buckets_crossed
                         pos["funding_usd"] = float(pos.get("funding_usd") or 0.0) + fr_delta
                         pos["funding_events"] = int(pos.get("funding_events") or 0) + buckets_crossed
@@ -747,14 +763,32 @@ class InventoryCarryTracker:
                     lev = self.config.hedge_leverage
 
                     avail_upbit = self.upbit_cash_usd / (1.0 + up_fee_rate)
-                    ratio_perp_to_upbit = float(cand["perp_bid_usd"]) / float(cand["up_buy_usd"])
-                    avail_hedge = self.hedge_cash_usd / ((ratio_perp_to_upbit / lev) + ratio_perp_to_upbit * perp_fee_rate)
                     target = target_slot_usd if allocations is None else allocations.get(sym, 0.0)
-                    slot_notional = min(target, avail_upbit, avail_hedge)
-                    if slot_notional < (25.0 if allocations is None else 0.01):
-                        continue
-
-                    qty = slot_notional / float(cand["up_buy_usd"])
+                    minimum = 25.0 if allocations is None else 0.01
+                    if depth is not None:
+                        budget = min(target, avail_upbit)
+                        if budget < minimum:
+                            continue
+                        limit = self.hedge_cash_usd / (1 / lev + perp_fee_rate)
+                        fill = depth.fill_quote(cand, budget, limit)
+                        if not fill or fill["fill_usd"] < minimum:
+                            continue
+                        # A deeper hedge bid may invalidate an otherwise valid signal.
+                        if self.config.use_max_entry_premium and fill["entry_premium_pct"] > self.config.max_entry_premium_pct + 1e-10:
+                            continue
+                        if cand.get("max_funded_premium_pct") is not None and fill["entry_premium_pct"] > cand["max_funded_premium_pct"]:
+                            continue
+                        cand = fill
+                        slot_notional = fill["fill_usd"]
+                        qty = fill["fill_qty"]
+                        cand_by_sym[sym] = fill
+                    else:
+                        ratio = float(cand["perp_bid_usd"]) / float(cand["up_buy_usd"])
+                        avail_hedge = self.hedge_cash_usd / (ratio * (1 / lev + perp_fee_rate))
+                        slot_notional = min(target, avail_upbit, avail_hedge)
+                        if slot_notional < minimum:
+                            continue
+                        qty = slot_notional / float(cand["up_buy_usd"])
                     short_entry_notional = qty * float(cand["perp_bid_usd"])
                     margin_locked = short_entry_notional / lev
                     upbit_entry_fee = slot_notional * up_fee_rate
@@ -923,7 +957,7 @@ class InventoryCarryTracker:
         }
 
     def _snapshot_locked(self, now_ms: int) -> Dict[str, Any]:
-        cand_by_sym = {c["symbol"]: c for c in self._last_candidates}
+        cand_by_sym = self.last_marks
         acct = self._account_summary_locked(cand_by_sym, now_ms)
 
         open_list: List[Dict[str, Any]] = []
@@ -987,7 +1021,7 @@ class InventoryCarryTracker:
     def compact_summary(self) -> Dict[str, Any]:
         """O(1) cached summary for /api/strategy-desk/status."""
         with self._lock:
-            cand_by_sym = {c["symbol"]: c for c in self._last_candidates}
+            cand_by_sym = self.last_marks
             ts_now = self.last_eval_ms or int(time.time() * 1000)
             acct = self._account_summary_locked(cand_by_sym, ts_now)
             comb = acct["combined"]

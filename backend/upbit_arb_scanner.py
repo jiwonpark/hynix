@@ -46,6 +46,7 @@ from .upbit_arb_insights import (
     extract_spike_insights,
 )
 from .upbit_carry_comparison import CarryComparison
+from .upbit_carry_depth import CarryDepth
 from .upbit_inventory_carry import (
     DEFAULT_CARRY_STATE_PATH,
     InventoryCarryTracker,
@@ -1104,7 +1105,7 @@ class UpbitArbScanner:
         bn_spot_rows = _http_get_json("https://api.binance.com/api/v3/ticker/bookTicker")
         upbit_syms = self._upbit_markets
         bn_spot = {
-            str(r["symbol"])[:-4]: {"bidPrice": r.get("bidPrice"), "askPrice": r.get("askPrice")}
+            str(r["symbol"])[:-4]: {k: r.get(k) for k in ("bidPrice", "askPrice", "bidQty", "askQty")}
             for r in (bn_spot_rows or [])
             if str(r.get("symbol") or "").endswith("USDT") and str(r["symbol"])[:-4] in upbit_syms
         }
@@ -1117,7 +1118,7 @@ class UpbitArbScanner:
         try:
             bn_fut_rows = _http_get_json("https://fapi.binance.com/fapi/v1/ticker/bookTicker")
             bn_fut = {
-                str(r["symbol"])[:-4]: {"bidPrice": r.get("bidPrice"), "askPrice": r.get("askPrice")}
+                str(r["symbol"])[:-4]: {k: r.get(k) for k in ("bidPrice", "askPrice", "bidQty", "askQty")}
                 for r in (bn_fut_rows or [])
                 if str(r.get("symbol") or "").endswith("USDT") and str(r["symbol"])[:-4] in overlap_set
             }
@@ -1281,8 +1282,28 @@ class UpbitArbScanner:
             dict(raw_state, overlap_syms=extra, upbit_books=extra_books), ArbStrategyConfig()
         ) if extra_books else []
         trial_rows = [r for r in canonical_rows if r["used_orderbook"]] + extra_rows
+        # Most positions fit the displayed hedge quote. Fetch deeper levels once
+        # per symbol only when a fill needs them. Bound latency on thin markets.
+        depth_deadline = time.monotonic() + 3.0
+        depth_calls = 0
+
+        def hedge_depth(sym, spot_proxy):
+            nonlocal depth_calls
+            remaining = depth_deadline - time.monotonic()
+            if remaining < 0.2 or depth_calls >= 8:
+                return None
+            depth_calls += 1
+            base = "https://api.binance.com/api/v3" if spot_proxy else "https://fapi.binance.com/fapi/v1"
+            query = urllib.parse.urlencode({"symbol": sym + "USDT", "limit": 20})
+            try:
+                return _http_get_json(f"{base}/depth?{query}", timeout=min(1.5, remaining))
+            except Exception as exc:
+                logger.warning("Carry hedge depth unavailable for %s: %s", sym, exc)
+                return None
+
+        depth = CarryDepth({**up_books, **extra_books}, bn_fut, bn_spot, hedge_depth)
         self.carry_comparison.update(trial_rows, insights_now, now_ms, history=history,
-                                     expected_books=len(trial_symbols))
+                                     expected_books=len(trial_symbols), depth=depth)
 
         return self.snapshot(ArbStrategyConfig(), now_ms=now_ms)
 

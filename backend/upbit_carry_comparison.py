@@ -57,7 +57,7 @@ def trial_rules(key, edits):
     return rules
 
 
-def basket_candidates(rows, insights, config, rules, history):
+def basket_candidates(rows, insights, config, rules, history, depth=None):
     """Use only previously completed spikes. A peak is a screening proxy, never booked income."""
     # The public insights restrict profiles to 20 symbols. Include all completed events.
     if history:
@@ -67,11 +67,17 @@ def basket_candidates(rows, insights, config, rules, history):
         profiles = [dict(symbol=s, count=len(v), avg_peak_net_pct=sum(v)/len(v), peak_net_pct=max(v))
                     for s, v in peaks.items()]
         insights = dict(insights, symbol_profiles=profiles)
+    def weight(n):
+        return 1 + n / (1 + n) if rules["weight_spikes"] else 1
+
+    if depth is not None:
+        counts = {p["symbol"]: p["count"] for p in insights.get("symbol_profiles", [])}
+        rows = depth.signal_rows(rows, lambda s: rules["ticket_usd"] * weight(counts.get(s, 0)))
     candidates = evaluate_carry_candidates(rows, insights, config)
     hours = max(8.0, float(insights.get("data_span_hours") or 0))
     for c in candidates:
         count = c["hist_spikes"]
-        c["size_weight"] = 1 + count / (1 + count) if rules["weight_spikes"] else 1
+        c["size_weight"] = weight(count)
         # Cap each historical opportunity at the intended harvest. Ignore negative room.
         room = max(0, c["hist_avg_peak_pct"] - max(0, c["entry_premium_pct"]) - c["rt_fee_pct"])
         credit = (min(config.take_profit_spread_pct, room) if config.use_take_profit else room) * count * 8 / hours
@@ -79,6 +85,8 @@ def basket_candidates(rows, insights, config, rules, history):
         status = OFF
         if rules["use_spike_budget"]:
             status = "UNAVAILABLE" if rate is None else PASS if rate >= -credit else WAITING
+        if status == PASS and rate < 0 and count:
+            c["max_funded_premium_pct"] = c["hist_avg_peak_pct"] - c["rt_fee_pct"] + rate * hours / (count * 8)
         c["conditions"]["spike_budget"] = {
             "value": rate, "threshold": round(-credit, 6), "status": status,
         }
@@ -160,23 +168,25 @@ class CarryComparison:
             return set().union(*(book.open_positions for book in self.books.values()))
 
     def snapshot(self):
-        with self.lock:
-            if self.error:
-                return {"ok": False, "error": self.error}
-            return self.current or {"ok": False, "error": "Waiting for a synchronized scan"}
+        # Only complete two-arm snapshots are published. Serve the last one while
+        # the scanner is gathering deeper quotes instead of blocking the API.
+        latest = self.current
+        if self.error:
+            return {"ok": False, "error": self.error}
+        return latest or {"ok": False, "error": "Waiting for a synchronized scan"}
 
-    def update(self, rows, insights, now_ms, active_spikes=None, extra_rows=(), history=(), expected_books=None):
+    def update(self, rows, insights, now_ms, active_spikes=None, extra_rows=(), history=(), expected_books=None, depth=None):
         with self.lock:
             if self.error or now_ms <= self.last_ms:
                 return
             try:
-                self._advance(rows, insights or {}, now_ms, active_spikes, extra_rows, history, expected_books)
+                self._advance(rows, insights or {}, now_ms, active_spikes, extra_rows, history, expected_books, depth)
                 self._save()
             except Exception:
                 self.error = "Comparison paused after a processing or checkpoint error."
                 log.exception("Carry comparison failed")
 
-    def _advance(self, rows, insights, now_ms, active_spikes, extra_rows, history, expected_books):
+    def _advance(self, rows, insights, now_ms, active_spikes, extra_rows, history, expected_books, depth):
         # A fallback ticker is never an executable quote. Fetch extra books for exits only.
         def quoted(row):
             return row.get("used_orderbook") and row.get("upbit_buy_vwap_krw") and _extract_two_way_quotes(row)
@@ -187,7 +197,11 @@ class CarryComparison:
             for book in self.books.values():
                 book.reset(now_ms=now_ms)
             self.curve = [[now_ms, 0, 0]]
-        control = evaluate_carry_candidates(universe, insights, self.books["four"].config)
+        cfg = self.books["four"].config
+        ticket = min(cfg.upbit_capital_usd, cfg.hedge_capital_usd * cfg.hedge_leverage) / cfg.max_positions
+        control_rows = depth.signal_rows(universe, lambda sym: ticket) if depth is not None else universe
+        control = evaluate_carry_candidates(control_rows, insights, cfg)
+        reference = {**marks, **quotes}
         if active_spikes is None:
             # The transfer recorder requires working wallets. Hedged inventory needs no transfer.
             # A missing book cannot end a spike and then manufacture another on reconnect.
@@ -199,15 +213,15 @@ class CarryComparison:
         results = {}
         for key, book in self.books.items():
             rules = self.rules[key]
-            candidates = (basket_candidates(universe, insights, book.config, rules, history) if key == "basket"
+            candidates = (basket_candidates(universe, insights, book.config, rules, history, depth) if key == "basket"
                           else control)
-            # Keep full quote precision for sub-cent assets.
-            for c in candidates:
-                c.update(quotes[c["symbol"]])
+            if depth is None:
+                for c in candidates:
+                    c.update(quotes[c["symbol"]])
             budget = rules.get("funding_budget_pct") if rules.get("use_funding_budget") else None
-            book.process_candidates(candidates, now_ms, exit_marks=marks,
+            book.process_candidates(candidates, now_ms, exit_marks=reference, depth=depth,
                                     basket_ticket_usd=rules.get("ticket_usd"), funding_budget_pct=budget)
-            results[key] = self._result(key, book, candidates, marks, budget, now_ms)
+            results[key] = self._result(key, book, candidates, reference, budget, now_ms, depth is not None)
 
         self.last_ms = now_ms
         four, basket = (results[k] for k in ARMS)
@@ -224,7 +238,7 @@ class CarryComparison:
             ok=True, paper_only=True, started_at_ms=start, started_at_kst=_format_kst(start),
             last_eval_ms=now_ms, last_eval_kst=_format_kst(now_ms), scans=self.books["four"].eval_count,
             rules=self.rules, spike_count=self.spikes, curve=curve,
-            spike_premium_pct=SPIKE_PREMIUM_PCT, quoted_books=len(control), expected_books=expected_books,
+            spike_premium_pct=SPIKE_PREMIUM_PCT, quoted_books=len(quotes), expected_books=expected_books,
             eligible_books=sum(c["all_safeguards_pass"] for c in control),
             net_difference_usd=round(point[2] - point[1], 6) if valid else None, **results,
         )
@@ -242,7 +256,7 @@ class CarryComparison:
                     self.active[sym][k] = book.open_positions[sym]["entry_ms"]
                     self.stats[k]["covered"] += 1
 
-    def _result(self, key, book, candidates, marks, budget, now_ms):
+    def _result(self, key, book, candidates, reference, budget, now_ms, sized):
         m = self.stats[key]
         snapshot = book.snapshot(now_ms=now_ms)
         for trade in reversed(book.closed_trades):
@@ -255,14 +269,25 @@ class CarryComparison:
                 m["captured"] += 1
         positions = snapshot["open_positions"]
         stale = []
-        quotes = {**marks, **{c["symbol"]: c for c in candidates}}
+        spot_delta = hedge_delta = 0.0
         for p in positions:
             sym = p["symbol"]
             if p["last_seen_ms"] != now_ms:
                 stale.append(sym)
                 continue
-            pos, quote = book.open_positions[sym], quotes[sym]
+            pos, quote = book.open_positions[sym], book.last_marks[sym]
             mtm = book._compute_position_mtm(pos, quote)
+            if sized:
+                # Price identical holdings against the old $1,000 Upbit VWAP and
+                # the best hedge ask from the very same book. Only exit costs vary.
+                qty = pos["qty"]
+                spot = qty * (quote["up_sell_usd"] - reference[sym]["up_sell_usd"]) * (1 - pos["upbit_fee_bps"]/10000)
+                hedge = qty * (quote["top_ask_usd"] - quote["perp_ask_usd"]) * (1 + pos["perp_fee_bps"]/10000)
+                spot_delta += spot
+                hedge_delta += hedge
+                p["exit_size_delta_usd"] = round(spot + hedge, 6)
+                p["exit_spot_usd"] = quote["up_sell_usd"]
+                p["exit_perp_usd"] = quote["perp_ask_usd"]
             p["exits"] = book.exit_conditions(pos, quote, mtm, now_ms, budget)
         combined = snapshot["accounts"]["combined"]
         net = combined["net_if_closed_usd"]
@@ -281,12 +306,18 @@ class CarryComparison:
                         win_rate_pct=round(100*m["wins"]/m["closed"], 1) if m["closed"] else None)
         return dict(
             net_if_closed_usd=net, accounts=snapshot["accounts"], open_positions=positions,
+            exit_pricing=None if stale or not sized else {
+                "fixed_net_usd": round(net - spot_delta - hedge_delta, 6),
+                "delta_usd": round(spot_delta + hedge_delta, 6),
+                "spot_delta_usd": round(spot_delta, 6),
+                "hedge_delta_usd": round(hedge_delta, 6),
+            },
             closed_trades=snapshot["closed_trades"], stale_symbols=stale,
             max_dd_pct=round(m["max_dd_pct"], 4), closed=m["closed"], wins=m["wins"],
             captured=m["captured"], covered=m["covered"], signal_count=m["signals"],
             entry_signals=[dict(symbol=s, ts_ms=now_ms) for s in signals], fills=m["fills"],
             utilization_pct=round(utilization, 2), mean_utilization_pct=round(m["deployed_sum"]/book.eval_count, 2),
             candidates=[{k: c[k] for k in ("symbol", "conditions", "entry_signal", "all_safeguards_pass",
-                                          "entry_premium_pct", "bn_funding_8h_pct", "hist_spikes")}
+                                          "entry_premium_pct", "bn_funding_8h_pct", "hist_spikes", "signal_ticket_usd")}
                         for c in candidates],
         )

@@ -200,3 +200,118 @@ def test_no_transfer_spikes_ignore_wallet_outages_and_require_preexisting_invent
     trial.update([_row(up_buy=101)], {}, now + 90_000)
     assert trial.snapshot()["spike_count"] == 2
     assert trial.snapshot()["four"]["covered"] == 1
+
+
+def _depth(asks, bids, top=(100, 100, 1000, 1000), load=None):
+    from backend.upbit_carry_depth import CarryDepth
+    from itertools import zip_longest
+    levels = [dict(ask_price=a*1300, ask_size=aq, bid_price=b*1300, bid_size=bq)
+              for (a, aq), (b, bq) in zip_longest(asks, bids, fillvalue=(0, 0))]
+    bid, ask, bq, aq = top
+    return CarryDepth({"HOME": levels}, {"HOME": dict(bidPrice=bid, askPrice=ask,
+                                                       bidQty=bq, askQty=aq)}, {}, load)
+
+
+def test_sized_entry_and_exact_coin_exit_use_separate_books_and_preserve_signal_size(tmp_path):
+    from backend.upbit_carry_comparison import CarryComparison
+    import pytest
+    now = 1_800_000_000_000
+    path = tmp_path / "trial.json"
+    trial = CarryComparison(path)
+    # The nominal $1k ask fails both premium tests. Actual tickets cost $125 and $10.
+    depth = _depth([(99, 0.5), (100, 2), (101, 20)], [(98, 0.2), (97, 20)])
+    row = _row(up_buy=100.8, up_sell=97.01)
+    trial.update([row], {}, now, depth=depth)
+    first = trial.snapshot()
+    assert first["ok"]
+    for key, budget, qty in [("four", 125, .5 + (125-49.5)/100), ("basket", 10, 10/99)]:
+        arm = first[key]
+        assert arm["candidates"][0]["signal_ticket_usd"] == budget
+        assert arm["entry_signals"][0]["symbol"] == "HOME"
+        p = arm["open_positions"][0]
+        assert p["qty"] == pytest.approx(qty, abs=1e-6)
+        assert p["notional_usd"] == budget
+        proceeds = min(qty, .2)*98 + max(0, qty-.2)*97
+        assert p["exit_spot_usd"] == pytest.approx(proceeds/qty)
+        assert arm["net_if_closed_usd"] == pytest.approx(proceeds*.9995-budget*1.0005-qty*100*.001,abs=2e-6)
+        old = 97.01*qty*.9995 - budget*1.0005 - qty*100*.001
+        assert arm["exit_pricing"]["fixed_net_usd"] == pytest.approx(old,abs=2e-6)
+        assert arm["exit_pricing"]["delta_usd"] == pytest.approx((proceeds-97.01*qty)*.9995,abs=1e-6)
+
+    # A rise makes only the smaller, fully covered sale profitable. No $1k TP shortcut.
+    trial = CarryComparison(path)
+    trial.update([_row(up_buy=104, up_sell=98)], {}, now + 1000,
+                 depth=_depth([(104, 30)], [(102, .16), (98, 20)]))
+    snap = trial.snapshot()
+    assert snap["four"]["closed"] == 0
+    assert snap["basket"]["closed"] == 1
+    assert snap["basket"]["closed_trades"][0]["net_pnl_usd"] == pytest.approx(
+        10/99*102*.9995 - 10*1.0005 - 10/99*.1, abs=0.0001)
+    assert snap["basket"]["exit_pricing"]["delta_usd"] == 0
+
+
+def test_exact_holdings_with_partial_hedge_depth_and_missing_quotes(tmp_path):
+    from backend.upbit_carry_comparison import CarryComparison
+    import pytest
+    path = tmp_path / "trial.json"
+    trial = CarryComparison(path)
+    now = 1_800_000_000_000
+    # Already open under the old method. No changes to entry fills during migration.
+    trial.update([_row()], {}, now, {})
+    trial = CarryComparison(path)
+    calls = []
+
+    def load(sym, proxy):
+        calls.append((sym, proxy))
+        return dict(asks=[["100", "0.25"], ["101", "1.25"]], bids=[["99", "4"]])
+
+    top = (99, 100, 3, .25)
+    depth = _depth([(102, 30)], [(101.1, 30)], top, load)
+    trial.update([_row(up_buy=102, up_sell=100, perp_bid=99)], {}, now + 1000, {}, depth=depth)
+    snap = trial.snapshot()
+    p = snap["four"]["open_positions"][0]
+    assert p["qty"] == 1.25
+    assert p["entry_kst"] == snap["started_at_kst"]
+    assert p["exit_perp_usd"] == pytest.approx(100.8)
+    pricing = snap["four"]["exit_pricing"]
+    assert pricing["spot_delta_usd"] == pytest.approx(1.25*1.1*.9995)
+    assert pricing["hedge_delta_usd"] == pytest.approx(-1.0005)
+    assert pricing["fixed_net_usd"] == pytest.approx(-.25)
+    assert calls == [("HOME", False)]
+    assert snap["basket"]["closed"] == 1
+    # No TP or invented mark when there is insufficient hedge depth.
+    trial.update([_row(up_buy=110)], {}, now + 2000, {},
+                 depth=_depth([(110, 30)], [(110, 30)], top))
+    snap = trial.snapshot()
+    assert snap["four"]["stale_symbols"] == ["HOME"]
+    assert snap["four"]["exit_pricing"] is None and snap["net_difference_usd"] is None
+    assert snap["four"]["closed"] == 0
+
+
+def test_scaled_basket_reprices_entry_after_cash_limits():
+    from backend.upbit_carry_comparison import CarryComparison
+    import pytest
+    trial = CarryComparison()
+    now = 1_800_000_000_000
+    trial.update([], {}, now, {})
+    book = trial.books["basket"]
+    book.hedge_cash_usd = 4.002
+    depth = _depth([(98, .05), (100, 10)], [(97, 10)])
+    trial.update([_row(up_buy=101, up_sell=96)], {}, now+1, {}, depth=depth)
+    p = book.open_positions["HOME"]
+    assert p["qty"] == pytest.approx(.04)
+    assert p["entry_upbit_usd"] == pytest.approx(98)
+    assert p["margin_locked_usd"] == pytest.approx(4)
+    assert book.hedge_cash_usd >= -1e-10
+    assert trial.snapshot()["basket"]["candidates"][0]["signal_ticket_usd"] == 10
+
+
+def test_hedge_price_slippage_rejects_fill_but_preserves_signal():
+    from backend.upbit_carry_comparison import CarryComparison
+    trial = CarryComparison()
+    depth = _depth([(100, 30)], [(99, 30)], (100, 100, .01, 30),
+                   lambda *_: dict(bids=[[100, .01], [98, 30]], asks=[[100, 30]]))
+    trial.update([_row()], {}, 1_800_000_000_000, {}, depth=depth)
+    for key in ("basket","four"):
+        assert trial.snapshot()[key]["signal_count"] == 1
+        assert trial.snapshot()[key]["fills"] == 0
