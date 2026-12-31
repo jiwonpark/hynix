@@ -63,6 +63,8 @@ def test_online_model_waits_for_future_label_and_persists_compact_tape(tmp_path)
     assert status["pending_labels"] == 5
     assert status["mode"] == "PAPER_ONLY"
     assert status["exchange_fee_bps"] == 0.0
+    assert status["regime_prior_window"] == 160
+    assert status["regime_prior"]["samples"] == status["labeled_samples"]
     rows = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text().splitlines()]
     assert len(rows) == 8
     assert len(rows[0]["bids"]) == 2
@@ -159,6 +161,15 @@ def test_accuracy_guard_falls_back_only_when_learners_lose_to_baseline():
         {"samples": 20, "accuracy": 0.65},
         {"samples": 20, "accuracy": 0.40},
     )["active"] is False
+
+    prior = _accuracy_guard(
+        [8, 7, 5],
+        {"samples": 20, "accuracy": 0.35},
+        {"samples": 20, "accuracy": 0.40},
+        {"samples": 20, "accuracy": 0.55},
+    )
+    assert prior["active"] is True
+    assert prior["policy"] == "regime_prior"
 
 
 def test_quote_after_the_label_window_does_not_train(tmp_path):

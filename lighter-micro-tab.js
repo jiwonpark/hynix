@@ -3271,15 +3271,23 @@
       this.setText("modelHeadlineHelp", pushed && !forecastStale && stale ? "Forecast stream · awaiting summary"
         : this.errors.status || model?.collector_error || (stale && model ? "Waiting for a fresh book" : info));
       const accuracyGuard = model?.accuracy_guard;
-      const accuracyFallback = !forecastStale && accuracyGuard?.active && accuracyGuard.class
-        ? {class: MOVE_CLASSES.indexOf(accuracyGuard.class), probabilities: MOVE_CLASSES.map(name => name === accuracyGuard.class ? 1 : 0), action: 0}
+      const accuracyClass = accuracyGuard?.class || model?.last_prediction?.class;
+      const accuracyProbabilityObject = accuracyGuard?.probabilities || model?.last_prediction?.probabilities;
+      const accuracyProbabilities = Array.isArray(accuracyProbabilityObject)
+        ? accuracyProbabilityObject
+        : MOVE_CLASSES.map(name => finiteNumber(accuracyProbabilityObject?.[name]) ?? 0);
+      const accuracyFallback = !forecastStale && accuracyGuard?.active && accuracyClass
+        ? {class: MOVE_CLASSES.indexOf(accuracyClass), probabilities: accuracyProbabilities || MOVE_CLASSES.map(name => name === accuracyClass ? 1 : 0), action: 0}
         : null;
       const prediction = accuracyFallback || (!forecastStale && (pushed ? lastFrame.adaptive : model?.last_prediction));
       const predicted = prediction && (pushed || accuracyFallback ? MOVE_CLASSES[prediction.class] : prediction.class);
       const probability = finiteNumber(prediction?.probabilities?.[prediction?.class]);
       if (pushed) this.setText("modelHorizon", `${this.inspector.horizon / 1000}s`);
       this.setText("modelDirection", predicted ? `${predicted.toUpperCase()}${probability === null ? "" : ` · ${(probability * 100).toFixed(1)}%`}` : "—");
-      this.setText("onlineAction", accuracyFallback ? `Accuracy floor · ${accuracyGuard.class} baseline · no paper action` : !predicted ? "Forecast unavailable" : prediction.action === 0 ? "No paper action"
+      const guardPolicy = accuracyGuard?.policy === "regime_prior" ? "rolling regime prior"
+        : accuracyGuard?.policy === "sequence_mlp" ? "Sequence MLP"
+        : accuracyGuard?.policy === "majority_floor" ? "class baseline" : "adaptive";
+      this.setText("onlineAction", accuracyFallback ? `Accuracy selector · ${guardPolicy} · no paper action` : !predicted ? "Forecast unavailable" : prediction.action === 0 ? "No paper action"
         : prediction.action > 0 ? "Long signal" : prediction.action < 0 ? "Short signal" : "Action unavailable");
       const scored = finiteNumber(recent?.labeled_samples);
       const late = finiteNumber(recent?.late_labels);
@@ -3345,6 +3353,7 @@
       if (this.refs.onlineLearningRows) {
         const rows = [["Frozen baseline · uniform", frozen], ["Adaptive online", adaptive]];
         if (sequenceMlp.samples !== undefined) rows.push(["Sequence MLP · online", sequenceMlp]);
+        if (model.regime_prior?.samples !== undefined) rows.push([`Rolling regime prior · ${model.regime_prior_window || 160} labels`, model.regime_prior]);
         const baseRate = model.majority_accuracy;
         if (baseRate !== null && baseRate !== undefined) {
           rows.push(["Class base rate", {

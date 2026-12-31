@@ -67,6 +67,7 @@ MAX_TRADE_ROWS = 50
 TAPE_COMPACTION_BATCH = 10_000
 RECENT_WINDOW_MS = 300_000
 ACCURACY_GUARD_MIN_SAMPLES = 20
+REGIME_PRIOR_WINDOW = 160
 PERSIST_INTERVAL_SECONDS = 15.0
 
 
@@ -380,30 +381,42 @@ def _majority(counts: Sequence[int]) -> Tuple[Optional[str], Optional[float]]:
 
 
 def _accuracy_guard(
-    counts: Sequence[int], adaptive: Mapping[str, Any], sequence_mlp: Mapping[str, Any]
+    counts: Sequence[int], adaptive: Mapping[str, Any], sequence_mlp: Mapping[str, Any],
+    regime_prior: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Choose the highest observed raw-accuracy policy without overclaiming skill."""
 
     majority_class, majority_accuracy = _majority(counts)
     samples = int(adaptive.get("samples", 0))
-    active = bool(
-        samples >= ACCURACY_GUARD_MIN_SAMPLES
-        and majority_class is not None
+    candidates = [
+        ("adaptive", float(adaptive.get("accuracy") or 0.0)),
+        ("sequence_mlp", float(sequence_mlp.get("accuracy") or 0.0)),
+    ]
+    if regime_prior is not None:
+        candidates.append(("regime_prior", float(regime_prior.get("accuracy") or 0.0)))
+    best_model, best_accuracy = max(candidates, key=lambda item: item[1])
+    majority_wins = bool(
+        majority_class is not None
         and majority_accuracy is not None
-        and majority_accuracy >= max(
-            float(adaptive.get("accuracy") or 0.0),
-            float(sequence_mlp.get("accuracy") or 0.0),
-        )
+        and majority_accuracy >= best_accuracy
     )
+    selected = "majority_floor" if majority_wins else best_model
+    active = bool(samples >= ACCURACY_GUARD_MIN_SAMPLES and selected != "adaptive")
     return {
         "active": active,
-        "policy": "majority_floor" if active else "adaptive",
-        "class": majority_class if active else None,
+        "policy": selected if active else "adaptive",
+        "class": majority_class if active and selected == "majority_floor" else None,
         "baseline_accuracy": majority_accuracy,
+        "selected_accuracy": best_accuracy if selected != "majority_floor" else majority_accuracy,
         "min_samples": ACCURACY_GUARD_MIN_SAMPLES,
         "reason": (
-            "completed-label majority is at least as accurate as both learned models"
-            if active else "learned model is not below the completed-label majority floor"
+            "completed-label majority is at least as accurate as every candidate"
+            if active and selected == "majority_floor"
+            else f"{selected} has the highest completed-label accuracy"
+            if active
+            else "adaptive model is the highest-accuracy candidate"
+            if selected == "adaptive" and samples >= ACCURACY_GUARD_MIN_SAMPLES
+            else f"selector waiting for {ACCURACY_GUARD_MIN_SAMPLES} completed labels"
         ),
     }
 
@@ -499,6 +512,8 @@ class LighterOnlineQuoteModel:
         self._hybrid = None
         self._hybrid_error = None
         self._load()
+        self._ensure_regime_prior()
+        self._backfill_regime_prior_pending()
         # Optional migration data is display-only. A damaged archive must not
         # enter the checkpoint reset path or affect any learner or portfolio.
         comparison = self._state.get("comparison")
@@ -539,8 +554,73 @@ class LighterOnlineQuoteModel:
             "frozen_metrics": _empty_metrics(),
             "adaptive_metrics": _empty_metrics(),
             "sequence_mlp_metrics": _empty_metrics(),
+            "regime_prior_counts": [REGIME_PRIOR_WINDOW / 3.0] * len(CLASS_NAMES),
+            "regime_prior_history": [],
+            "regime_prior_metrics": _empty_metrics(),
             "last_prediction": None,
         }
+
+    def _ensure_regime_prior(self) -> None:
+        counts = self._state.get("regime_prior_counts")
+        history = self._state.get("regime_prior_history")
+        valid_counts = (
+            isinstance(counts, list)
+            and len(counts) == len(CLASS_NAMES)
+            and all(math.isfinite(_finite(value, float("nan"))) for value in counts)
+            and sum(max(0.0, float(value)) for value in counts) > 0
+        )
+        valid_history = (
+            isinstance(history, list)
+            and len(history) <= REGIME_PRIOR_WINDOW
+            and all(isinstance(value, int) and 0 <= value < len(CLASS_NAMES) for value in history)
+        )
+        if not valid_counts:
+            labels = _label_counts(self._state)
+            total = sum(max(0, int(value)) for value in labels)
+            if total:
+                counts = [REGIME_PRIOR_WINDOW * max(0, int(value)) / total for value in labels]
+            else:
+                counts = [REGIME_PRIOR_WINDOW / len(CLASS_NAMES)] * len(CLASS_NAMES)
+            self._state["regime_prior_counts"] = counts
+            self._dirty = True
+        else:
+            self._state["regime_prior_counts"] = [max(0.0, float(value)) for value in counts]
+        if not valid_history:
+            self._state["regime_prior_history"] = []
+            self._dirty = True
+        if not isinstance(self._state.get("regime_prior_metrics"), dict):
+            self._state["regime_prior_metrics"] = _empty_metrics()
+            self._dirty = True
+
+    def _regime_prior_probabilities(self) -> List[float]:
+        counts = self._state.get("regime_prior_counts") or []
+        values = [max(0.0, _finite(value)) for value in counts[:len(CLASS_NAMES)]]
+        if len(values) != len(CLASS_NAMES) or sum(values) <= 0:
+            return [1.0 / len(CLASS_NAMES)] * len(CLASS_NAMES)
+        total = sum(values)
+        return [value / total for value in values]
+
+    def _update_regime_prior(self, label: int) -> None:
+        history = self._state.setdefault("regime_prior_history", [])
+        counts = self._state.setdefault(
+            "regime_prior_counts", [REGIME_PRIOR_WINDOW / 3.0] * len(CLASS_NAMES)
+        )
+        if len(history) >= REGIME_PRIOR_WINDOW:
+            old = int(history.pop(0))
+            counts[old] = max(0.0, float(counts[old]) - 1.0)
+        history.append(int(label))
+        counts[label] = float(counts[label]) + 1.0
+
+    def _backfill_regime_prior_pending(self) -> None:
+        probabilities = self._regime_prior_probabilities()
+        changed = False
+        for sample in self._pending:
+            if "regime_prior_probabilities" not in sample:
+                sample["regime_prior_probabilities"] = list(probabilities)
+                sample["regime_prior_action"] = _action(probabilities)
+                changed = True
+        if changed:
+            self._dirty = True
 
     def _load(self) -> None:
         reset = False
@@ -754,9 +834,15 @@ class LighterOnlineQuoteModel:
                 self._state["sequence_mlp_metrics"], sample["sequence_mlp_probabilities"],
                 label, sample, future, sample.get("sequence_mlp_action"),
             )
+            _score(
+                self._state["regime_prior_metrics"],
+                sample.get("regime_prior_probabilities", self._regime_prior_probabilities()),
+                label, sample, future, sample.get("regime_prior_action"),
+            )
             paper.resolve(comparison, sample, now, label, move_bps)
             self._update(sample["features"], label)
             _mlp_update(self._state["sequence_mlp"], sample["sequence_mlp"], label)
+            self._update_regime_prior(label)
             counts[label] = int(counts[label]) + 1
             move_sums[label] = float(move_sums[label]) + move_bps
             move_counts[label] = int(move_counts[label]) + 1
@@ -809,6 +895,7 @@ class LighterOnlineQuoteModel:
             sequence_mlp_probabilities, _hidden_pre, hidden = _mlp_forward(
                 self._state["sequence_mlp"], sequence
             )
+            regime_prior_probabilities = self._regime_prior_probabilities()
             predictions = {
                 "adaptive": adaptive_probabilities,
                 "frozen": frozen_probabilities,
@@ -844,9 +931,11 @@ class LighterOnlineQuoteModel:
                 "adaptive_probabilities": adaptive_probabilities,
                 "sequence_mlp": sequence,
                 "sequence_mlp_probabilities": sequence_mlp_probabilities,
+                "regime_prior_probabilities": regime_prior_probabilities,
                 "frozen_action": decisions["frozen"][0],
                 "adaptive_action": adaptive_action,
                 "sequence_mlp_action": sequence_mlp_action,
+                "regime_prior_action": _action(regime_prior_probabilities),
             }
             if comparison:
                 predictions["anchor"] = self._predict(comparison["anchor_weights"], features)
@@ -900,19 +989,33 @@ class LighterOnlineQuoteModel:
             self._state["last_observation_timestamp_ms"] = quote["timestamp_ms"]
             current_adaptive = _public_metrics(self._state["adaptive_metrics"])
             current_mlp = _public_metrics(self._state["sequence_mlp_metrics"])
+            current_regime_prior = _public_metrics(self._state["regime_prior_metrics"])
             accuracy_guard = _accuracy_guard(
-                _label_counts(self._state), current_adaptive, current_mlp
+                _label_counts(self._state), current_adaptive, current_mlp,
+                current_regime_prior,
             )
             selected_class = best_class
             selected_probabilities = adaptive_probabilities
             selected_action = adaptive_action
             if accuracy_guard["active"]:
-                selected_class = CLASS_NAMES.index(accuracy_guard["class"])
-                selected_probabilities = [
-                    1.0 if index == selected_class else 0.0
-                    for index in range(len(CLASS_NAMES))
-                ]
+                if accuracy_guard["policy"] == "majority_floor":
+                    selected_class = CLASS_NAMES.index(accuracy_guard["class"])
+                    selected_probabilities = [
+                        1.0 if index == selected_class else 0.0
+                        for index in range(len(CLASS_NAMES))
+                    ]
+                elif accuracy_guard["policy"] == "sequence_mlp":
+                    selected_probabilities = sequence_mlp_probabilities
+                    selected_class = max(range(3), key=selected_probabilities.__getitem__)
+                elif accuracy_guard["policy"] == "regime_prior":
+                    selected_probabilities = self._regime_prior_probabilities()
+                    selected_class = max(range(3), key=selected_probabilities.__getitem__)
                 selected_action = 0
+                accuracy_guard["class"] = CLASS_NAMES[selected_class]
+                accuracy_guard["probabilities"] = {
+                    name: float(probability)
+                    for name, probability in zip(CLASS_NAMES, selected_probabilities)
+                }
             self._state["last_prediction"] = {
                 "timestamp_ms": quote["timestamp_ms"],
                 "class": CLASS_NAMES[selected_class],
@@ -938,6 +1041,15 @@ class LighterOnlineQuoteModel:
                     "probabilities": {
                         name: float(probability)
                         for name, probability in zip(CLASS_NAMES, sequence_mlp_probabilities)
+                    },
+                },
+                "regime_prior": {
+                    "class": CLASS_NAMES[max(range(3), key=self._regime_prior_probabilities().__getitem__)],
+                    "action": _action(self._regime_prior_probabilities()),
+                    "raw_action": _action(self._regime_prior_probabilities()),
+                    "probabilities": {
+                        name: float(probability)
+                        for name, probability in zip(CLASS_NAMES, self._regime_prior_probabilities())
                     },
                 },
             }
@@ -973,6 +1085,7 @@ class LighterOnlineQuoteModel:
             frozen = _public_metrics(self._state["frozen_metrics"])
             adaptive = _public_metrics(self._state["adaptive_metrics"])
             sequence_mlp = _public_metrics(self._state["sequence_mlp_metrics"])
+            regime_prior = _public_metrics(self._state["regime_prior_metrics"])
             # Coverage uses all resolved labels, including those before MLP launch.
             samples = int(adaptive["samples"])
             sequence_mlp_comparison_ready = (
@@ -981,7 +1094,15 @@ class LighterOnlineQuoteModel:
             )
             counts = [int(value) for value in _label_counts(self._state)]
             majority_class, majority_accuracy = _majority(counts)
-            accuracy_guard = _accuracy_guard(counts, adaptive, sequence_mlp)
+            accuracy_guard = _accuracy_guard(counts, adaptive, sequence_mlp, regime_prior)
+            last_prediction = self._state.get("last_prediction")
+            if accuracy_guard["active"] and isinstance(last_prediction, dict):
+                previous_guard = last_prediction.get("accuracy_guard")
+                if isinstance(previous_guard, dict) and previous_guard.get("active"):
+                    accuracy_guard["class"] = last_prediction.get("class")
+                    accuracy_guard["probabilities"] = copy.deepcopy(
+                        last_prediction.get("probabilities")
+                    )
             cutoff = int(time.time() * 1000) - RECENT_WINDOW_MS
             recent = [row for row in self._recent if row[0] > cutoff]
             return {
@@ -1037,6 +1158,8 @@ class LighterOnlineQuoteModel:
                 "hybrid": copy.deepcopy(self._hybrid.status()) if self._hybrid else None,
                 "hybrid_error": self._hybrid_error,
                 "sequence_mlp": sequence_mlp,
+                "regime_prior": regime_prior,
+                "regime_prior_window": REGIME_PRIOR_WINDOW,
                 "architecture": {
                     "linear": f"{len(FEATURE_NAMES)} features → {len(CLASS_NAMES)} softmax logits",
                     "sequence_mlp": f"{SEQUENCE_LENGTH} snapshots × {len(FEATURE_NAMES)} features → {MLP_HIDDEN_UNITS} ReLU units → {len(CLASS_NAMES)} logits",
@@ -1044,6 +1167,7 @@ class LighterOnlineQuoteModel:
                     "hidden_units": MLP_HIDDEN_UNITS,
                     "update": "causal online SGD after each matured label",
                     "hybrid": "10-level CNN + trailing 8-print GRU → 8-book causal TCN → 5/15/30/60s",
+                    "regime_prior": f"rolling {REGIME_PRIOR_WINDOW}-label class-frequency prior",
                     "role": "Independent paper wallets, shared five-second execution rules",
                 },
                 "improvement": {
@@ -1115,8 +1239,11 @@ class LighterOnlineQuoteModel:
         frozen_metrics = _empty_metrics()
         adaptive_metrics = _empty_metrics()
         sequence_mlp_metrics = _empty_metrics()
+        regime_prior_metrics = _empty_metrics()
         pending: Deque[Dict[str, Any]] = deque()
         feature_history: Deque[List[float]] = deque(maxlen=SEQUENCE_LENGTH - 1)
+        regime_prior_history: Deque[int] = deque(maxlen=REGIME_PRIOR_WINDOW)
+        regime_prior_counts = [REGIME_PRIOR_WINDOW / len(CLASS_NAMES)] * len(CLASS_NAMES)
         late_labels = 0
         label_counts = [0, 0, 0]
         move_bps_sums = [0.0, 0.0, 0.0]
@@ -1152,8 +1279,16 @@ class LighterOnlineQuoteModel:
                     sequence_mlp_metrics, sample["sequence_mlp_probabilities"], label,
                     sample, row, sample.get("sequence_mlp_action"),
                 )
+                _score(
+                    regime_prior_metrics, sample["regime_prior_probabilities"], label,
+                    sample, row, sample.get("regime_prior_action"),
+                )
                 update(sample["features"], label)
                 _mlp_update(sequence_mlp_state, sample["sequence_mlp"], label)
+                if len(regime_prior_history) == REGIME_PRIOR_WINDOW:
+                    regime_prior_counts[regime_prior_history.popleft()] -= 1.0
+                regime_prior_history.append(label)
+                regime_prior_counts[label] += 1.0
                 label_counts[label] += 1
                 move_bps_sums[label] += move_bps
                 move_bps_counts[label] += 1
@@ -1165,6 +1300,10 @@ class LighterOnlineQuoteModel:
             sequence_mlp_probabilities, _hidden_pre, _hidden = _mlp_forward(
                 sequence_mlp_state, sequence
             )
+            regime_prior_total = sum(regime_prior_counts) or 1.0
+            regime_prior_probabilities = [
+                value / regime_prior_total for value in regime_prior_counts
+            ]
             frozen_expected_move, frozen_expected_edge = self._expected_edge(
                 frozen_probabilities, row, move_bps_sums, move_bps_counts
             )
@@ -1211,14 +1350,17 @@ class LighterOnlineQuoteModel:
                 "adaptive_probabilities": adaptive_probabilities,
                 "sequence_mlp": sequence,
                 "sequence_mlp_probabilities": sequence_mlp_probabilities,
+                "regime_prior_probabilities": regime_prior_probabilities,
                 "frozen_action": frozen_action,
                 "adaptive_action": adaptive_action,
                 "sequence_mlp_action": sequence_mlp_action,
+                "regime_prior_action": _action(regime_prior_probabilities),
             })
         majority_class, majority_accuracy = _majority(label_counts)
         public_frozen = _public_metrics(frozen_metrics)
         public_adaptive = _public_metrics(adaptive_metrics)
         public_mlp = _public_metrics(sequence_mlp_metrics)
+        public_regime_prior = _public_metrics(regime_prior_metrics)
         return {
             "samples": min(
                 int(frozen_metrics["samples"]),
@@ -1235,6 +1377,7 @@ class LighterOnlineQuoteModel:
             "frozen": public_frozen,
             "adaptive": public_adaptive,
             "sequence_mlp": public_mlp,
+            "regime_prior": public_regime_prior,
             "architecture": {
                 "linear": f"{len(FEATURE_NAMES)} features → {len(CLASS_NAMES)} softmax logits",
                 "sequence_mlp": f"{SEQUENCE_LENGTH} snapshots × {len(FEATURE_NAMES)} features → {MLP_HIDDEN_UNITS} ReLU units → {len(CLASS_NAMES)} logits",
@@ -1257,6 +1400,11 @@ class LighterOnlineQuoteModel:
                     if public_mlp["accuracy"] is not None and public_adaptive["accuracy"] is not None else None
                 ),
                 "sequence_mlp_net_bps_delta": public_mlp["net_bps"] - public_adaptive["net_bps"],
+                "regime_prior_accuracy_delta_pp": (
+                    (public_regime_prior["accuracy"] - public_adaptive["accuracy"]) * 100.0
+                    if public_regime_prior["accuracy"] is not None and public_adaptive["accuracy"] is not None else None
+                ),
+                "regime_prior_net_bps_delta": public_regime_prior["net_bps"] - public_adaptive["net_bps"],
             },
             "warmup": min(
                 int(frozen_metrics["samples"]),
