@@ -98,4 +98,48 @@ assert.ok(html.includes("<strong>Kimchi Squeeze</strong>"), "Nav item must be re
 assert.ok(html.includes("function openMainNavDrawer()"), "Drawer open handler must exist");
 assert.ok(html.includes("function closeMainNavDrawer()"), "Drawer close handler must exist");
 
+
+// A trial refresh must keep the rules editor intact, surface stale marks and
+// compare the two liquidation estimates instead of comparing open equity.
+const trialNodes = {};
+for (const id of ["#uabTrialTime", "#uabTrialSummary", "#uabTrialBody", "#uabTrialRules",
+  '[data-trial="four"]', '[data-trial="basket"]']) {
+  trialNodes[id] = { dataset: {}, querySelectorAll: () => [], innerHTML: "" };
+}
+global.document = {
+  getElementById(id) {
+    return id === "carry-comparison" ? { querySelector: selector => trialNodes[selector] } : null;
+  },
+};
+const arm = {
+  accounts: {combined: {realized_pnl_usd:0, total_fees_usd:0.11, total_funding_usd:0, equity_usd:999.90},
+    upbit:{cash_usd:100},hedge:{free_collateral_usd:100}},
+  max_dd_pct:0.06, utilization_pct:80, mean_utilization_pct:50,
+  stale_symbols:[], fills:0, signal_count:1, wins:0, closed:0, captured:0, covered:0,
+  candidates:[], open_positions:[], closed_trades:[], entry_signals:[],
+};
+const now = Date.now();
+const trial = {
+  started_at_ms: now-5000, last_eval_ms:now, last_eval_kst:"TEST KST", ok:true,
+  net_difference_usd:0.35, spike_count:0, scans:2, rules:{four:{},basket:{ticket_usd:10}},
+  four:{...arm,net_if_closed_usd:-0.50}, basket:{...arm,net_if_closed_usd:-0.15},
+  curve:[[now-5000,0,0],[now,-0.50,-0.15]],
+};
+tab.payload = {carry_comparison:trial};
+tab.renderComparison();
+assert.ok(trialNodes["#uabTrialSummary"].innerHTML.includes("Basket ahead by $0.35"));
+assert.ok(trialNodes["#uabTrialSummary"].innerHTML.includes("-$0.50"));
+assert.strictEqual(trialNodes["#uabTrialSummary"].innerHTML.match(/<polyline/g).length, 2);
+assert.ok(trialNodes["#uabTrialRules"].innerHTML.includes('data-rule="use_spike_budget"'));
+trialNodes["#uabTrialRules"].innerHTML = "editing";
+trial.last_eval_ms++;
+trial.basket.stale_symbols = ["ETH"];
+trial.net_difference_usd = null;
+tab.renderComparison();
+assert.ok(trialNodes["#uabTrialSummary"].innerHTML.includes("Missing books · ETH"));
+assert.strictEqual(trialNodes["#uabTrialRules"].innerHTML,"editing");
+tab.streamError = "timeout";
+tab.renderComparison();
+assert.ok(trialNodes["#uabTrialTime"].textContent.includes("timeout"));
+delete global.document;
 console.log("test_upbit_arb_tab.js: ALL PASSED");
