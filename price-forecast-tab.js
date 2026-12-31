@@ -1300,7 +1300,7 @@
           #tabContentPriceForecast .pfHeaderRow { display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px; }
           #tabContentPriceForecast .pfHeroLeft { display:flex;flex-direction:column;gap:6px;min-width:0; }
           #tabContentPriceForecast .pfQuickBar { display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;margin-top:2px; }
-          #tabContentPriceForecast .pfQuickItem { display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:800;color:#475569;text-transform:uppercase;letter-spacing:.03em; }
+          #tabContentPriceForecast .pfQuickItem { display:inline-flex;flex-direction:row;align-items:center;gap:6px;font-size:10.5px;font-weight:800;color:#475569;text-transform:uppercase;letter-spacing:.03em;margin:0; }
           #tabContentPriceForecast .pfHeroActions { display:flex;gap:8px;flex-wrap:wrap;align-items:center; }
           #tabContentPriceForecast .pfBtn { border-radius:7px;padding:7px 12px;min-height:34px;font-size:11.5px;font-weight:800;cursor:pointer;border:1px solid #cbd5e1;background:#fff;color:#0f172a;display:inline-flex;align-items:center;justify-content:center;gap:5px;text-decoration:none;line-height:1.1;transition:background .15s,border-color .15s,transform .1s; }
           #tabContentPriceForecast .pfBtn:hover:not(:disabled) { background:#f8fafc;border-color:#94a3b8; }
@@ -1325,11 +1325,11 @@
           #tabContentPriceForecast .pfKpi strong { color:#0f172a;font-size:15.5px;font-variant-numeric:tabular-nums;display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
           #tabContentPriceForecast .pfKpi small { display:block;color:#64748b;font-size:10px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
           #tabContentPriceForecast .pfChartFooter { display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:7px; }
-          #tabContentPriceForecast .pfChartToggles { display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:11px;font-weight:700;color:#475569; }
-          #tabContentPriceForecast .pfChartToggles label { display:inline-flex;align-items:center;gap:5px;cursor:pointer; }
+          #tabContentPriceForecast .pfChartToggles { display:flex;gap:14px;flex-wrap:wrap;align-items:center;font-size:11.5px;font-weight:700;color:#475569; }
+          #tabContentPriceForecast .pfChartToggles label { display:inline-flex;flex-direction:row;align-items:center;gap:5px;cursor:pointer;text-transform:none;letter-spacing:0;margin:0; }
           #tabContentPriceForecast .pfControls { display:flex;align-items:end;gap:var(--pf-gap);flex-wrap:wrap;margin-top:10px; }
           #tabContentPriceForecast .pfField { display:flex;flex-direction:column;gap:3px;min-width:72px; }
-          #tabContentPriceForecast .pfField label { color:#64748b;font-size:9px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;display:flex;align-items:center;gap:4px; }
+          #tabContentPriceForecast .pfField label { color:#64748b;font-size:9px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;display:flex;flex-direction:row;align-items:center;gap:4px;margin:0; }
           #tabContentPriceForecast :is(select,input[type=number],input[type=text]) { height:32px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#0f172a;padding:0 8px;font-size:11.5px;font-weight:700; }
           #tabContentPriceForecast .pfGrid { display:grid;grid-template-columns:minmax(0,1.45fr) minmax(260px,.85fr);gap:var(--pf-gap);margin-top:12px; }
           #tabContentPriceForecast .pfGrid > * { min-width:0;max-width:100%; }
