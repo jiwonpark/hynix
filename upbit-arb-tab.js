@@ -531,6 +531,79 @@
       `;
     }
 
+    renderCarryLive() {
+      if (typeof document === "undefined") return;
+      const wrap = document.getElementById("upbitCarryLiveWrap");
+      if (!wrap) return;
+      const snap = this.payload && this.payload.inventory_carry;
+      if (!snap || typeof snap !== "object") {
+        wrap.innerHTML = `<p class="uab-sub">Waiting for the authenticated paper-tracker snapshot…</p>`;
+        return;
+      }
+
+      const accounts = snap.accounts || {};
+      const upbit = accounts.upbit || {};
+      const hedge = accounts.hedge || {};
+      const combined = accounts.combined || {};
+      const candidates = Array.isArray(snap.candidates) ? snap.candidates : [];
+      const positions = Array.isArray(snap.open_positions) ? snap.open_positions : [];
+      const trades = Array.isArray(snap.closed_trades) ? snap.closed_trades : [];
+      const signals = Array.isArray(snap.entry_signals) ? snap.entry_signals : [];
+      const lastEval = snap.last_eval_kst || "—";
+      const candidateRows = candidates.length
+        ? candidates.slice(0, 12).map((c) => {
+            const cond = c.conditions || {};
+            const signal = c.entry_signal;
+            const guard = c.all_safeguards_pass;
+            const status = signal ? `<span class="uab-pill good">ENTRY SIGNAL</span>` : guard ? `<span class="uab-pill wait">WAITING</span>` : `<span class="uab-pill bad">BLOCKED</span>`;
+            return `<tr class="${signal ? "uab-row-hit" : ""}">
+              <td><span class="uab-sym">${esc(c.symbol)}</span> <span class="uab-muted">${esc(c.hedge_venue || "—")}</span></td>
+              <td class="uab-num">${Number(c.rank_score || 0).toFixed(1)}</td>
+              <td class="uab-num">${fmtSignedPct(c.entry_premium_pct, 3)}</td>
+              <td class="uab-num">${c.bn_funding_8h_pct === null || c.bn_funding_8h_pct === undefined ? "—" : fmtSignedPct(c.bn_funding_8h_pct, 3)}</td>
+              <td>${condPillHtml(cond.max_entry_premium && cond.max_entry_premium.status, "PREM")} ${condPillHtml(cond.min_funding_8h && cond.min_funding_8h.status, "FR")} ${condPillHtml(cond.empirical_history && cond.empirical_history.status, "HIST")}</td>
+              <td>${status}</td>
+            </tr>`;
+          }).join("")
+        : `<tr><td colspan="6" class="uab-muted">No two-way Upbit/perp quotes available yet.</td></tr>`;
+      const positionRows = positions.length
+        ? positions.map((p) => `<tr>
+            <td><span class="uab-sym">${esc(p.symbol)}</span> <span class="uab-muted">${esc(p.hedge_venue || "—")}</span></td>
+            <td>${esc(p.entry_kst || "—")}</td>
+            <td class="uab-num">${fmtDuration(p.hold_sec)}</td>
+            <td class="uab-num">${fmtSignedPct(p.entry_premium_pct, 3)} → ${fmtSignedPct(p.exit_premium_pct, 3)}</td>
+            <td class="uab-num ${Number(p.est_net_pnl_usd) >= 0 ? "uab-pos" : "uab-neg"}">${fmtSignedUsd(p.est_net_pnl_usd)}</td>
+            <td class="uab-num">${Number(p.margin_ratio_pct || 0).toFixed(1)}%</td>
+          </tr>`).join("")
+        : `<tr><td colspan="6" class="uab-muted">No open paper positions. Entry signals are still evaluated independently.</td></tr>`;
+      const tradeRows = trades.length
+        ? trades.slice(0, 10).map((t) => `<tr>
+            <td><span class="uab-sym">${esc(t.symbol)}</span></td>
+            <td>${esc(t.exit_kst || t.entry_kst || "—")}</td>
+            <td>${esc(t.exit_reason || "—")}</td>
+            <td class="uab-num ${Number(t.net_pnl_usd) >= 0 ? "uab-pos" : "uab-neg"}">${fmtSignedUsd(t.net_pnl_usd)}</td>
+            <td class="uab-num">${fmtSignedPct(t.net_pnl_pct, 3)}</td>
+          </tr>`).join("")
+        : `<tr><td colspan="5" class="uab-muted">No closed paper trades yet.</td></tr>`;
+
+      wrap.innerHTML = `
+        <div class="uab-carry-accts">
+          <div class="uab-carry-acct upbit"><div class="uab-carry-acct-title"><span>Upbit Spot Account</span><span class="uab-pill info">LONG INVENTORY</span></div><div class="uab-carry-acct-eq">$${Number(upbit.equity_usd || 0).toFixed(2)}</div><div class="uab-carry-acct-rows">Cash $${Number(upbit.cash_usd || 0).toFixed(2)} · Spot $${Number(upbit.spot_value_usd || 0).toFixed(2)}<br>P&amp;L ${fmtSignedUsd(upbit.pnl_usd)} · Fees $${Number(upbit.fees_usd || 0).toFixed(2)}</div></div>
+          <div class="uab-carry-acct hedge"><div class="uab-carry-acct-title"><span>Lighter / Binance Perp Account</span><span class="uab-pill info">SHORT HEDGE</span></div><div class="uab-carry-acct-eq">$${Number(hedge.equity_usd || 0).toFixed(2)}</div><div class="uab-carry-acct-rows">Free $${Number(hedge.free_collateral_usd || 0).toFixed(2)} · Margin $${Number(hedge.margin_used_usd || 0).toFixed(2)}<br>P&amp;L ${fmtSignedUsd(hedge.pnl_usd)} · Funding ${fmtSignedUsd(hedge.funding_usd)} · Min margin ${hedge.min_margin_ratio_pct == null ? "—" : `${Number(hedge.min_margin_ratio_pct).toFixed(1)}%`}</div></div>
+          <div class="uab-carry-acct total"><div class="uab-carry-acct-title"><span>Combined Paper Result</span><span class="uab-pill good">PAPER ONLY · NO ORDERS</span></div><div class="uab-carry-acct-eq">$${Number(combined.equity_usd || 0).toFixed(2)} <span class="uab-sub">${fmtSignedPct(combined.pnl_pct, 3)}</span></div><div class="uab-carry-acct-rows">Net P&amp;L ${fmtSignedUsd(combined.pnl_usd)} · Realized ${fmtSignedUsd(combined.realized_pnl_usd)} · Unrealized ${fmtSignedUsd(combined.unrealized_pnl_usd)}<br>Open ${Number(combined.open_positions_count || 0)} · Closed ${Number(combined.closed_trades_count || 0)} · Win rate ${combined.win_rate_pct == null ? "—" : `${Number(combined.win_rate_pct).toFixed(1)}%`}</div></div>
+        </div>
+        <div class="uab-panel" style="margin:10px 0 0;">
+          <h3><span>Live Candidate Ranker</span><span class="uab-sub" style="margin:0;">Position-independent entry signals · evaluated ${esc(lastEval)} · ${Number(snap.eval_count || 0).toLocaleString()} scans</span></h3>
+          <div class="uab-table-wrap"><table class="uab-table"><thead><tr><th>Coin / Hedge</th><th class="uab-num">Score</th><th class="uab-num">Entry Prem</th><th class="uab-num">8h FR</th><th>Strategy Conditions</th><th>Status</th></tr></thead><tbody>${candidateRows}</tbody></table></div>
+        </div>
+        <div class="uab-split-2" style="margin-top:10px;">
+          <div class="uab-panel"><h3><span>Open Carry Positions (${positions.length})</span><span class="uab-sub" style="margin:0;">Long Upbit ask + short perp bid · live MTM</span></h3><div class="uab-table-wrap"><table class="uab-table"><thead><tr><th>Coin / Hedge</th><th>Entered</th><th>Hold</th><th>Premium</th><th class="uab-num">Net P&amp;L</th><th class="uab-num">Margin</th></tr></thead><tbody>${positionRows}</tbody></table></div></div>
+          <div class="uab-panel"><h3><span>Recent Harvests</span><span class="uab-sub" style="margin:0;">${signals.length} entry signals logged · ${trades.length} closed shown</span></h3><div class="uab-table-wrap"><table class="uab-table"><thead><tr><th>Coin</th><th>Closed</th><th>Reason</th><th class="uab-num">Net P&amp;L</th><th class="uab-num">Return</th></tr></thead><tbody>${tradeRows}</tbody></table></div></div>
+        </div>
+        <div class="uab-footnote">Sources: authenticated <code>/api/upbit/open-wallet-arb/inventory-carry</code> snapshot · strict defaults are entry premium ≤ 0.0% and 8h funding ≥ 0.0%. Replay/paper state cannot model exchange fills, order reconciliation, transfer latency, or account liquidation; those remain execution safeguards. Last tracker evaluation: ${esc(lastEval)}.</div>
+      `;
+    }
+
     async saveCarryConfig(resetAccounts = false) {
       if (typeof fetch !== "function" || this.carrySaving) return;
       const cfg = this.getCarryConfig();
@@ -553,7 +626,7 @@
         if (!resp.ok || !data || !data.ok) {
           throw new Error((data && data.error) || `HTTP ${resp.status}`);
         }
-        if (this.payload && data.inventory_carry) {
+      if (this.payload && data.inventory_carry) {
           this.payload.inventory_carry = data.inventory_carry;
         }
         this.carryDraft = null;
@@ -713,6 +786,7 @@
       if (!this.carryDirty && body.inventory_carry && body.inventory_carry.config) {
         this.renderCarryControls();
       }
+      this.renderCarryLive();
       this.checkChime(this.payload);
     }
 
