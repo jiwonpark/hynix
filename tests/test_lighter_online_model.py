@@ -7,6 +7,7 @@ from backend.lighter_microstructure import BookLevel, OrderBookSnapshot, TradePr
 from backend.lighter_online_model import (
     ENTRY_EXECUTION_DELAY_MS,
     LighterOnlineQuoteModel,
+    _accuracy_guard,
     _capture_entry_quotes,
     _executable_label,
 )
@@ -141,6 +142,23 @@ def test_executable_label_requires_the_delayed_entry_quote():
         {"best_bid": 100.0, "best_ask": 100.02},
         {"best_bid": 100.03, "best_ask": 100.05},
     ) is None
+
+
+def test_accuracy_guard_falls_back_only_when_learners_lose_to_baseline():
+    guard = _accuracy_guard(
+        [12, 5, 3],
+        {"samples": 20, "accuracy": 0.35},
+        {"samples": 20, "accuracy": 0.40},
+    )
+    assert guard["active"] is True
+    assert guard["policy"] == "majority_floor"
+    assert guard["class"] == "down"
+
+    assert _accuracy_guard(
+        [12, 5, 3],
+        {"samples": 20, "accuracy": 0.65},
+        {"samples": 20, "accuracy": 0.40},
+    )["active"] is False
 
 
 def test_quote_after_the_label_window_does_not_train(tmp_path):

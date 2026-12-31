@@ -66,6 +66,7 @@ MAX_TAPE_ROWS = 100_000
 MAX_TRADE_ROWS = 50
 TAPE_COMPACTION_BATCH = 10_000
 RECENT_WINDOW_MS = 300_000
+ACCURACY_GUARD_MIN_SAMPLES = 20
 PERSIST_INTERVAL_SECONDS = 15.0
 
 
@@ -376,6 +377,35 @@ def _majority(counts: Sequence[int]) -> Tuple[Optional[str], Optional[float]]:
         return None, None
     best = max(range(len(counts)), key=lambda index: int(counts[index]))
     return CLASS_NAMES[best], int(counts[best]) / total
+
+
+def _accuracy_guard(
+    counts: Sequence[int], adaptive: Mapping[str, Any], sequence_mlp: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """Choose the highest observed raw-accuracy policy without overclaiming skill."""
+
+    majority_class, majority_accuracy = _majority(counts)
+    samples = int(adaptive.get("samples", 0))
+    active = bool(
+        samples >= ACCURACY_GUARD_MIN_SAMPLES
+        and majority_class is not None
+        and majority_accuracy is not None
+        and majority_accuracy >= max(
+            float(adaptive.get("accuracy") or 0.0),
+            float(sequence_mlp.get("accuracy") or 0.0),
+        )
+    )
+    return {
+        "active": active,
+        "policy": "majority_floor" if active else "adaptive",
+        "class": majority_class if active else None,
+        "baseline_accuracy": majority_accuracy,
+        "min_samples": ACCURACY_GUARD_MIN_SAMPLES,
+        "reason": (
+            "completed-label majority is at least as accurate as both learned models"
+            if active else "learned model is not below the completed-label majority floor"
+        ),
+    }
 
 
 def _action(probabilities: Sequence[float], threshold: float = CONFIDENCE_THRESHOLD) -> int:
@@ -868,20 +898,36 @@ class LighterOnlineQuoteModel:
             if self._state["started_timestamp_ms"] is None:
                 self._state["started_timestamp_ms"] = quote["timestamp_ms"]
             self._state["last_observation_timestamp_ms"] = quote["timestamp_ms"]
+            current_adaptive = _public_metrics(self._state["adaptive_metrics"])
+            current_mlp = _public_metrics(self._state["sequence_mlp_metrics"])
+            accuracy_guard = _accuracy_guard(
+                _label_counts(self._state), current_adaptive, current_mlp
+            )
+            selected_class = best_class
+            selected_probabilities = adaptive_probabilities
+            selected_action = adaptive_action
+            if accuracy_guard["active"]:
+                selected_class = CLASS_NAMES.index(accuracy_guard["class"])
+                selected_probabilities = [
+                    1.0 if index == selected_class else 0.0
+                    for index in range(len(CLASS_NAMES))
+                ]
+                selected_action = 0
             self._state["last_prediction"] = {
                 "timestamp_ms": quote["timestamp_ms"],
-                "class": CLASS_NAMES[best_class],
-                "action": adaptive_action,
-                "raw_action": _action(adaptive_probabilities),
-                "expected_move_bps": adaptive_expected_move,
-                "expected_edge_bps": adaptive_expected_edge,
+                "class": CLASS_NAMES[selected_class],
+                "action": selected_action,
+                "raw_action": _action(selected_probabilities),
+                "expected_move_bps": 0.0 if accuracy_guard["active"] else adaptive_expected_move,
+                "expected_edge_bps": 0.0 if accuracy_guard["active"] else adaptive_expected_edge,
                 "edge_filter_enabled": self._edge_filter_enabled,
                 "edge_filter_threshold_bps": self._min_expected_edge_bps,
-                "edge_filter_passed": adaptive_edge_passed,
+                "edge_filter_passed": True if accuracy_guard["active"] else adaptive_edge_passed,
                 "probabilities": {
                     name: float(probability)
-                    for name, probability in zip(CLASS_NAMES, adaptive_probabilities)
+                    for name, probability in zip(CLASS_NAMES, selected_probabilities)
                 },
+                "accuracy_guard": accuracy_guard,
                 "sequence_mlp": {
                     "class": CLASS_NAMES[max(range(3), key=sequence_mlp_probabilities.__getitem__)],
                     "action": sequence_mlp_action,
@@ -935,6 +981,7 @@ class LighterOnlineQuoteModel:
             )
             counts = [int(value) for value in _label_counts(self._state)]
             majority_class, majority_accuracy = _majority(counts)
+            accuracy_guard = _accuracy_guard(counts, adaptive, sequence_mlp)
             cutoff = int(time.time() * 1000) - RECENT_WINDOW_MS
             recent = [row for row in self._recent if row[0] > cutoff]
             return {
@@ -981,6 +1028,7 @@ class LighterOnlineQuoteModel:
                 },
                 "majority_class": majority_class,
                 "majority_accuracy": majority_accuracy,
+                "accuracy_guard": accuracy_guard,
                 "last_observation_timestamp_ms": self._state.get("last_observation_timestamp_ms"),
                 "last_update_timestamp_ms": self._state.get("last_update_timestamp_ms"),
                 "last_prediction": copy.deepcopy(self._state.get("last_prediction")),

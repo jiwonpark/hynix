@@ -3270,12 +3270,16 @@
       const info = recent ? `${recent.observations} books${gap === null ? "" : ` · longest gap ${(gap / 1000).toFixed(2)}s`}` : "Waiting for books";
       this.setText("modelHeadlineHelp", pushed && !forecastStale && stale ? "Forecast stream · awaiting summary"
         : this.errors.status || model?.collector_error || (stale && model ? "Waiting for a fresh book" : info));
-      const prediction = !forecastStale && (pushed ? lastFrame.adaptive : model?.last_prediction);
-      const predicted = prediction && (pushed ? MOVE_CLASSES[prediction.class] : prediction.class);
+      const accuracyGuard = model?.accuracy_guard;
+      const accuracyFallback = !forecastStale && accuracyGuard?.active && accuracyGuard.class
+        ? {class: MOVE_CLASSES.indexOf(accuracyGuard.class), probabilities: MOVE_CLASSES.map(name => name === accuracyGuard.class ? 1 : 0), action: 0}
+        : null;
+      const prediction = accuracyFallback || (!forecastStale && (pushed ? lastFrame.adaptive : model?.last_prediction));
+      const predicted = prediction && (pushed || accuracyFallback ? MOVE_CLASSES[prediction.class] : prediction.class);
       const probability = finiteNumber(prediction?.probabilities?.[prediction?.class]);
       if (pushed) this.setText("modelHorizon", `${this.inspector.horizon / 1000}s`);
       this.setText("modelDirection", predicted ? `${predicted.toUpperCase()}${probability === null ? "" : ` · ${(probability * 100).toFixed(1)}%`}` : "—");
-      this.setText("onlineAction", !predicted ? "Forecast unavailable" : prediction.action === 0 ? "No paper action"
+      this.setText("onlineAction", accuracyFallback ? `Accuracy floor · ${accuracyGuard.class} baseline · no paper action` : !predicted ? "Forecast unavailable" : prediction.action === 0 ? "No paper action"
         : prediction.action > 0 ? "Long signal" : prediction.action < 0 ? "Short signal" : "Action unavailable");
       const scored = finiteNumber(recent?.labeled_samples);
       const late = finiteNumber(recent?.late_labels);
