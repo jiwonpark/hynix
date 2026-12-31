@@ -45,6 +45,10 @@ from .upbit_arb_insights import (
     classify_opportunity_empirically,
     extract_spike_insights,
 )
+from .upbit_inventory_carry import (
+    DEFAULT_CARRY_STATE_PATH,
+    InventoryCarryTracker,
+)
 
 logger = logging.getLogger("skhynix-daemon")
 
@@ -560,14 +564,24 @@ def evaluate_market_opportunity(
 
     bn_funding_8h_pct: Optional[float] = None
     bn_fut_basis_pct: Optional[float] = None
+    bn_fut_bid_usd: Optional[float] = None
+    bn_fut_ask_usd: Optional[float] = None
+    bn_next_funding_ms: Optional[int] = None
     if binance_premium:
         fr = _finite(binance_premium.get("lastFundingRate"))
         if fr is not None:
             bn_funding_8h_pct = fr * 100.0
+        nft = _finite(binance_premium.get("nextFundingTime"))
+        if nft and nft > 0:
+            bn_next_funding_ms = int(nft)
     if binance_futures_book:
         fb = _finite(binance_futures_book.get("bidPrice"))
+        fa = _finite(binance_futures_book.get("askPrice"))
         if fb and fb > 0:
+            bn_fut_bid_usd = fb
             bn_fut_basis_pct = (fb / bn_ask - 1.0) * 100.0
+        if fa and fa > 0:
+            bn_fut_ask_usd = fa
 
     # 1. Execution Safeguards (hard gates, never optional strategy toggles)
     safeguards = {
@@ -701,11 +715,16 @@ def evaluate_market_opportunity(
         "vol_24h_krw_b": round(vol_24h_krw_b, 2),
         "used_orderbook": used_book,
         "upbit_vwap_krw": round(up_sell_vwap, 6),
+        "upbit_buy_vwap_krw": None if up_buy_vwap is None else round(up_buy_vwap, 6),
+        "usdt_mid_krw": round(usdt_mid_krw, 2),
         "upbit_spread_bps": None if up_spread_bps is None else round(up_spread_bps, 2),
         "upbit_l15_depth_usd": round(up_avail_usd, 1),
         "upbit_levels_used": levels_used,
         "binance_ask_usd": bn_ask,
         "binance_bid_usd": bn_bid,
+        "bn_fut_bid_usd": bn_fut_bid_usd,
+        "bn_fut_ask_usd": bn_fut_ask_usd,
+        "bn_next_funding_ms": bn_next_funding_ms,
         "gross_pct": round(gross_pct, 3),
         "trade_fee_pct": round(trade_fee_pct, 3),
         "withdraw_fee_usd": None if withdraw_fee_usd is None else round(withdraw_fee_usd, 3),
@@ -906,6 +925,7 @@ class UpbitArbScanner:
         storage_path: Optional[Path] = DEFAULT_SPIKES_PATH,
         poll_interval_seconds: float = POLL_INTERVAL_SECONDS,
         insights_log_path: Optional[Path] = None,
+        carry_state_path: Optional[Path] = None,
     ) -> None:
         self.poll_interval_seconds = float(poll_interval_seconds)
         self._lock = threading.RLock()
@@ -917,6 +937,12 @@ class UpbitArbScanner:
             else (DEFAULT_INSIGHTS_LOG_PATH if storage_path == DEFAULT_SPIKES_PATH else None)
         )
         self.insights_journal = InsightJournal(storage_path=resolved_journal_path)
+        resolved_carry_path = (
+            carry_state_path
+            if carry_state_path is not None
+            else (DEFAULT_CARRY_STATE_PATH if storage_path == DEFAULT_SPIKES_PATH else None)
+        )
+        self.inventory_carry = InventoryCarryTracker(storage_path=resolved_carry_path)
         self._cached_insights: Optional[Dict[str, Any]] = None
         self._cached_insights_count: int = -1
         self._cached_insights_at: float = 0.0
@@ -1157,15 +1183,32 @@ class UpbitArbScanner:
             for active_sym in self.recorder.active:
                 if active_sym not in book_syms:
                     book_syms.append(active_sym)
+            for carry_sym in self.inventory_carry.open_positions:
+                if carry_sym in overlap_syms and carry_sym not in book_syms:
+                    book_syms.append(carry_sym)
+            cached_ins = self._cached_insights
+        if isinstance(cached_ins, Mapping):
+            for prof in (cached_ins.get("symbol_profiles") or [])[:12]:
+                sym = str(prof.get("symbol") or "").upper()
+                if sym in overlap_syms and sym not in book_syms and len(book_syms) < 48:
+                    book_syms.append(sym)
         for _, sym in raw_ranked[: TOP_BOOK_CANDIDATES - 6]:
             if sym not in book_syms:
+                book_syms.append(sym)
+        cheap_lighter = [
+            (pct, sym) for pct, sym in raw_ranked
+            if sym in self._lighter_active_syms and pct <= 0.15
+        ]
+        cheap_lighter.sort()
+        for _, sym in cheap_lighter[:8]:
+            if sym not in book_syms and len(book_syms) < 55:
                 book_syms.append(sym)
         for _, sym in raw_blocked_ranked[:6]:
             if sym not in book_syms:
                 book_syms.append(sym)
         # Always include major benchmarks for quick sanity checks
         for bench in ("BTC", "ETH", "XRP", "SOL"):
-            if bench in overlap_syms and bench not in book_syms and len(book_syms) < 35:
+            if bench in overlap_syms and bench not in book_syms and len(book_syms) < 60:
                 book_syms.append(bench)
 
         # Stage 2: Single Upbit L1-L15 order-book fetch for all top candidates
@@ -1215,7 +1258,9 @@ class UpbitArbScanner:
             self._last_error = ""
             self._connected = True
             self.recorder.update(canonical_rows, now_ms)
-            self._refresh_insights_locked(now_ms, maybe_journal=True)
+            insights_now = self._refresh_insights_locked(now_ms, maybe_journal=True)
+
+        self.inventory_carry.update(canonical_rows, insights_now, now_ms)
 
         return self.snapshot(ArbStrategyConfig(), now_ms=now_ms)
 
@@ -1421,6 +1466,7 @@ class UpbitArbScanner:
                 "spike_history": history_spikes,
                 "empirical_insights": insights,
                 "insights_journal": journal,
+                "inventory_carry": self.inventory_carry.snapshot(now_ms=ts_now),
             }
 
         evaluated = self._evaluate_raw(raw, cfg)
@@ -1491,6 +1537,7 @@ class UpbitArbScanner:
             "spike_history": history_spikes,
             "empirical_insights": insights,
             "insights_journal": journal,
+            "inventory_carry": self.inventory_carry.snapshot(now_ms=ts_now),
             "sources": {
                 "upbit_books": "api.upbit.com/v1/orderbook (L1-L15)",
                 "upbit_wallets": self._wallet_source,

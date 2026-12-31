@@ -5687,6 +5687,50 @@ async def get_upbit_open_wallet_arb_insights(
     return upbit_arb_scanner.get_insights(force_journal=record_snapshot)
 
 
+@app.get("/api/upbit/open-wallet-arb/inventory-carry")
+async def get_upbit_inventory_carry() -> Dict[str, Any]:
+    """Return dual-account Inventory Carry candidate rankings & forward paper tracker state (paper-only)."""
+    return upbit_arb_scanner.inventory_carry.snapshot()
+
+
+@app.post("/api/upbit/open-wallet-arb/inventory-carry/config")
+async def configure_upbit_inventory_carry(request: Request) -> JSONResponse:
+    """Update dual-account Inventory Carry paper settings (authenticated; strictly paper-only)."""
+    if not terminal_authorized(request):
+        return JSONResponse({"ok": False, "error": "Unlock the terminal first"}, status_code=401)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("configuration body must be an object")
+        reset_accounts = bool(body.get("reset_accounts", False))
+        snap = upbit_arb_scanner.inventory_carry.configure(body, reset_accounts=reset_accounts)
+        return JSONResponse({"ok": True, "inventory_carry": snap})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
+@app.post("/api/upbit/open-wallet-arb/inventory-carry/reset")
+async def reset_upbit_inventory_carry(request: Request) -> JSONResponse:
+    """Reset both Inventory Carry paper accounts to configured starting balances (authenticated)."""
+    if not terminal_authorized(request):
+        return JSONResponse({"ok": False, "error": "Unlock the terminal first"}, status_code=401)
+    try:
+        body = {}
+        try:
+            parsed = await request.json()
+            if isinstance(parsed, dict):
+                body = parsed
+        except Exception:
+            body = {}
+        snap = upbit_arb_scanner.inventory_carry.reset(
+            upbit_capital_usd=body.get("upbit_capital_usd"),
+            hedge_capital_usd=body.get("hedge_capital_usd"),
+        )
+        return JSONResponse({"ok": True, "inventory_carry": snap})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
 @app.get("/api/polymarket/mispricing")
 async def get_polymarket_mispricing(
     trade_size_usd: float = Query(1000.0, ge=25.0, le=50000.0),

@@ -279,6 +279,18 @@
     .uab-fr.warn { color: #b91c1c; font-weight: 700; }
     .uab-table td.uab-reasons { text-align: left !important; white-space: normal !important; max-width: none !important; min-width: 260px; font-size: 11.5px; color: #991b1b; line-height: 1.4; }
     .uab-footnote { font-size: 11.5px; color: #64748b; line-height: 1.55; margin-top: 8px; }
+    .uab-carry-panel { border-left: 4px solid #0f766e; }
+    .uab-carry-accts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 10px 0 12px; }
+    .uab-carry-acct { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 9px; padding: 10px 12px; }
+    .uab-carry-acct.upbit { border-top: 3px solid #2563eb; }
+    .uab-carry-acct.hedge { border-top: 3px solid #7c3aed; }
+    .uab-carry-acct.total { border-top: 3px solid #0f766e; background: #f0fdfa; }
+    .uab-carry-acct-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #475569; display: flex; justify-content: space-between; align-items: center; }
+    .uab-carry-acct-eq { font-size: 20px; font-weight: 700; color: #0f172a; margin: 4px 0; font-variant-numeric: tabular-nums; }
+    .uab-carry-acct-rows { font-size: 11.5px; color: #475569; line-height: 1.55; font-variant-numeric: tabular-nums; }
+    .uab-carry-msg { font-size: 11.5px; font-weight: 600; color: #0f766e; margin-top: 6px; min-height: 16px; }
+    .uab-carry-msg.err { color: #b91c1c; }
+    .uab-carry-subh { margin: 12px 0 6px; font-size: 12.5px; font-weight: 700; color: #334155; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   `;
 
   class UpbitArbTab {
@@ -296,6 +308,11 @@
       this.timer = 0;
       this.mounted = false;
       this.chimeSeenIds = new Set();
+      this.carryDraft = null;
+      this.carryDirty = false;
+      this.carrySaving = false;
+      this.carryStatusMsg = "";
+      this.carryStatusErr = false;
       this.normalizeConfig = normalizeConfig;
       this.buildQueryParams = buildQueryParams;
       this.hedgeBadgeHtml = hedgeBadgeHtml;
@@ -320,10 +337,15 @@
       root.className = "uab";
       root.innerHTML = `
         <div id="upbitArbControlsWrap"></div>
+        <div id="upbitCarryWrap" class="uab-panel uab-carry-panel">
+          <div id="upbitCarryControlsWrap"></div>
+          <div id="upbitCarryLiveWrap"><p class="uab-sub">Loading dual-account Inventory Carry forward paper tracker…</p></div>
+        </div>
         <div id="upbitArbLiveWrap"><p class="uab-sub">Loading live Upbit KRW ↔ Binance Spot open-wallet scan…</p></div>
       `;
       host.appendChild(root);
       this.renderControls();
+      this.renderCarryControls();
       root.addEventListener("change", (ev) => this.onControlChange(ev));
       root.addEventListener("click", (ev) => this.onClick(ev));
       this.mounted = true;
@@ -410,9 +432,174 @@
       `;
     }
 
+    getCarryConfig() {
+      const serverCfg = (this.payload && this.payload.inventory_carry && this.payload.inventory_carry.config) || {};
+      const defaults = {
+        paper_enabled: true,
+        upbit_capital_usd: 500,
+        hedge_capital_usd: 500,
+        max_positions: 4,
+        hedge_leverage: 1.0,
+        use_min_funding_8h: true,
+        min_funding_8h_pct: 0.0,
+        use_max_entry_premium: true,
+        max_entry_premium_pct: 0.0,
+        take_profit_spread_pct: 0.80,
+        use_funding_bleed_exit: true,
+        funding_bleed_exit_8h_pct: -0.15,
+        prefer_lighter_0bp: true,
+        require_empirical_history: false,
+      };
+      return Object.assign({}, defaults, serverCfg, this.carryDraft || {});
+    }
+
+    renderCarryControls() {
+      if (typeof document === "undefined") return;
+      const wrap = document.getElementById("upbitCarryControlsWrap");
+      if (!wrap) return;
+      const c = this.getCarryConfig();
+      const presets = [
+        { u: 500, h: 500, label: "$500 + $500" },
+        { u: 1000, h: 1000, label: "$1k + $1k" },
+        { u: 2500, h: 2500, label: "$2.5k + $2.5k" },
+        { u: 1000, h: 500, label: "$1k UP + $500 Hedge" },
+      ]
+        .map((p) => `<button type="button" class="uab-btn${Number(c.upbit_capital_usd) === p.u && Number(c.hedge_capital_usd) === p.h ? " active" : ""}" data-carry-preset="${p.u}:${p.h}">${p.label}</button>`)
+        .join("");
+      const levWarn = Number(c.hedge_leverage) > 1.25
+        ? `<span class="uab-pill wait" title="Short leverage >1.25x increases perp liquidation risk if an Upbit altcoin pumps sharply">Hedge Lev ${Number(c.hedge_leverage).toFixed(2)}×</span>`
+        : "";
+      const dirtyTag = this.carryDirty ? `<span class="uab-pill wait">Unsaved edits</span>` : "";
+      wrap.innerHTML = `
+        <h3>
+          <span>
+            Inventory Carry (Long Upbit Spot + Short Perp)
+            <span class="uab-pill ${c.paper_enabled ? "good" : "muted"}">${c.paper_enabled ? "PAPER TRACKER ON" : "PAPER PAUSED"}</span>
+            <span class="uab-pill info">ZERO TRANSFER · 2 ACCOUNTS</span>
+            ${levWarn}
+            ${dirtyTag}
+          </span>
+          <span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <span class="uab-presets">${presets}</span>
+            <button type="button" class="uab-btn accent" data-action="carry-save"${this.carrySaving ? " disabled" : ""}>${this.carrySaving ? "Saving…" : "Save Paper Rules"}</button>
+            <button type="button" class="uab-btn" data-action="carry-reset"${this.carrySaving ? " disabled" : ""}>Reset Paper Accounts</button>
+          </span>
+        </h3>
+        <div class="uab-sub" style="margin-top:0;">Pre-positions long Upbit spot + short perp only at ≤ 0% entry premium and ≥ 0% 8h funding, then harvests Upbit spikes instantly (0s transfer) with real 8h UTC funding accrual.</div>
+        <div class="uab-controls">
+          <div class="uab-field">
+            <label for="uabCarryUpbitCap">Upbit Account ($)</label>
+            <input id="uabCarryUpbitCap" data-carry-field="upbit_capital_usd" type="number" min="50" max="50000" step="50" value="${Number(c.upbit_capital_usd)}">
+          </div>
+          <div class="uab-field">
+            <label for="uabCarryHedgeCap">Hedge Account ($)</label>
+            <input id="uabCarryHedgeCap" data-carry-field="hedge_capital_usd" type="number" min="50" max="50000" step="50" value="${Number(c.hedge_capital_usd)}">
+          </div>
+          <div class="uab-field">
+            <label for="uabCarrySlots">Max Slots</label>
+            <input id="uabCarrySlots" data-carry-field="max_positions" type="number" min="1" max="10" step="1" value="${Number(c.max_positions)}">
+          </div>
+          <div class="uab-field">
+            <label for="uabCarryLev">Hedge Lev (×)</label>
+            <input id="uabCarryLev" data-carry-field="hedge_leverage" type="number" min="1.0" max="2.0" step="0.1" value="${Number(c.hedge_leverage)}">
+          </div>
+          <div class="uab-field">
+            <label><input type="checkbox" data-carry-field="use_min_funding_8h"${c.use_min_funding_8h ? " checked" : ""}> Min 8h FR ≥ 0 (%)</label>
+            <input data-carry-field="min_funding_8h_pct" type="number" min="-2.0" max="1.0" step="0.01" value="${Number(c.min_funding_8h_pct)}"${c.use_min_funding_8h ? "" : " disabled"}>
+          </div>
+          <div class="uab-field">
+            <label><input type="checkbox" data-carry-field="use_max_entry_premium"${c.use_max_entry_premium ? " checked" : ""}> Max Entry Prem (%)</label>
+            <input data-carry-field="max_entry_premium_pct" type="number" min="-5.0" max="2.0" step="0.05" value="${Number(c.max_entry_premium_pct)}"${c.use_max_entry_premium ? "" : " disabled"}>
+          </div>
+          <div class="uab-field">
+            <label for="uabCarryTp">Take-Profit Net (%)</label>
+            <input id="uabCarryTp" data-carry-field="take_profit_spread_pct" type="number" min="0.25" max="25.0" step="0.1" value="${Number(c.take_profit_spread_pct)}">
+          </div>
+          <div class="uab-field">
+            <label><input type="checkbox" data-carry-field="use_funding_bleed_exit"${c.use_funding_bleed_exit ? " checked" : ""}> FR Bleed Exit (%)</label>
+            <input data-carry-field="funding_bleed_exit_8h_pct" type="number" min="-5.0" max="0.0" step="0.05" value="${Number(c.funding_bleed_exit_8h_pct)}"${c.use_funding_bleed_exit ? "" : " disabled"}>
+          </div>
+          <div class="uab-field">
+            <label><input type="checkbox" data-carry-field="prefer_lighter_0bp"${c.prefer_lighter_0bp ? " checked" : ""}> Prefer Lighter 0bp</label>
+            <label><input type="checkbox" data-carry-field="require_empirical_history"${c.require_empirical_history ? " checked" : ""}> Require Spike History</label>
+          </div>
+          <div class="uab-field">
+            <label><input type="checkbox" data-carry-field="paper_enabled"${c.paper_enabled ? " checked" : ""}> Paper Tracking Active</label>
+          </div>
+        </div>
+        <div class="uab-carry-msg${this.carryStatusErr ? " err" : ""}" id="uabCarryStatusMsg">${esc(this.carryStatusMsg || "")}</div>
+      `;
+    }
+
+    async saveCarryConfig(resetAccounts = false) {
+      if (typeof fetch !== "function" || this.carrySaving) return;
+      const cfg = this.getCarryConfig();
+      const headers = { "Content-Type": "application/json", Accept: "application/json" };
+      const token = (typeof window !== "undefined" && window.terminalLockManager && window.terminalLockManager.token) || null;
+      if (token) headers.Authorization = `Bearer ${token}`;
+      this.carrySaving = true;
+      this.carryStatusErr = false;
+      this.carryStatusMsg = resetAccounts ? "Resetting paper accounts…" : "Saving paper rules…";
+      this.renderCarryControls();
+      try {
+        const endpoint = resetAccounts
+          ? "api/upbit/open-wallet-arb/inventory-carry/reset"
+          : "api/upbit/open-wallet-arb/inventory-carry/config";
+        const body = resetAccounts
+          ? { upbit_capital_usd: cfg.upbit_capital_usd, hedge_capital_usd: cfg.hedge_capital_usd }
+          : Object.assign({}, cfg);
+        const resp = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify(body) });
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok || !data || !data.ok) {
+          throw new Error((data && data.error) || `HTTP ${resp.status}`);
+        }
+        if (this.payload && data.inventory_carry) {
+          this.payload.inventory_carry = data.inventory_carry;
+        }
+        this.carryDraft = null;
+        this.carryDirty = false;
+        this.carryStatusErr = false;
+        this.carryStatusMsg = resetAccounts
+          ? `Reset paper accounts to $${Number(cfg.upbit_capital_usd).toLocaleString()} Upbit + $${Number(cfg.hedge_capital_usd).toLocaleString()} Hedge.`
+          : "Saved dual-account Inventory Carry paper rules.";
+      } catch (err) {
+        this.carryStatusErr = true;
+        this.carryStatusMsg = String((err && err.message) || err);
+      } finally {
+        this.carrySaving = false;
+        this.renderCarryControls();
+        this.renderCarryLive();
+      }
+    }
+
     onControlChange(event) {
       const el = event.target;
       if (!el || !el.getAttribute) return;
+      const carryField = el.getAttribute("data-carry-field");
+      if (carryField) {
+        const nextCarry = this.getCarryConfig();
+        nextCarry[carryField] = el.type === "checkbox" ? Boolean(el.checked) : Number(el.value);
+        this.carryDraft = nextCarry;
+        this.carryDirty = true;
+        this.carryStatusMsg = "Click Save Paper Rules (requires unlocked terminal) to apply to live 24/7 tracker.";
+        this.carryStatusErr = false;
+        if (
+          carryField === "use_min_funding_8h"
+          || carryField === "use_max_entry_premium"
+          || carryField === "use_funding_bleed_exit"
+          || carryField === "hedge_leverage"
+          || carryField === "paper_enabled"
+        ) {
+          this.renderCarryControls();
+        } else {
+          const msgEl = document.getElementById("uabCarryStatusMsg");
+          if (msgEl) {
+            msgEl.className = "uab-carry-msg";
+            msgEl.textContent = this.carryStatusMsg;
+          }
+        }
+        return;
+      }
       const field = el.getAttribute("data-field");
       if (!field) return;
       const next = Object.assign({}, this.config);
@@ -432,6 +619,29 @@
     onClick(event) {
       const target = event.target;
       if (!target || !target.closest) return;
+      const carryPreset = target.closest("[data-carry-preset]");
+      if (carryPreset) {
+        const [u, h] = String(carryPreset.getAttribute("data-carry-preset") || "").split(":").map(Number);
+        if (Number.isFinite(u) && Number.isFinite(h)) {
+          const nextCarry = this.getCarryConfig();
+          nextCarry.upbit_capital_usd = u;
+          nextCarry.hedge_capital_usd = h;
+          this.carryDraft = nextCarry;
+          this.carryDirty = true;
+          this.carryStatusErr = false;
+          this.carryStatusMsg = `Selected $${u.toLocaleString()} Upbit + $${h.toLocaleString()} Hedge — click Save Paper Rules or Reset Paper Accounts.`;
+          this.renderCarryControls();
+        }
+        return;
+      }
+      if (target.closest("[data-action='carry-save']")) {
+        this.saveCarryConfig(false);
+        return;
+      }
+      if (target.closest("[data-action='carry-reset']")) {
+        this.saveCarryConfig(true);
+        return;
+      }
       const preset = target.closest("[data-size-preset]");
       if (preset) {
         this.config = normalizeConfig(Object.assign({}, this.config, {
@@ -500,6 +710,9 @@
       this.streamError = !body.ok && body.error
         ? String(body.error)
         : (!this.connected && this.openCount === 0 ? (body.error || "Scanner warming up…") : "");
+      if (!this.carryDirty && body.inventory_carry && body.inventory_carry.config) {
+        this.renderCarryControls();
+      }
       this.checkChime(this.payload);
     }
 
