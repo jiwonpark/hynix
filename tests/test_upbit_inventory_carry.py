@@ -180,3 +180,23 @@ def test_trial_never_assumes_ticker_exit_or_overwrites_invalid_state(tmp_path):
     trial.update([_row()], {}, now + 2, {})
     assert not trial.snapshot()["ok"]
     assert path.read_text() == "broken"
+
+
+def test_no_transfer_spikes_ignore_wallet_outages_and_require_preexisting_inventory():
+    from backend.upbit_carry_comparison import CarryComparison
+    trial = CarryComparison()
+    now = 1_800_000_000_000
+    start = _row()
+    start["safeguards"]["upbit_wallet_working"] = {"status":"BLOCKED"}
+    trial.update([start], {}, now, expected_books=1)
+    assert trial.snapshot()["eligible_books"] == 1
+    for i, rows in enumerate(([_row(up_buy=100.6)], [], [_row(up_buy=102)])):
+        trial.update(rows, {}, now + (i + 1) * 20_000)
+    snap = trial.snapshot()
+    assert snap["spike_count"] == 1
+    for key in ("four", "basket"):
+        assert snap[key]["covered"] == snap[key]["captured"] == 1
+    trial.update([start], {}, now + 70_000)
+    trial.update([_row(up_buy=101)], {}, now + 90_000)
+    assert trial.snapshot()["spike_count"] == 2
+    assert trial.snapshot()["four"]["covered"] == 1

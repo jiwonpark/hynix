@@ -18,6 +18,8 @@ from .upbit_inventory_carry import (
 
 log = logging.getLogger("skhynix-daemon")
 ARMS = ("four", "basket")
+# Measurement only, never gates an entry or exit.
+SPIKE_PREMIUM_PCT = 0.50
 RULE_KEYS = (
     "use_min_funding_8h", "min_funding_8h_pct", "use_max_entry_premium",
     "max_entry_premium_pct", "use_take_profit", "take_profit_spread_pct",
@@ -163,18 +165,18 @@ class CarryComparison:
                 return {"ok": False, "error": self.error}
             return self.current or {"ok": False, "error": "Waiting for a synchronized scan"}
 
-    def update(self, rows, insights, now_ms, active_spikes, extra_rows=(), history=()):
+    def update(self, rows, insights, now_ms, active_spikes=None, extra_rows=(), history=(), expected_books=None):
         with self.lock:
             if self.error or now_ms <= self.last_ms:
                 return
             try:
-                self._advance(rows, insights or {}, now_ms, active_spikes, extra_rows, history)
+                self._advance(rows, insights or {}, now_ms, active_spikes, extra_rows, history, expected_books)
                 self._save()
             except Exception:
                 self.error = "Comparison paused after a processing or checkpoint error."
                 log.exception("Carry comparison failed")
 
-    def _advance(self, rows, insights, now_ms, active_spikes, extra_rows, history):
+    def _advance(self, rows, insights, now_ms, active_spikes, extra_rows, history, expected_books):
         # A fallback ticker is never an executable quote. Fetch extra books for exits only.
         def quoted(row):
             return row.get("used_orderbook") and row.get("upbit_buy_vwap_krw") and _extract_two_way_quotes(row)
@@ -185,23 +187,20 @@ class CarryComparison:
             for book in self.books.values():
                 book.reset(now_ms=now_ms)
             self.curve = [[now_ms, 0, 0]]
-        # An event is covered only by a pair held BEFORE its first qualifying scan.
-        self.active = {s: ev for s, ev in self.active.items() if s in active_spikes}
-        for sym, started in active_spikes.items():
-            if sym in self.active or started < self.books["four"].started_at_ms:
-                continue
-            self.spikes += 1
-            self.active[sym] = {}
-            for k, book in self.books.items():
-                if sym in book.open_positions:
-                    self.active[sym][k] = book.open_positions[sym]["entry_ms"]
-                    self.stats[k]["covered"] += 1
-
+        control = evaluate_carry_candidates(universe, insights, self.books["four"].config)
+        if active_spikes is None:
+            # The transfer recorder requires working wallets. Hedged inventory needs no transfer.
+            # A missing book cannot end a spike and then manufacture another on reconnect.
+            active_spikes = {s: now_ms for s in self.active if s not in quotes}
+            for c in control:
+                if c["all_safeguards_pass"] and quotes[c["symbol"]]["exit_premium_pct"] >= SPIKE_PREMIUM_PCT:
+                    active_spikes[c["symbol"]] = now_ms
+        self._observe_spikes(active_spikes)
         results = {}
         for key, book in self.books.items():
             rules = self.rules[key]
             candidates = (basket_candidates(universe, insights, book.config, rules, history) if key == "basket"
-                          else evaluate_carry_candidates(universe, insights, book.config))
+                          else control)
             # Keep full quote precision for sub-cent assets.
             for c in candidates:
                 c.update(quotes[c["symbol"]])
@@ -225,8 +224,23 @@ class CarryComparison:
             ok=True, paper_only=True, started_at_ms=start, started_at_kst=_format_kst(start),
             last_eval_ms=now_ms, last_eval_kst=_format_kst(now_ms), scans=self.books["four"].eval_count,
             rules=self.rules, spike_count=self.spikes, curve=curve,
+            spike_premium_pct=SPIKE_PREMIUM_PCT, quoted_books=len(control), expected_books=expected_books,
+            eligible_books=sum(c["all_safeguards_pass"] for c in control),
             net_difference_usd=round(point[2] - point[1], 6) if valid else None, **results,
         )
+
+    def _observe_spikes(self, active_spikes):
+        # A spike is covered only by an existing position at its first qualifying scan.
+        self.active = {s: ev for s, ev in self.active.items() if s in active_spikes}
+        for sym, started in active_spikes.items():
+            if sym in self.active or started < self.books["four"].started_at_ms:
+                continue
+            self.spikes += 1
+            self.active[sym] = {}
+            for k, book in self.books.items():
+                if sym in book.open_positions:
+                    self.active[sym][k] = book.open_positions[sym]["entry_ms"]
+                    self.stats[k]["covered"] += 1
 
     def _result(self, key, book, candidates, marks, budget, now_ms):
         m = self.stats[key]

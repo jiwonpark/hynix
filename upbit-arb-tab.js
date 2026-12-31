@@ -269,10 +269,11 @@
           <strong>${diff}</strong><div class="uab-sub">Net P&amp;L if closed · USD · 5 min samples and latest scan</div>
           ${comparisonPlot(t.curve)}
           <div class="uab-sub"><b style="color:#2563eb">● Four pairs</b> &nbsp; <b style="color:#0f766e">● Broad basket</b> · ${Number(t.scans)} scans</div>
+          <div class="uab-sub">${t.quoted_books} / ${t.expected_books} two-way books · ${t.eligible_books} pass market safeguards</div>
           <p class="uab-sub">P&amp;L includes spreads, estimated closing fees and settled funding. Drawdown uses each fully priced scan. Capital used includes spot and short margin.</p>
         </div>
       </div>
-      <div class="uab-sub">Signals count matching coins on every scan. A covered spike starts while the coin is held. A capture requires that pair to take profit during the spike. Both use the same scanner events.</div>
+      <div class="uab-sub">Signals count matching coins on every scan. A covered spike starts while the coin is held. A capture requires that pair to take profit during the spike. Counted once when the quoted Upbit sell premium over the perp ask reaches ${Number(t.spike_premium_pct).toFixed(2)}%, even when transfers are paused.</div>
       <div class="uab-sub">Same $1,000 Upbit depth quotes for both portfolios. Lighter uses Binance proxy quotes and funding. Eight-hour settlement is simulated. Exchange minimums and actual fills are not modeled.</div>`;
   }
 

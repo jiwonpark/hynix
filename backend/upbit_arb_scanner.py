@@ -1216,19 +1216,19 @@ class UpbitArbScanner:
             if bench in overlap_syms and bench not in book_syms and len(book_syms) < 60:
                 book_syms.append(bench)
 
-        # Keep trial-only marks out of the scanner universe and the original tracker.
-        extra = sorted((self.carry_comparison.held_symbols() & set(overlap_syms)) - set(book_syms))
+        # Trial coverage is independent of wallet availability, premium rank and inventory.
+        # Keep supplemental books out of both the transfer scanner and standalone tracker.
+        trial_symbols = (set(bn_fut) | self._lighter_active_syms) & overlap_set
+        extra = sorted(trial_symbols - set(book_syms))
         url = "https://api.upbit.com/v1/orderbook?markets="
-        def fetch_books(symbols):
-            return _http_get_json(url + ",".join(f"KRW-{s}" for s in symbols))
-
-        try:
-            ob_rows = fetch_books(book_syms + extra)
-        except Exception:
-            if not extra:
-                raise
-            logger.warning("Retrying order books without supplemental carry marks")
-            ob_rows = fetch_books(book_syms)
+        ob_rows = _http_get_json(url + ",".join(f"KRW-{s}" for s in book_syms)) or []
+        for i in range(0, len(extra), 80):
+            try:
+                batch = ",".join(f"KRW-{s}" for s in extra[i:i+80])
+                ob_rows.extend(_http_get_json(url + batch, timeout=3.0) or [])
+            except Exception as exc:
+                logger.warning("Incomplete comparison order books: %s", exc)
+                break
         up_books: Dict[str, List[Dict[str, Any]]] = {}
         for ob in ob_rows or []:
             m = str(ob.get("market") or "")
@@ -1274,14 +1274,15 @@ class UpbitArbScanner:
             self._connected = True
             self.recorder.update(canonical_rows, now_ms)
             insights_now = self._refresh_insights_locked(now_ms, maybe_journal=True)
-            active = {s: ev["started_at_ms"] for s, ev in self.recorder.active.items()}
             history = list(self.recorder.history)
 
         self.inventory_carry.update(canonical_rows, insights_now, now_ms)
         extra_rows = self._evaluate_raw(
             dict(raw_state, overlap_syms=extra, upbit_books=extra_books), ArbStrategyConfig()
         ) if extra_books else []
-        self.carry_comparison.update(canonical_rows, insights_now, now_ms, active, extra_rows, history)
+        trial_rows = [r for r in canonical_rows if r["used_orderbook"]] + extra_rows
+        self.carry_comparison.update(trial_rows, insights_now, now_ms, history=history,
+                                     expected_books=len(trial_symbols))
 
         return self.snapshot(ArbStrategyConfig(), now_ms=now_ms)
 
