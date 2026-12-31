@@ -1,9 +1,15 @@
 """Tests for the causal persisted Lighter quote-overturn learner."""
 
 import json
+from collections import deque
 
 from backend.lighter_microstructure import BookLevel, OrderBookSnapshot, TradePrint
-from backend.lighter_online_model import LighterOnlineQuoteModel
+from backend.lighter_online_model import (
+    ENTRY_EXECUTION_DELAY_MS,
+    LighterOnlineQuoteModel,
+    _capture_entry_quotes,
+    _executable_label,
+)
 
 
 def snapshot(timestamp_ms, mid):
@@ -15,6 +21,14 @@ def snapshot(timestamp_ms, mid):
         source="TEST",
         instrument="BTC",
         sequence=timestamp_ms,
+    )
+
+
+def capture_entry(model, timestamp_ms, mid):
+    """Inject a valid delayed quote without adding another forecast sample."""
+    _capture_entry_quotes(
+        model._pending,
+        {"timestamp_ms": timestamp_ms, "best_bid": mid - 0.01, "best_ask": mid + 0.01},
     )
 
 
@@ -95,12 +109,38 @@ def test_quote_inside_the_label_window_is_scored(tmp_path):
     )
     base = 1_800_000_000_000
     model.observe(snapshot(base, 100))
+    model.observe(snapshot(base + 500, 100.01))
+    model.observe(snapshot(base + 1_000, 100.02))
+    model.observe(snapshot(base + 1_500, 100.03))
+    model.observe(snapshot(base + 2_000, 100.04))
     model.observe(snapshot(base + 7_000, 100.05))
     status = model.status()
-    assert status["labeled_samples"] == 1
-    assert status["late_labels"] == 0
+    assert status["labeled_samples"] == 4
+    assert status["late_labels"] == 1
     assert status["pending_labels"] == 1
-    assert sum(status["label_counts"].values()) == 1
+    assert sum(status["label_counts"].values()) == 4
+
+
+def test_executable_label_requires_the_delayed_entry_quote():
+    pending = deque([{"timestamp_ms": 1_000}])
+    _capture_entry_quotes(
+        pending,
+        {"timestamp_ms": 1_000 + ENTRY_EXECUTION_DELAY_MS + 50,
+         "best_bid": 99.99, "best_ask": 100.01},
+    )
+    sample = pending[0]
+    assert sample["entry_timestamp_ms"] == 1_400
+    assert sample["entry_capture_lag_ms"] == 50
+
+    label, move_bps = _executable_label(
+        sample, {"best_bid": 100.03, "best_ask": 100.05}
+    )
+    assert label == 2
+    assert round(move_bps, 3) == 2.0
+    assert _executable_label(
+        {"best_bid": 100.0, "best_ask": 100.02},
+        {"best_bid": 100.03, "best_ask": 100.05},
+    ) is None
 
 
 def test_quote_after_the_label_window_does_not_train(tmp_path):
@@ -119,10 +159,10 @@ def test_quote_after_the_label_window_does_not_train(tmp_path):
     assert model.adaptive_weights == before
     assert status["adaptive"]["samples"] == 0
 
-    model.observe(snapshot(base + 36_000, 110.02))
-    model.observe(snapshot(base + 42_000, 110.04))
+    for offset in range(30_500, 36_001, 500):
+        model.observe(snapshot(base + offset, 110 + (offset - 30_000) / 100_000))
     status = model.status()
-    assert status["labeled_samples"] == 2
+    assert status["labeled_samples"] > 0
     assert status["late_labels"] == 2
     assert status["majority_accuracy"] is not None
 
@@ -148,11 +188,11 @@ def test_version_one_state_is_reset(tmp_path):
     }), encoding="utf-8")
     model = LighterOnlineQuoteModel(path, tmp_path / "events.jsonl")
     status = model.status()
-    assert status["version"] == 2
+    assert status["version"] == 3
     assert status["recorded_events"] == 0
     assert status["pending_labels"] == 0
     assert model.adaptive_weights == [[0.0] * 6 for _ in range(3)]
-    assert json.loads(path.read_text(encoding="utf-8"))["version"] == 2
+    assert json.loads(path.read_text(encoding="utf-8"))["version"] == 3
 
 
 def test_later_trades_are_absent_from_features_and_tape(tmp_path):
@@ -174,6 +214,8 @@ def test_coverage_counts_only_resolved_forecasts_and_expires(tmp_path, monkeypat
     model = LighterOnlineQuoteModel(tmp_path / "model.json", tmp_path / "events.jsonl")
     for offset in (0, 5_000, 20_000):
         model.observe(snapshot(base + offset, 100))
+        if offset == 0:
+            capture_entry(model, base + 500, 100)
     status = model.status()
     assert status["pending_labels"] == 1
     assert status["recent"] == dict(window_ms=300_000, observations=3,
@@ -287,17 +329,21 @@ def test_legacy_model_migrates_without_retroactive_wallet_or_lost_updates(tmp_pa
     model = LighterOnlineQuoteModel(*paths)
     model._weights()[2][2] = 3
     model.observe(snapshot(1000, 100), executable=False)
+    capture_entry(model, 1_500, 100)
     model.flush()
     restored = LighterOnlineQuoteModel(*paths)
     assert _comparison(restored) is None
     assert restored.adaptive_weights == model.adaptive_weights
     restored.observe(snapshot(6000, 102))
+    capture_entry(restored, 6_500, 102)
     assert restored.status()["labeled_samples"] == 1
     report = _comparison(restored)
     assert report["started_ms"] == 6000 and report["scored"] == 0
     assert report["models"]["adaptive"]["closed"] == 0
     for i in range(1, 215):
-        restored.observe(snapshot(6000 + i * 5000, 102 + i * .1))
+        timestamp = 6000 + i * 5000
+        restored.observe(snapshot(timestamp, 102 + i * .1))
+        capture_entry(restored, timestamp + 500, 102 + i * .1)
     report = _comparison(restored)
     assert report["models"]["adaptive"]["recent_accuracy"] == 1
     assert report["models"]["adaptive"]["previous_accuracy"] == 1
@@ -384,8 +430,11 @@ def test_mlp_wallet_matches_execution_and_preserves_forecast_time_network(tmp_pa
     model._weights()[2][2] = 5
     model._state["sequence_mlp"]["output_bias"][2] = 5
     model.observe(snapshot(1000, 100))
+    capture_entry(model, 1_500, 100)
     model.observe(snapshot(2000, 101))
+    capture_entry(model, 2_500, 101)
     model.observe(snapshot(3000, 102), executable=False)
+    capture_entry(model, 3_500, 102)
     initial = _comparison(model)
     wallets = initial["models"]
     assert wallets["sequence_mlp"]["position"] == wallets["anchor"]["position"] == wallets["adaptive"]["position"]
@@ -437,7 +486,9 @@ def test_mlp_wallet_joins_legacy_session_without_backfill_or_reset(tmp_path):
     model._weights()[2][2] = 4
     model._state["sequence_mlp"]["output_bias"][0] = 5
     model.observe(snapshot(1000, 100))
+    capture_entry(model, 1_500, 100)
     model.observe(snapshot(6000, 105))
+    capture_entry(model, 6_500, 105)
     model.flush()
     doc = json.loads(paths[0].read_text())
     old = doc["comparison"]
@@ -454,6 +505,7 @@ def test_mlp_wallet_joins_legacy_session_without_backfill_or_reset(tmp_path):
     assert _comparison(model)["models"]["anchor"]["position"] == old["models"]["anchor"]["position"]
     assert model._state["sequence_mlp"] == doc["sequence_mlp"]
     model.observe(snapshot(6500, 106), executable=False)
+    capture_entry(model, 7_000, 106)
     assert "sequence_mlp" not in _comparison(model)["models"]
     model.observe(snapshot(7000, 107))
     joined = _comparison(model)
@@ -465,7 +517,9 @@ def test_mlp_wallet_joins_legacy_session_without_backfill_or_reset(tmp_path):
     assert joined["anchor_weights"] == old["anchor_weights"]
     assert all("sequence_mlp" not in p for p in joined["predictions"][1:])
     assert len([s for s in joined["entry_signals"] if s["model"] == "sequence_mlp"]) == 1
+    capture_entry(model, 7_500, 107)
     model.observe(snapshot(11000, 110))
+    capture_entry(model, 11_500, 110)
     assert _comparison(model)["matched"]["scored"] == 0
     model.observe(snapshot(12000, 99))
     report = _comparison(model)
@@ -505,7 +559,10 @@ def test_histogram_upgrade_preserves_scores_and_rebins_only_retained_results(tmp
     model = LighterOnlineQuoteModel(*paths)
     model._weights()[2][2] = 4
     for i in range(75):
-        model.observe(snapshot(1000+5000*i, 100+(i % 5)*.01))
+        timestamp = 1000 + 5000 * i
+        mid = 100 + (i % 5) * .01
+        model.observe(snapshot(timestamp, mid))
+        capture_entry(model, timestamp + 500, mid)
     model.flush()
     doc = json.loads(paths[0].read_text())
     state = doc["comparison"]

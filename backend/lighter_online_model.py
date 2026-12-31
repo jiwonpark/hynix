@@ -28,7 +28,7 @@ from . import lighter_hybrid as hybrid
 from .snapshot_json import encode, public_copy
 
 
-MODEL_VERSION = 2
+MODEL_VERSION = 3
 CLASS_NAMES = ("down", "flat", "up")
 FEATURE_NAMES = (
     "depth_imbalance",
@@ -39,6 +39,13 @@ FEATURE_NAMES = (
     "top_size_balance",
 )
 HORIZON_MS = 5_000
+# Standard Lighter taker orders have a published 300 ms latency. The paper
+# model adds 50 ms of local processing/transport allowance, so its label must
+# use the first executable quote after the same 350 ms delay. A model trained
+# on the signal-time midpoint would learn an edge that is not available to the
+# strategy.
+ENTRY_EXECUTION_DELAY_MS = 350
+MAX_ENTRY_QUOTE_LAG_MS = 1_000
 # A realizing quote later than this past the horizon is a different move.
 # It is counted and dropped, not trained as a 5 second label.
 MAX_LABEL_LAG_MS = 5_000
@@ -87,6 +94,8 @@ def _empty_metrics() -> Dict[str, float]:
         "net_bps": 0.0,
         "trades": 0,
         "wins": 0,
+        "class_correct": [0, 0, 0],
+        "class_total": [0, 0, 0],
     }
 
 
@@ -280,13 +289,56 @@ def _features(quote: Mapping[str, Any], previous_mid: Optional[float]) -> List[f
     ]
 
 
-def _label(base_mid: float, future_mid: float) -> Tuple[int, float]:
-    move_bps = (future_mid / base_mid - 1.0) * 10_000.0 if base_mid else 0.0
-    if move_bps > MIN_MOVE_BPS:
-        return 2, move_bps
-    if move_bps < -MIN_MOVE_BPS:
-        return 0, move_bps
-    return 1, move_bps
+def _executable_label(sample: Mapping[str, Any], future: Mapping[str, Any]) -> Optional[Tuple[int, float]]:
+    """Label a forecast using the prices the delayed strategy could trade.
+
+    A long enters at the delayed ask and exits at the future bid. A short
+    enters at the delayed bid and exits at the future ask. If the delayed
+    entry quote was not observed, the sample is unusable rather than silently
+    falling back to a signal-time midpoint.
+    """
+
+    entry_bid = _finite(sample.get("entry_best_bid"))
+    entry_ask = _finite(sample.get("entry_best_ask"))
+    future_bid = _finite(future.get("best_bid"))
+    future_ask = _finite(future.get("best_ask"))
+    if min(entry_bid, entry_ask, future_bid, future_ask) <= 0 or entry_ask <= entry_bid:
+        return None
+    long_move = (future_bid / entry_ask - 1.0) * 10_000.0
+    short_move = (entry_bid / future_ask - 1.0) * 10_000.0
+    if long_move > MIN_MOVE_BPS and long_move >= short_move:
+        return 2, long_move
+    if short_move > MIN_MOVE_BPS and short_move > long_move:
+        return 0, -short_move
+    entry_mid = (entry_bid + entry_ask) / 2.0
+    future_mid = (future_bid + future_ask) / 2.0
+    return 1, (future_mid / entry_mid - 1.0) * 10_000.0
+
+
+def _capture_entry_quotes(pending: Deque[Dict[str, Any]], quote: Mapping[str, Any]) -> None:
+    """Attach the first valid quote available after each sample's delay."""
+
+    now = int(quote["timestamp_ms"])
+    for sample in pending:
+        due = int(sample["timestamp_ms"]) + ENTRY_EXECUTION_DELAY_MS
+        if now < due:
+            continue
+        if "entry_best_bid" in sample or sample.get("entry_unavailable"):
+            continue
+        lag = now - due
+        sample["entry_capture_lag_ms"] = lag
+        bid = _finite(quote.get("best_bid"))
+        ask = _finite(quote.get("best_ask"))
+        if lag > MAX_ENTRY_QUOTE_LAG_MS:
+            sample["entry_unavailable"] = True
+            continue
+        if bid <= 0 or ask <= bid:
+            # A malformed/stale frame is not an executable quote. Keep
+            # waiting while the freshness window is still open.
+            continue
+        sample["entry_timestamp_ms"] = now
+        sample["entry_best_bid"] = bid
+        sample["entry_best_ask"] = ask
 
 
 def _pop_mature(
@@ -336,8 +388,8 @@ def _action(probabilities: Sequence[float], threshold: float = CONFIDENCE_THRESH
 def _net_bps(sample: Mapping[str, Any], future: Mapping[str, Any], action: int) -> float:
     if not action:
         return 0.0
-    base_bid = _finite(sample.get("best_bid"))
-    base_ask = _finite(sample.get("best_ask"))
+    base_bid = _finite(sample.get("entry_best_bid", sample.get("best_bid")))
+    base_ask = _finite(sample.get("entry_best_ask", sample.get("best_ask")))
     future_bid = _finite(future.get("best_bid"))
     future_ask = _finite(future.get("best_ask"))
     if min(base_bid, base_ask, future_bid, future_ask) <= 0:
@@ -353,7 +405,13 @@ def _score(metrics: Dict[str, float], probabilities: Sequence[float], label: int
            sample: Mapping[str, Any], future: Mapping[str, Any],
            action: Optional[int] = None) -> None:
     metrics["samples"] += 1
-    metrics["correct"] += int(max(range(3), key=probabilities.__getitem__) == label)
+    predicted = max(range(3), key=probabilities.__getitem__)
+    hit = int(predicted == label)
+    metrics["correct"] += hit
+    class_correct = metrics.setdefault("class_correct", [0, 0, 0])
+    class_total = metrics.setdefault("class_total", [0, 0, 0])
+    class_total[label] += 1
+    class_correct[label] += hit
     metrics["brier_sum"] += sum(
         (float(probability) - (1.0 if index == label else 0.0)) ** 2
         for index, probability in enumerate(probabilities)
@@ -369,9 +427,18 @@ def _score(metrics: Dict[str, float], probabilities: Sequence[float], label: int
 def _public_metrics(metrics: Mapping[str, float]) -> Dict[str, Any]:
     samples = int(metrics.get("samples", 0))
     trades = int(metrics.get("trades", 0))
+    class_correct = list(metrics.get("class_correct") or [0, 0, 0])
+    class_total = list(metrics.get("class_total") or [0, 0, 0])
+    recalls = [
+        (int(correct) / int(total)) if int(total) else None
+        for correct, total in zip(class_correct, class_total)
+    ]
+    valid_recalls = [value for value in recalls if value is not None]
     return {
         "samples": samples,
         "accuracy": (int(metrics.get("correct", 0)) / samples) if samples else None,
+        "balanced_accuracy": (sum(valid_recalls) / len(valid_recalls)) if valid_recalls else None,
+        "per_class_recall": dict(zip(CLASS_NAMES, recalls)),
         "brier": (float(metrics.get("brier_sum", 0.0)) / samples) if samples else None,
         "net_bps": float(metrics.get("net_bps", 0.0)),
         "trades": trades,
@@ -623,6 +690,7 @@ class LighterOnlineQuoteModel:
         now = int(future["timestamp_ms"])
         comparison = self._state.get("comparison")
         missed = []
+        _capture_entry_quotes(self._pending, future)
         ready, late = _pop_mature(self._pending, now, missed)
         for sample in missed:
             paper.resolve(comparison, sample, now)
@@ -638,7 +706,12 @@ class LighterOnlineQuoteModel:
         move_sums = self._state.setdefault("move_bps_sums", [0.0, 0.0, 0.0])
         move_counts = self._state.setdefault("move_bps_counts", [0, 0, 0])
         for sample in ready:
-            label, move_bps = _label(_finite(sample["mid"]), _finite(future["mid"]))
+            labeled = _executable_label(sample, future)
+            if labeled is None:
+                paper.resolve(comparison, sample, now)
+                self._state["late_labels"] = int(self._state.get("late_labels") or 0) + 1
+                continue
+            label, move_bps = labeled
             _score(
                 self._state["frozen_metrics"], sample["frozen_probabilities"],
                 label, sample, future, sample.get("frozen_action"),
@@ -844,6 +917,8 @@ class LighterOnlineQuoteModel:
                 "started_ms": state["started_ms"], "as_of_ms": state["as_of_ms"],
                 "anchor_weights": state["anchor_weights"], "predictions": rows,
                 "horizon_ms": HORIZON_MS, "max_label_lag_ms": MAX_LABEL_LAG_MS,
+                "entry_execution_delay_ms": ENTRY_EXECUTION_DELAY_MS,
+                "label_definition": "executable delayed entry to future exit",
                 "features": list(FEATURE_NAMES),
             })
 
@@ -880,6 +955,9 @@ class LighterOnlineQuoteModel:
                 "features": list(FEATURE_NAMES),
                 "classes": list(CLASS_NAMES),
                 "horizon_ms": HORIZON_MS,
+                "entry_execution_delay_ms": ENTRY_EXECUTION_DELAY_MS,
+                "max_entry_quote_lag_ms": MAX_ENTRY_QUOTE_LAG_MS,
+                "label_definition": "long: future bid / delayed entry ask; short: delayed entry bid / future ask",
                 "max_label_lag_ms": MAX_LABEL_LAG_MS,
                 "observe_max_age_ms": MODEL_OBSERVE_MAX_AGE_MS,
                 "min_move_bps": MIN_MOVE_BPS,
@@ -1005,10 +1083,15 @@ class LighterOnlineQuoteModel:
 
         for row in rows:
             timestamp = int(row["timestamp_ms"])
+            _capture_entry_quotes(pending, row)
             ready, late = _pop_mature(pending, timestamp)
             late_labels += late
             for sample in ready:
-                label, move_bps = _label(_finite(sample["mid"]), _finite(row["mid"]))
+                labeled = _executable_label(sample, row)
+                if labeled is None:
+                    late_labels += 1
+                    continue
+                label, move_bps = labeled
                 _score(
                     frozen_metrics, sample["frozen_probabilities"], label,
                     sample, row, sample.get("frozen_action"),
@@ -1144,6 +1227,9 @@ class LighterOnlineQuoteModel:
             "first_timestamp_ms": rows[0]["timestamp_ms"] if rows else None,
             "latest_timestamp_ms": rows[-1]["timestamp_ms"] if rows else None,
             "horizon_ms": HORIZON_MS,
+            "entry_execution_delay_ms": ENTRY_EXECUTION_DELAY_MS,
+            "max_entry_quote_lag_ms": MAX_ENTRY_QUOTE_LAG_MS,
+            "label_definition": "executable delayed entry to future exit",
             "max_label_lag_ms": MAX_LABEL_LAG_MS,
         }
         return result

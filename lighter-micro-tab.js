@@ -1610,7 +1610,7 @@
                 <tbody data-micro-ref="onlineLearningRows"><tr><td colspan="7" class="lm-unavailable">Learning results unavailable</td></tr></tbody>
               </table>
             </div>
-            <div class="lm-live-note">The first valid book 5–10 seconds later determines the outcome. Pending forecasts are excluded from coverage. Scores sum overlapping actions after crossing the spread. These counts include pre-wallet signals and can exceed paper fills. The strategy replay has its own account.</div>
+            <div class="lm-live-note">The 5s outcome uses the first valid executable book at least 350ms after the forecast: long labels enter at the delayed ask and exit at the future bid; short labels enter at the delayed bid and exit at the future ask. Forecasts without a fresh delayed-entry quote are missed, not backfilled. Pending forecasts are excluded from coverage. Scores sum overlapping actions after crossing the spread. These counts include pre-wallet signals and can exceed paper fills. The strategy replay has its own account.</div>
             <div class="lm-source" data-micro-ref="onlineSource">MODEL · source unavailable · time unavailable</div>
             <details><summary class="lm-source" style="cursor:pointer">Model inputs and costs</summary><div class="lm-source" data-micro-ref="onlineFeatureSource">MODEL FEATURES · unavailable</div></details>
             </details>
@@ -3127,7 +3127,7 @@
         : "Waiting for the Sequence MLP wallet’s first eligible book");
       refs.wallets.innerHTML = paperWallets(d);
       this.setText("walletSource", `Lighter BTC · book ${formatKstDateTime(d.as_of_ms)} · ${usd(d.initial_usd, 0)} each at launch · lifetime totals`);
-      this.setText("walletTerms", `Each wallet tracks the model’s directional signals with one position up to ${usd(d.stake_usd, 0)}. Entries cross the spread at the touch. Exits use the first fresh book with enough depth at or after the forecast horizon (${model.horizon_ms / 1000}s for the original wallets, 5 / 15 / 30 / 60s for Hybrid · multi). Fees ${model.exchange_fee_bps} bps. Delayed fills can outlive a missed label. Uniform assigns equal probabilities, breaks ties down for accuracy and never signals. Strategy replay and real balances are separate.`);
+      this.setText("walletTerms", `Each wallet tracks the model’s directional signals with one position up to ${usd(d.stake_usd, 0)}. Wallet entries cross the observed signal-time spread at the touch; prediction accuracy is scored separately against the delayed executable-entry target shown above. Exits use the first fresh book with enough depth at or after the forecast horizon (${model.horizon_ms / 1000}s for the original wallets, 5 / 15 / 30 / 60s for Hybrid · multi). Fees ${model.exchange_fee_bps} bps. Delayed fills can outlive a missed label. Uniform assigns equal probabilities, breaks ties down for accuracy and never signals. Strategy replay and real balances are separate.`);
       this.setText("comparisonSummary", `${d.matched ? "Matched since " + launch + " launch" : "Since"} ${formatKstDateTime(scores.started_ms)} · ${scores.scored} scored · ${scores.pending} pending · ${scores.missed} missed · 5s forecasts`);
       this.setText("progressSummary", `Rolling accuracy · last ${Math.min(scores.scored, d.window)} labels · Adaptive vs Frozen ${pctDelta(adaptive.recent_accuracy, anchor.recent_accuracy)}${d.matched ? " · MLP vs Adaptive " + pctDelta(scores.models.sequence_mlp.recent_accuracy, adaptive.recent_accuracy) : ""}`);
       this.renderPaperPlots();
@@ -3364,7 +3364,9 @@
       }
       const edge = model.edge_filter || {};
       const architecture = model.architecture || {};
-      this.setText("onlineFeatureSource", `LINEAR · ${(model.features || []).join(" · ") || "unavailable"} · PAPER · ${architecture.sequence_mlp || "sequence MLP unavailable"} · fee ${displayValue(model.exchange_fee_bps)} bps · spread included · expected-edge gate ${edge.enabled ? `ON ≥ ${displayValue(edge.min_expected_edge_bps)} bps` : "OFF"}`);
+      const executionDelay = finiteNumber(model.entry_execution_delay_ms);
+      const labelTarget = model.label_definition || "executable delayed-entry target";
+      this.setText("onlineFeatureSource", `LINEAR · ${(model.features || []).join(" · ") || "unavailable"} · PAPER · ${architecture.sequence_mlp || "sequence MLP unavailable"} · target ${escapeHtml(labelTarget)} · delay ${executionDelay === null ? "—" : executionDelay + " ms"} · fee ${displayValue(model.exchange_fee_bps)} bps · spread included · expected-edge gate ${edge.enabled ? `ON ≥ ${displayValue(edge.min_expected_edge_bps)}` : "OFF"}`);
     }
 
     paperConditionPayload() {
