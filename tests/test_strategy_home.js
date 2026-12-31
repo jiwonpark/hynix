@@ -59,7 +59,13 @@ async function switches() {
   const data = {
     binance:{strategy:"release_hold_pool",enabled:true},
     pair:{strategy:"ou_quant",enabled:true,retrying:true},
-    quant:{enabled:false}, server_time_ms:Date.now()
+    quant:{enabled:false},
+    kimchi_squeeze:{
+      score:80,grade:"B+",delta_score:1,total_spikes:303,rail_survivable:32,active_spikes:0,
+      insight:"92% of >=120s transfer-survivable spikes match Backwardation <= -0.5% or 8h FR <= -0.05%",
+      peak_kst_hours:[9,19,21],top_symbols:["RED","ID","COW"]
+    },
+    server_time_ms:Date.now()
   };
   let expiry;
   const env = {
@@ -74,14 +80,26 @@ async function switches() {
   assert.equal(nodes.binance.textContent,"Enabled");
   assert.equal(nodes["live-hold"].textContent,"Active");
   assert.equal(nodes["live-confirmed-turns"].hidden,true);
+  assert.equal(nodes.kimchiScore.textContent,"80/100 · B+");
+  assert.equal(nodes.kimchiScore.dataset.state,"on");
+  assert.equal(nodes.kimchiInsight.textContent,"92% of >=120s transfer-survivable spikes match Backwardation <= -0.5% or 8h FR <= -0.05%");
+  assert.equal(nodes.kimchiMeta.textContent,"303 spikes · 32 rail-surv · Peak 09/19/21 KST · RED, ID, COW");
   expiry();
   assert.ok(nodes["live-hold"].hidden);
   assert.equal(nodes.binance.textContent,"Unavailable");
+  assert.equal(nodes.kimchiScore.textContent,"Unavailable");
+  assert.equal(nodes.kimchiScore.dataset.state,"warn");
+  assert.equal(nodes.kimchiMeta.textContent,"");
+  data.kimchi_squeeze.active_spikes=2;
   await nodes.sync.onclick();
+  assert.equal(nodes.kimchiScore.textContent,"80/100 · B+ · 2 live");
   assert.equal(nodes.pair.textContent,"Enabled · Retrying");
   assert.equal(nodes.quant.textContent,"Off");
+  data.kimchi_squeeze={score:null,grade:null,total_spikes:0,rail_survivable:0,active_spikes:0,insight:null,peak_kst_hours:[],top_symbols:[]};
   data.binance.strategy="hold_frequency_retrace_one";
   await nodes.sync.onclick();
+  assert.equal(nodes.kimchiScore.textContent,"Warming up");
+  assert.equal(nodes.kimchiScore.dataset.state,"off");
   assert.equal(nodes["live-confirmed-turns"].textContent,"Active");
   assert.ok(nodes["live-hold"].hidden);
   data.binance.enabled=false;
@@ -101,9 +119,11 @@ async function switches() {
   assert.equal(nodes.binanceName.textContent,"Configured strategy unavailable");
   assert.ok(nodes["live-histgb"].hidden);
   assert.equal(nodes.binance.textContent,"Unavailable");
+  assert.equal(nodes.kimchiScore.textContent,"Unavailable");
   env.fetch=async()=>{throw Error("timeout")};
   await nodes.sync.onclick();
   assert.equal(nodes.quant.textContent,"Unavailable");
+  assert.equal(nodes.kimchiScore.textContent,"Unavailable");
   assert.equal(nodes.sync.disabled,false);
 }
 switches().catch(error=>{ console.error(error); process.exitCode = 1; });

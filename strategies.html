@@ -57,6 +57,9 @@
     .status { display:inline-block; vertical-align:2px; margin-left:8px; padding:2px 7px; border-radius:5px; font:600 11px/1.35 -apple-system,BlinkMacSystemFont,sans-serif; color:#56656b; background:#edf1f2 }
     .status[data-state="on"] { color:#036250; background:#dcf6eb }
     .status[data-state="warn"] { color:#914e09; background:#ffefd4 }
+    a>div { min-width:0 }
+    .desk-meta { font:500 11.5px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace; color:var(--ink); margin-top:4px; opacity:.88 }
+    .desk-meta:empty { display:none }
     .reports .arrow { color:var(--ink) }
     .reports strong { font-size:16px }
     .play { width:21px; height:21px; flex:none; color:var(--ink) }
@@ -211,7 +214,9 @@
       </a>
       <a class="orange" href="./?desk=kimchi-squeeze">
         <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h5l3 6 4-2 3 3 5-8M2 19l4-4 3 2 5-5 3 2 5-1"/></svg>
-        <div><strong>Kimchi Squeeze</strong><small>Upbit KRW and Binance spot spreads</small></div>
+        <div><strong>Kimchi Squeeze</strong><span class="status" id="kimchiScore">Checking</span>
+          <small id="kimchiInsight">Upbit KRW and Binance spot spreads</small>
+          <small class="desk-meta" id="kimchiMeta"></small></div>
         <svg class="arrow" aria-hidden="true"><use href="#go"/></svg>
       </a>
       <a class="aqua" href="./?desk=perp-arb">
@@ -254,6 +259,34 @@
         const flag = bot?.attention ? "Check" : bot?.enabled && bot.retrying ? "Retrying" : "";
         status.textContent = known ? (bot.enabled ? "Enabled" : "Off") + (flag ? " · " + flag : "") : "Unavailable";
         status.dataset.state = !known || flag ? "warn" : bot.enabled ? "on" : "off";
+      }
+      const ks = data?.kimchi_squeeze;
+      const ksScore = byId("kimchiScore");
+      const ksInsight = byId("kimchiInsight");
+      const ksMeta = byId("kimchiMeta");
+      const hasScore = Number.isFinite(ks?.score);
+      if (hasScore) {
+        const grade = ks.grade ? " · " + ks.grade : "";
+        const live = ks.active_spikes > 0 ? " · " + ks.active_spikes + " live" : "";
+        ksScore.textContent = ks.score + "/100" + grade + live;
+        ksScore.dataset.state = ks.active_spikes > 0 || ks.score >= 75 ? "on" : ks.score >= 65 ? "off" : "warn";
+        ksInsight.textContent = ks.insight || "Upbit KRW and Binance spot spreads";
+        const parts = [];
+        if (ks.total_spikes > 0) parts.push(ks.total_spikes + " spikes");
+        if (ks.rail_survivable > 0) parts.push(ks.rail_survivable + " rail-surv");
+        if (Array.isArray(ks.peak_kst_hours) && ks.peak_kst_hours.length) {
+          parts.push("Peak " + ks.peak_kst_hours.map(h => String(h).padStart(2, "0")).join("/") + " KST");
+        }
+        if (Array.isArray(ks.top_symbols) && ks.top_symbols.length) {
+          parts.push(ks.top_symbols.slice(0, 3).join(", "));
+        }
+        ksMeta.textContent = parts.join(" · ");
+      } else {
+        const warming = Boolean(data && ks && ks.score === null);
+        ksScore.textContent = warming ? "Warming up" : "Unavailable";
+        ksScore.dataset.state = warming ? "off" : "warn";
+        ksInsight.textContent = "Upbit KRW and Binance spot spreads";
+        ksMeta.textContent = "";
       }
     });
   </script>

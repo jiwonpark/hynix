@@ -920,6 +920,10 @@ class UpbitArbScanner:
         self._cached_insights: Optional[Dict[str, Any]] = None
         self._cached_insights_count: int = -1
         self._cached_insights_at: float = 0.0
+        if self.recorder.history:
+            self._cached_insights = extract_spike_insights(self.recorder.history)
+            self._cached_insights_count = len(self.recorder.history)
+            self._cached_insights_at = time.monotonic()
 
         # Cached metadata
         self._upbit_markets: Dict[str, Dict[str, Any]] = {}
@@ -1247,6 +1251,77 @@ class UpbitArbScanner:
         insights["active_spikes_count"] = active_count
         insights["journal_history"] = journal
         return insights
+
+    def desk_summary(self) -> Dict[str, Any]:
+        """O(1) read-only cached summary for the strategy desk home. Never scans or writes disk."""
+        with self._lock:
+            cached = self._cached_insights
+            active_count = len(self.recorder.active)
+            journal = self.insights_journal.recent(1)
+            connected = self._connected
+            last_scan_ms = self._last_scan_ms
+
+        latest_j = journal[-1] if journal else None
+        if not cached:
+            if latest_j and isinstance(latest_j.get("assessment_score"), (int, float)):
+                return {
+                    "score": int(latest_j["assessment_score"]),
+                    "grade": latest_j.get("assessment_grade"),
+                    "delta_score": latest_j.get("delta_score"),
+                    "total_spikes": int(latest_j.get("total_spikes") or 0),
+                    "rail_survivable": int(latest_j.get("rail_survivable_count") or 0),
+                    "active_spikes": active_count,
+                    "insight": None,
+                    "max_fut_basis_pct": latest_j.get("derived_max_fut_basis_pct"),
+                    "max_funding_8h_pct": latest_j.get("derived_max_funding_8h_pct"),
+                    "peak_kst_hours": list(latest_j.get("peak_kst_hours") or []),
+                    "top_symbols": list(latest_j.get("top_squeeze_symbols") or [])[:3],
+                    "connected": connected,
+                    "updated_at_ms": latest_j.get("generated_at_ms") or last_scan_ms or None,
+                }
+            return {
+                "score": None,
+                "grade": None,
+                "delta_score": None,
+                "total_spikes": 0,
+                "rail_survivable": 0,
+                "active_spikes": active_count,
+                "insight": None,
+                "max_fut_basis_pct": None,
+                "max_funding_8h_pct": None,
+                "peak_kst_hours": [],
+                "top_symbols": [],
+                "connected": connected,
+                "updated_at_ms": last_scan_ms or None,
+            }
+
+        score_obj = cached.get("assessment_score") or {}
+        total_spikes = int(cached.get("total_spikes") or 0)
+        score_val = int(score_obj["total"]) if total_spikes > 0 and isinstance(score_obj.get("total"), (int, float)) else None
+        grade_val = score_obj.get("grade") if score_val is not None else None
+        insights_list = cached.get("insights") or []
+        headline = next(
+            (item.get("title") for item in insights_list if item.get("severity") == "edge" and item.get("title")),
+            insights_list[0].get("title") if insights_list else None,
+        )
+        derived = cached.get("derived_strategy_rules") or {}
+        profiles = cached.get("symbol_profiles") or []
+        top_syms = [p["symbol"] for p in profiles if int(p.get("rail_survivable_count") or 0) >= 1][:3]
+        return {
+            "score": score_val,
+            "grade": grade_val,
+            "delta_score": latest_j.get("delta_score") if latest_j else None,
+            "total_spikes": total_spikes,
+            "rail_survivable": int(cached.get("rail_survivable_count") or 0),
+            "active_spikes": active_count,
+            "insight": headline,
+            "max_fut_basis_pct": derived.get("max_fut_basis_pct"),
+            "max_funding_8h_pct": derived.get("max_funding_8h_pct"),
+            "peak_kst_hours": list(cached.get("peak_kst_hours") or []),
+            "top_symbols": top_syms,
+            "connected": connected,
+            "updated_at_ms": cached.get("generated_at_ms") or last_scan_ms or None,
+        }
 
     def _evaluate_raw(
         self,

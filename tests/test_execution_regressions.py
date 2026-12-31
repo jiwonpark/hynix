@@ -26,13 +26,27 @@ class ExecutionRegressions(unittest.IsolatedAsyncioTestCase):
         pair = {"strategy_mode": "ou_quant", "enabled": True, "transient_error_count": 1,
                 "last_action": "RETRYING_TRANSIENT_ERROR"}
         quant = {"enabled": False, "pending_order": {"private": 2}}
+        ks_cached = {
+            "total_spikes": 303,
+            "rail_survivable_count": 32,
+            "peak_kst_hours": [9, 19, 21],
+            "generated_at_ms": int(time.time() * 1000),
+            "assessment_score": {"total": 80, "grade": "B+"},
+            "derived_strategy_rules": {"max_fut_basis_pct": -0.5, "max_funding_8h_pct": -0.05},
+            "insights": [{"severity": "edge", "title": "92% of >=120s match basis <= -0.5%"}],
+            "symbol_profiles": [{"symbol": "RED", "rail_survivable_count": 17}],
+        }
         with patch.object(server.burst_gb_bot, "state", burst), \
                 patch.object(server.burst_gb_bot, "_last_scan_error", None), \
                 patch.object(server.lighter_pair_bot, "state", pair), \
                 patch.object(server.forecast_bot, "state", quant), \
+                patch.object(server.upbit_arb_scanner, "_cached_insights", ks_cached), \
                 patch.object(server.burst_gb_bot, "get_status", side_effect=AssertionError), \
                 patch.object(server.lighter_pair_bot, "public_state", side_effect=AssertionError), \
-                patch.object(server.forecast_bot, "public_state", side_effect=AssertionError):
+                patch.object(server.forecast_bot, "public_state", side_effect=AssertionError), \
+                patch.object(server.upbit_arb_scanner, "poll_once", side_effect=AssertionError), \
+                patch.object(server.upbit_arb_scanner, "snapshot", side_effect=AssertionError), \
+                patch.object(server.upbit_arb_scanner, "get_insights", side_effect=AssertionError):
             response = await server.get_strategy_desk_status()
             self.assertEqual(response.headers["cache-control"], "no-store")
             self.assertNotIn(b"private", response.body)
@@ -41,6 +55,12 @@ class ExecutionRegressions(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["binance"], {"strategy": "release_hold_pool", "enabled": True, "attention": False})
             self.assertTrue(data["pair"]["retrying"])
             self.assertEqual(data["quant"], {"enabled": False, "attention": True})
+            self.assertEqual(data["kimchi_squeeze"]["score"], 80)
+            self.assertEqual(data["kimchi_squeeze"]["grade"], "B+")
+            self.assertEqual(data["kimchi_squeeze"]["total_spikes"], 303)
+            self.assertEqual(data["kimchi_squeeze"]["rail_survivable"], 32)
+            self.assertEqual(data["kimchi_squeeze"]["insight"], "92% of >=120s match basis <= -0.5%")
+            self.assertEqual(data["kimchi_squeeze"]["top_symbols"], ["RED"])
             burst.update(strategy_id="hold_frequency_retrace_one", enabled=False)
             pair["transient_error_count"] = 0
             updated = json.loads((await server.get_strategy_desk_status()).body)

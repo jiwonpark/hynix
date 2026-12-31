@@ -2811,6 +2811,7 @@ async def get_strategy_desk_status() -> JSONResponse:
             "attention": bool(quant.get("pending_order") or quant.get("execution_blocked")
                               or quant.get("recovery_required")),
         },
+        "kimchi_squeeze": upbit_arb_scanner.desk_summary(),
     }, headers={"Cache-Control": "no-store"})
 
 
