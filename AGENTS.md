@@ -1,5 +1,13 @@
 # Project workflow
 
+## Reporting Git updates
+
+Whenever reporting a pull or recent changes, identify the newest commit first.
+Include its short SHA, a plain-language summary, and the full commit date and
+time in KST (Asia/Seoul), even when the branch is already up to date. If the
+newest commit only updates documentation, also identify the latest product
+change and its commit time.
+
 ## Condition controls (product requirement)
 
 Across every trading tab and strategy, each condition presented as a user-facing
