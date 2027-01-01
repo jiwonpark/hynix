@@ -47,6 +47,7 @@ from .upbit_arb_insights import (
 )
 from .upbit_carry_comparison import CarryComparison
 from .upbit_carry_depth import CarryDepth
+from .upbit_premium_history import PremiumHistory
 from .upbit_inventory_carry import (
     DEFAULT_CARRY_STATE_PATH,
     InventoryCarryTracker,
@@ -933,6 +934,8 @@ class UpbitArbScanner:
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self.recorder = SpikeRecorder(storage_path=storage_path)
+        self.premium_history = (PremiumHistory(storage_path.parent / "data" / "upbit_premiums.sqlite3")
+                                if storage_path else None)
         resolved_journal_path = (
             insights_log_path
             if insights_log_path is not None
@@ -1220,7 +1223,9 @@ class UpbitArbScanner:
         # Trial coverage is independent of wallet availability, premium rank and inventory.
         # Keep supplemental books out of both the transfer scanner and standalone tracker.
         trial_symbols = (set(bn_fut) | self._lighter_active_syms) & overlap_set
+        # Keep hedgeable coins first. Use the remaining books only for the spot graph.
         extra = sorted(trial_symbols - set(book_syms))
+        extra += sorted(overlap_set - trial_symbols - set(book_syms))
         url = "https://api.upbit.com/v1/orderbook?markets="
         ob_rows = _http_get_json(url + ",".join(f"KRW-{s}" for s in book_syms)) or []
         for i in range(0, len(extra), 80):
@@ -1281,7 +1286,8 @@ class UpbitArbScanner:
         extra_rows = self._evaluate_raw(
             dict(raw_state, overlap_syms=extra, upbit_books=extra_books), ArbStrategyConfig()
         ) if extra_books else []
-        trial_rows = [r for r in canonical_rows if r["used_orderbook"]] + extra_rows
+        trial_rows = [r for r in canonical_rows if r["used_orderbook"]]
+        trial_rows.extend(r for r in extra_rows if r["symbol"] in trial_symbols)
         # Most positions fit the displayed hedge quote. Fetch deeper levels once
         # per symbol only when a fill needs them. Bound latency on thin markets.
         depth_deadline = time.monotonic() + 3.0
@@ -1304,6 +1310,8 @@ class UpbitArbScanner:
         depth = CarryDepth({**up_books, **extra_books}, bn_fut, bn_spot, hedge_depth)
         self.carry_comparison.update(trial_rows, insights_now, now_ms, history=history,
                                      expected_books=len(trial_symbols), depth=depth)
+        if self.premium_history:
+            self.premium_history.record(canonical_rows + extra_rows, self.carry_comparison.snapshot(), now_ms)
 
         return self.snapshot(ArbStrategyConfig(), now_ms=now_ms)
 

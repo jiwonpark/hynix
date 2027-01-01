@@ -5679,6 +5679,16 @@ async def get_upbit_open_wallet_arb(
     return upbit_arb_scanner.snapshot(cfg, show_blocked=show_blocked, limit=limit)
 
 
+@app.get("/api/upbit/open-wallet-arb/premiums")
+def get_upbit_premiums(symbol: str = Query("", max_length=32),
+                       minutes: int = Query(60, ge=1, le=1440)) -> Response:
+    # Keep archive reads and serialization off the trading event loop.
+    history = upbit_arb_scanner.premium_history
+    if history is None:
+        raise HTTPException(status_code=503, detail="Premium recording is disabled")
+    return JSONResponse(history.read(symbol, minutes), headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/upbit/open-wallet-arb/insights")
 async def get_upbit_open_wallet_arb_insights(
     record_snapshot: bool = Query(False),

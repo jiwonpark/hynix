@@ -209,7 +209,7 @@ class CarryComparison:
             for c in control:
                 if c["all_safeguards_pass"] and quotes[c["symbol"]]["exit_premium_pct"] >= SPIKE_PREMIUM_PCT:
                     active_spikes[c["symbol"]] = now_ms
-        self._observe_spikes(active_spikes)
+        spike_starts = self._observe_spikes(active_spikes)
         results = {}
         for key, book in self.books.items():
             rules = self.rules[key]
@@ -237,7 +237,7 @@ class CarryComparison:
         self.current = dict(
             ok=True, paper_only=True, started_at_ms=start, started_at_kst=_format_kst(start),
             last_eval_ms=now_ms, last_eval_kst=_format_kst(now_ms), scans=self.books["four"].eval_count,
-            rules=self.rules, spike_count=self.spikes, curve=curve,
+            rules=self.rules, spike_count=self.spikes, spike_starts=spike_starts, curve=curve,
             spike_premium_pct=SPIKE_PREMIUM_PCT, quoted_books=len(quotes), expected_books=expected_books,
             eligible_books=sum(c["all_safeguards_pass"] for c in control),
             net_difference_usd=round(point[2] - point[1], 6) if valid else None, **results,
@@ -245,16 +245,19 @@ class CarryComparison:
 
     def _observe_spikes(self, active_spikes):
         # A spike is covered only by an existing position at its first qualifying scan.
+        starts = []
         self.active = {s: ev for s, ev in self.active.items() if s in active_spikes}
         for sym, started in active_spikes.items():
             if sym in self.active or started < self.books["four"].started_at_ms:
                 continue
             self.spikes += 1
+            starts.append(sym)
             self.active[sym] = {}
             for k, book in self.books.items():
                 if sym in book.open_positions:
                     self.active[sym][k] = book.open_positions[sym]["entry_ms"]
                     self.stats[k]["covered"] += 1
+        return starts
 
     def _result(self, key, book, candidates, reference, budget, now_ms, sized):
         m = self.stats[key]
