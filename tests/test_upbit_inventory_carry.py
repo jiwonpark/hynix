@@ -444,3 +444,29 @@ def test_rotation_rejects_thin_depth_without_selling_and_requires_fresh_exit():
     hedge["A"]["askQty"] = 100
     t.update(rows, {}, now+60_000, depth=CarryDepth(spot, hedge, {}))
     assert t.snapshot()["rotation"]["switch_count"] == 1
+
+
+def test_shared_depth_primes_exits_first_and_reuses_parallel_switch_quotes():
+    from collections import Counter
+    from threading import Barrier
+    from backend.upbit_carry_depth import CarryDepth, MAX_EXTRA_BOOKS
+
+    calls = []
+    gate = Barrier(4, timeout=3)
+    def load(sym, proxy):
+        calls.append((sym, proxy))
+        if sym in "ABCD":
+            gate.wait()
+        return {"asks":[[100, 50]], "bids":[[100, 50]]}
+
+    top = {sym: dict(askQty=.01, bidQty=.01) for sym in "ABCDEFGHIJKLMNOP"}
+    depth = CarryDepth({}, top, {}, load)
+    positions = [dict(symbol=s, qty=2, perp_source="BINANCE_FUT_BOOK") for s in "ABBCD"]
+    entries = [dict(symbol=s, signal_ticket_usd=125, entry_signal=s!="F", up_buy_usd=100,
+                    perp_source="BINANCE_FUT_BOOK") for s in "ABCDEFGHIJKLMNOP"]
+    depth.prepare(positions, entries)
+    assert set(calls[:4]) == {(s,False) for s in "ABCD"}
+    assert ("E",False) in calls and ("F",False) not in calls
+    assert len(calls) == MAX_EXTRA_BOOKS - 2 and max(Counter(calls).values()) == 1
+    assert depth._hedge("E", entries[4], 1.25, opening=True)["bid"] == [(100,50)]
+    assert calls.count(("E", False)) == 1

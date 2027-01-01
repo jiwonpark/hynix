@@ -235,15 +235,23 @@ class CarryComparison:
                 if c["all_safeguards_pass"] and quotes[c["symbol"]]["exit_premium_pct"] >= SPIKE_PREMIUM_PCT:
                     active_spikes[c["symbol"]] = now_ms
         spike_starts = self._observe_spikes(active_spikes)
+        rotation_book = self.books["rotation"]
+        scan = RotationScan(self.rules["rotation"], self.offsets)
+        paired = (depth.signal_rows(universe, lambda sym: ticket, paired=True)
+                  if depth is not None else universe)
+        ranked = scan.rank(paired, insights, rotation_book.config, now_ms)
+        if depth is not None:
+            # Quote planning follows independent signal generation. A holding in
+            # another paper portfolio cannot exclude a rotation candidate.
+            positions = (p for book in self.books.values() for p in book.open_positions.values())
+            replacements = (c for c in ranked if c["symbol"] not in rotation_book.open_positions)
+            depth.prepare(positions, replacements)
         results = {}
         for key, book in self.books.items():
             rules = self.rules[key]
             rotation = None
             if key == "rotation":
-                rotation = RotationScan(rules, self.offsets)
-                paired = (depth.signal_rows(universe, lambda sym: ticket, paired=True)
-                          if depth is not None else universe)
-                candidates = rotation.rank(paired, insights, book.config, now_ms)
+                rotation, candidates = scan, ranked
             elif key == "basket":
                 candidates = basket_candidates(universe, insights, book.config, rules, history, depth)
             else:

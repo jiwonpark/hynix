@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor
+
+
+MAX_EXTRA_BOOKS = 12
 
 
 def _number(value):
@@ -62,6 +66,36 @@ class CarryDepth:
                     row = dict(row, upbit_vwap_krw=sell[0]/sell[1])
                 result.append(dict(row, upbit_buy_vwap_krw=buy[0]/buy[1], signal_ticket_usd=budget))
         return result
+
+    def prepare(self, positions, entries):
+        """Reserve scarce depth requests for held quantities before prospective switches."""
+        if self.load_depth is None:
+            return
+        needed = {}
+        for pos in positions:
+            sym = pos["symbol"]
+            proxy = pos["perp_source"] == "LIGHTER_SPOT_PROXY"
+            top = (self.proxy if proxy else self.futures).get(sym)
+            if top and pos["qty"] > _number(top.get("askQty")):
+                needed[sym, proxy] = None
+        held_count = len(needed)
+        for c in entries:
+            sym = c["symbol"]
+            if not c["entry_signal"]:
+                continue
+            proxy = c["perp_source"] == "LIGHTER_SPOT_PROXY"
+            top = (self.proxy if proxy else self.futures).get(sym)
+            qty = c["signal_ticket_usd"] / c["up_buy_usd"]
+            if top and any(qty > _number(top.get(side + "Qty")) for side in ("bid", "ask")):
+                needed[sym, proxy] = None
+        # Leave capacity for ordinary fills. The scanner enforces one shared
+        # deadline and request cap across both the parallel and on-demand calls.
+        keys = list(needed)[:min(MAX_EXTRA_BOOKS, max(held_count, MAX_EXTRA_BOOKS - 2))]
+        if keys:
+            with ThreadPoolExecutor(max_workers=4, thread_name_prefix="carry-book") as pool:
+                jobs = {key: pool.submit(self.load_depth, *key) for key in keys}
+                for key, job in jobs.items():
+                    self.supplemental[key] = job.result()
 
     def _hedge(self, sym, quote, qty, *, opening=False):
         proxy = quote["perp_source"] == "LIGHTER_SPOT_PROXY"

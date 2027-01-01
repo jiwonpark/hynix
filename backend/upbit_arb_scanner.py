@@ -34,6 +34,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -46,7 +47,7 @@ from .upbit_arb_insights import (
     extract_spike_insights,
 )
 from .upbit_carry_comparison import CarryComparison
-from .upbit_carry_depth import CarryDepth
+from .upbit_carry_depth import CarryDepth, MAX_EXTRA_BOOKS
 from .upbit_premium_history import PremiumHistory
 from .upbit_inventory_carry import (
     DEFAULT_CARRY_STATE_PATH,
@@ -908,8 +909,14 @@ class SpikeRecorder:
         return newly_opened
 
 
+@lru_cache(maxsize=1)
+def _public_tls_context():
+    # Share the immutable trust store across scanner requests and depth workers.
+    return ssl.create_default_context()
+
+
 def _http_get_json(url: str, timeout: float = 12.0) -> Any:
-    ctx = ssl.create_default_context()
+    ctx = _public_tls_context()
     req = urllib.request.Request(
         url,
         headers={
@@ -1293,13 +1300,15 @@ class UpbitArbScanner:
         # per symbol only when a fill needs them. Bound latency on thin markets.
         depth_deadline = time.monotonic() + 3.0
         depth_calls = 0
+        depth_lock = threading.Lock()
 
         def hedge_depth(sym, spot_proxy):
             nonlocal depth_calls
-            remaining = depth_deadline - time.monotonic()
-            if remaining < 0.2 or depth_calls >= 8:
-                return None
-            depth_calls += 1
+            with depth_lock:
+                remaining = depth_deadline - time.monotonic()
+                if remaining < 0.2 or depth_calls >= MAX_EXTRA_BOOKS:
+                    return None
+                depth_calls += 1
             base = "https://api.binance.com/api/v3" if spot_proxy else "https://fapi.binance.com/fapi/v1"
             query = urllib.parse.urlencode({"symbol": sym + "USDT", "limit": 20})
             try:
