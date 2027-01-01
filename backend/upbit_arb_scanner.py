@@ -719,6 +719,7 @@ def evaluate_market_opportunity(
         "used_orderbook": used_book,
         "upbit_vwap_krw": round(up_sell_vwap, 6),
         "upbit_buy_vwap_krw": None if up_buy_vwap is None else round(up_buy_vwap, 6),
+        "upbit_buy_sufficient": bool(used_book and buy_sweep["sufficient"]),
         "usdt_mid_krw": round(usdt_mid_krw, 2),
         "upbit_spread_bps": None if up_spread_bps is None else round(up_spread_bps, 2),
         "upbit_l15_depth_usd": round(up_avail_usd, 1),

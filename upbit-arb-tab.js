@@ -217,7 +217,7 @@
 
   function comparisonPlot(curve) {
     if (!curve || curve.length < 2 || curve[0][0] === curve[curve.length - 1][0]) {
-      return '<p class="uab-sub">Waiting for a second scan to draw both returns…</p>';
+      return '<p class="uab-sub">Waiting for a second fully priced scan…</p>';
     }
     const start = curve[0][0], end = curve[curve.length - 1][0];
     const values = curve.flatMap(p => p.slice(1));
@@ -234,20 +234,28 @@
     return `<svg viewBox="0 0 520 202" role="img" aria-label="Net dollar P&L if all pairs closed, over the last ${fmtDuration((end - start)/1000)}" style="width:100%;display:block">
       ${[high,(high + low)/2,low].map(n => `<line x1="73" x2="502" y1="${y(n)}" y2="${y(n)}" stroke="#e2e8f0"/><text x="64" y="${y(n)+4}" text-anchor="end">${fmtSignedUsd(n)}</text>`).join("")}
       <line x1="73" x2="502" y1="${y(0)}" y2="${y(0)}" stroke="#94a3b8" stroke-dasharray="4 4"/>
-      ${line(1,"#2563eb")}${line(2,"#0f766e")}
+      ${line(1,"#2563eb")}${line(2,"#0f766e")}${curve[0].length===4?line(3,"#9333bf"):""}
       <text x="73" y="190">${kst(start)}</text><text x="502" y="190" text-anchor="end">${kst(end)} KST</text>
       </svg>`;
   }
 
   function comparisonSummary(t) {
+    const keys = t.rotation ? ["four","basket","rotation"] : ["four","basket"];
+    const names = {four:"Four pairs",basket:"Broad basket",rotation:"Rotation"};
+    const colors = {four:"#2563eb",basket:"#0f766e",rotation:"#9333bf"};
+    const changes = t.matched?.changes;
+    const ranked = changes && keys.every(k=>Number.isFinite(changes[k])) ?
+      [...keys].sort((a,b)=>changes[b]-changes[a]) : [];
     const delta = t.net_difference_usd;
-    const stale = [...new Set([...t.four.stale_symbols, ...t.basket.stale_symbols])];
-    const diff = delta == null ? `Missing books · ${esc(stale.join(", "))}` :
+    const stale = [...new Set(keys.flatMap(k=>t[k].stale_symbols))];
+    const diff = stale.length ? `Missing books · ${esc(stale.join(", "))}` :
+      t.rotation ? (!ranked.length ? "Awaiting matched quotes" : changes[ranked[0]]-changes[ranked[1]] < .005 ?
+        "Leaders within one cent" : `${names[ranked[0]]} leads by $${(changes[ranked[0]]-changes[ranked[1]]).toFixed(2)}`) :
       Math.abs(delta) < .005 ? "Level to the nearest cent" :
       `${delta > 0 ? "Basket" : "Four pairs"} ahead by $${Math.abs(delta).toFixed(2)}`;
-    const row = (label, get) => `<tr><td>${label}</td>${[t.four, t.basket].map(a =>
-      `<td class="uab-num">${get(a, a.accounts.combined)}</td>`).join("")}</tr>`;
-    const rate = n => `${n} / ${t.spike_count}${t.spike_count ? ` · ${(100*n/t.spike_count).toFixed(0)}%` : ""}`;
+    const row = (label, get) => `<tr><td>${label}</td>${keys.map(k =>
+      `<td class="uab-num">${get(t[k], t[k].accounts.combined,k)}</td>`).join("")}</tr>`;
+    const rate = (n,total=t.spike_count) => `${n} / ${total}${total ? ` · ${(100*n/total).toFixed(0)}%` : ""}`;
     const usd = (v, precision = 2) => {
       if (!Number.isFinite(v)) return "—";
       const n = Number(v.toFixed(precision));
@@ -255,27 +263,31 @@
       return `<span class="${n < 0 ? "uab-neg" : n > 0 ? "uab-pos" : ""}">${precision === 2 ? fmtSignedUsd(n) : signed}</span>`;
     };
     return `<h3><span>Inventory Carry · Forward comparison</span><span class="uab-badge-ro">PAPER ONLY · $1,000 EACH</span></h3>
-      <div class="uab-sub">Long Upbit spot · Short perpetual · $500 per account at 1× · Started ${esc(t.started_at_kst)}</div>
+      <div class="uab-sub">Long Upbit spot · Short perpetual · $500 per account at 1× · Four pairs and basket since ${esc(t.started_at_kst)}
+      ${t.rotation ? ` · Rotation since ${esc(t.rotation.started_at_kst)}` : ""}</div>
       <div class="uab-trial-grid">
-        <div class="uab-table-wrap"><table class="uab-table" id="uabTrialScore"><thead><tr><th>Since start</th><th class="uab-num" style="color:#2563eb">Four pairs</th><th class="uab-num" style="color:#0f766e">Broad basket</th></tr></thead>
+        <div class="uab-table-wrap"><table class="uab-table" id="uabTrialScore"><thead><tr><th>Since each start</th>${keys.map(k=>`<th class="uab-num" style="color:${colors[k]}">${names[k]}</th>`).join("")}</tr></thead>
         <tbody>
           ${row("P&amp;L if closed", a => a.stale_symbols.length ? "Stale" : usd(a.net_if_closed_usd))}
           ${row("At $1,000 quotes", a => usd(a.exit_pricing?.fixed_net_usd))}
           ${row("Exit sizing impact", a => usd(a.exit_pricing?.delta_usd, 4))}
+          ${t.rotation ? row("<strong>Same period P&amp;L</strong>", (_,c,k)=>usd(changes?.[k])) : ""}
           ${row("Realized P&amp;L", (_, c) => usd(c.realized_pnl_usd))}
           ${row("Max drawdown", a => `${a.max_dd_pct.toFixed(3)}%`)}
           ${row("Open / closed", a => `${a.open_positions.length} / ${a.closed}`)}
           ${row("Win rate", (a, c) => a.closed ? `${c.win_rate_pct}%` : "—")}
           ${row("Signals / fills", a => `${a.signal_count} / ${a.fills}`)}
-          ${row("Spikes covered", a => rate(a.covered))}
-          ${row("Spikes captured", a => rate(a.captured))}
+          ${row("Spikes covered", a => rate(a.covered,a.spike_count))}
+          ${row("Spikes captured", a => rate(a.captured,a.spike_count))}
           ${row("Used now / avg", a => `${a.utilization_pct.toFixed(1)}% / ${a.mean_utilization_pct.toFixed(1)}%`)}
           ${row("Fees / funding", (_, c) => `$${c.total_fees_usd.toFixed(3)} / ${c.total_funding_usd.toFixed(3)}`)}
         </tbody></table></div>
         <div class="uab-trial-plot">
-          <strong>${diff}</strong><div class="uab-sub">Net P&amp;L if closed · USD · 5 min samples and latest scan</div>
-          ${comparisonPlot(t.curve)}
-          <div class="uab-sub"><b style="color:#2563eb">● Four pairs</b> &nbsp; <b style="color:#0f766e">● Broad basket</b> · ${Number(t.scans)} scans</div>
+          <strong>${diff}</strong><div class="uab-sub">Change in net P&amp;L if closed · USD · 5 min samples and latest priced scan</div>
+          ${t.matched ? `<div class="uab-sub">Same period from ${esc(t.matched.started_at_kst)}</div>` : ""}
+          ${comparisonPlot(t.rotation ? t.matched?.curve : t.curve)}
+          <div class="uab-sub">${keys.map(k=>`<b style="color:${colors[k]}">● ${names[k]}</b>`).join(" &nbsp; ")}</div>
+          ${t.rotation ? `<div class="uab-sub">Rotation · ${t.rotation.scans} scans · ${t.rotation.switch_count} switches · Market median ${t.rotation.median_pct==null?"—":fmtSignedPct(t.rotation.median_pct,3)}</div>` : ""}
           <div class="uab-sub">${t.quoted_books} / ${t.expected_books} two-way books · ${t.eligible_books} pass market safeguards</div>
           <p class="uab-sub">Exit sizing impact compares selling the coins held and covering the same quantity with the old $1,000 Upbit quote and best hedge ask. Both estimates keep the same entries, funding and closed trades.</p>
           <div class="uab-sub">Drawdown uses each fully priced scan. Capital used includes spot and short margin.</div>
@@ -295,12 +307,16 @@
     const status = (r, label) => condPillHtml(r ? r.status : "UNAVAILABLE", label);
     const tpLabel = "TP " + cfg.take_profit_spread_pct + "%";
     const rateLabel = "Rate " + cfg.funding_bleed_exit_8h_pct + "%";
+    const pp = n=>Number.isFinite(n)?n.toFixed(3)+" pp":"—";
+    const switchStatus = r=>!r?"":`<br>${status(r, "Switch ≥ "+r.threshold+" pp")}
+      ${r.target ? `→ ${coinLink(r.target)} · ${pp(r.value)}` : ""}`;
     const candidates = a.candidates.map(c => {
       const rules = c.conditions;
       const budget = rules.spike_budget;
       return `<tr><td>${coinLink(c.symbol)}</td><td>${fmtSignedPct(c.entry_premium_pct,3)}</td>
         <td>${c.bn_funding_8h_pct == null ? "—" : fmtSignedPct(c.bn_funding_8h_pct,4)}</td>
         <td>$${Number(c.signal_ticket_usd).toFixed(2)}</td><td>${c.hist_spikes}</td><td>${status(rules.max_entry_premium,"Premium ≤ " + cfg.max_entry_premium_pct + "%")} ${status(rules.min_funding_8h,"Funding ≥ " + cfg.min_funding_8h_pct + "%")}
+        ${rules.discount ? status(rules.discount,"Discount ≥ "+rules.discount.threshold+" pp")+" "+pp(rules.discount.value) : ""}
         ${budget ? status(budget,"History") + (budget.status === "OFF" ? "" : ` ≥ ${fmtSignedPct(budget.threshold,4)}`) : ""}</td>
         <td>${c.all_safeguards_pass ? "Pass" : "Blocked"}</td><td>${c.entry_signal ? "Signal" : "—"}</td></tr>`;
     });
@@ -310,10 +326,12 @@
       <td>${p.funding_usd.toFixed(4)} · ${p.cur_funding_8h_pct == null ? "—" : fmtSignedPct(p.cur_funding_8h_pct,4)}</td><td>${p.exits ? `${fmtSignedUsd(p.est_net_pnl_usd)} · ${fmtSignedPct(p.est_net_pnl_pct,3)}` : "Stale"}</td>
       <td class="uab-num">${p.exit_size_delta_usd == null ? "—" : `${p.exit_size_delta_usd < 0 ? "−" : "+"}$${Math.abs(p.exit_size_delta_usd).toFixed(4)}`}</td>
       <td>${p.exits ? `${condPillHtml(p.exits.TAKE_PROFIT,tpLabel)} ${condPillHtml(p.exits.FUNDING_BLEED_GUARD,rateLabel)}
-        ${key === "basket" ? condPillHtml(p.exits.FUNDING_BUDGET,"Cost " + cfg.funding_budget_pct + "%") : ""}` : "Quote unavailable"}</td></tr>`);
-    const closes = a.closed_trades.map(p=>`<tr><td>${coinLink(p.symbol)}</td><td>${esc(p.exit_kst)}</td><td>${esc(p.exit_reason)}</td>
+        ${key === "basket" ? condPillHtml(p.exits.FUNDING_BUDGET,"Cost " + cfg.funding_budget_pct + "%") : ""}
+        ${switchStatus(p.rotation)}` : "Quote unavailable"}</td></tr>`);
+    const closes = a.closed_trades.map(p=>`<tr><td>${coinLink(p.symbol)}</td><td>${esc(p.exit_kst)}</td><td>${p.rotation ? switchStatus(p.rotation) : esc(p.exit_reason)}</td>
       <td>${fmtDuration(p.hold_sec)}</td><td>${fmtSignedUsd(p.net_pnl_usd)} · ${fmtSignedPct(p.net_pnl_pct,3)}</td></tr>`);
-    return `<div class="uab-score-strip">Spot cash $${acct.upbit.cash_usd.toFixed(2)} · Free collateral $${acct.hedge.free_collateral_usd.toFixed(2)} · Equity $${acct.combined.equity_usd.toFixed(2)} · ${key === "four" ? "4 slots · $125 target" : `All qualifying pairs · $${cfg.ticket_usd} base${cfg.weight_spikes ? " · spike weighted" : ""}`}</div>
+    return `<div class="uab-score-strip">Spot cash $${acct.upbit.cash_usd.toFixed(2)} · Free collateral $${acct.hedge.free_collateral_usd.toFixed(2)} · Equity ${a.stale_symbols.length ? "stale" : "$"+acct.combined.equity_usd.toFixed(2)} · ${key !== "basket" ? "4 slots · $125 target" : `All qualifying pairs · $${cfg.ticket_usd} base${cfg.weight_spikes ? " · spike weighted" : ""}`}</div>
+      ${key==="rotation" ? `<p class="uab-sub">PAPER · ${a.switch_count} switches since ${esc(a.started_at_kst)}. Discount is the market median ${cfg.use_baseline?"plus each coin’s prior "+cfg.baseline_scans+"-scan EMA offset ":""}minus its buy premium. Candidates rank by discount less round-trip fees. With all slots full, compare each sale with an eligible replacement at funded sizes. Switch at most one pair per scan. The estimate deducts switching fees${cfg.use_funding_adjustment?" and any funding disadvantage over "+cfg.funding_hours+"h":""}. It is never credited to P&amp;L. Unavailable means no eligible priced replacement or the portfolio is still filling. A switch can realize a loss.</p>` : ""}
       <div class="uab-carry-subh">Open pairs · exit checks</div>
       ${table(["Pair / quote", "Held", "Spot", "Premium", "Paid or received / rate", "Net if closed", "Size impact", "Paper exits"], positions, "No open pairs")}
       <div class="uab-carry-subh">Latest exits</div>
@@ -323,7 +341,7 @@
   }
 
   function comparisonRules(t) {
-    return ["four","basket"].map(key => {
+    return (t.rotation ? ["four","basket","rotation"] : ["four","basket"]).map(key => {
       const cfg = t.rules[key];
       const input = (name, lo, hi, step) =>
         `<input type="number" required data-arm="${key}" data-rule="${name}" value="${cfg[name]}" min="${lo}" max="${hi}" step="${step}">`;
@@ -331,24 +349,28 @@
         `<input type="checkbox" data-arm="${key}" data-rule="${name}"${cfg[name] ? " checked" : ""}>`;
       const field = (label, name, toggleName, ...range) => `<div class="uab-field"><label>
         ${toggleName ? toggle(toggleName) : ""}${label}${name ? input(name, ...range) : ""}</label></div>`;
-      return `<h4>${key === "four" ? "Four pairs" : "Broad basket"}</h4>
+      return `<h4>${key === "four" ? "Four pairs" : key === "rotation" ? "Relative rotation" : "Broad basket"}</h4>
         <div class="uab-controls">
-        ${field("Entry premium ≤ %","max_entry_premium_pct","use_max_entry_premium",-5,5,0.001)}
+        ${field("Entry premium ≤ %","max_entry_premium_pct","use_max_entry_premium",-5,2,0.001)}
         ${field("Funding ≥ % / 8h","min_funding_8h_pct","use_min_funding_8h",-2,1,0.0001)}
         ${field("Net TP %","take_profit_spread_pct","use_take_profit",0.25,25,0.001)}
         ${field("Exit at funding ≤ %","funding_bleed_exit_8h_pct","use_funding_bleed_exit",-5,0,0.0001)}
         ${field("Lead minutes","funding_exit_lead_min",null,0,480,1)}
         ${field("Immediate ≤ %","funding_exit_immediate_pct",null,-5,0,0.0001)}
         ${field("Cooldown seconds","reentry_cooldown_sec",null,0,3600,1)}
+        ${key === "rotation" ? field("Coin baseline EMA · scans","baseline_scans","use_baseline",1,4320,1) +
+          field("Entry discount ≥ pp","min_discount_pct","use_discount",-5,5,0.001) +
+          field("Net switch advantage ≥ pp","min_rotation_pct","use_rotation",0,10,0.001) +
+          field("Funding adjustment · hours","funding_hours","use_funding_adjustment",1,72,1) : ""}
         ${key === "basket" ? field("Base $","ticket_usd",null,1,500,0.01) +
           field("Weight by past spikes",null,"weight_spikes") +
           field("History must cover funding",null,"use_spike_budget") +
           field("Exit on net funding paid ≥ %","funding_budget_pct","use_funding_budget",0.01,5,0.01) : ""}
         </div>`;
-    }).join("") + `<p class="uab-sub">Funding exits use the lead time before settlement, or the immediate threshold for a severe rate. A zero cooldown disables the wait. The 35% margin safety floor applies to both.</p>
+    }).join("") + `<p class="uab-sub">Funding exits use the lead time before settlement, or the immediate threshold for a severe rate. A zero cooldown disables the wait. The 35% margin safety floor applies to all portfolios. Thresholds marked pp use percentage points.</p>
       <p class="uab-sub">Basket weights rise from 1× toward 2× as past spike counts increase. The history test compares negative funding with the average prior peak less entry premium and fees, capped at the enabled TP and scaled by spikes per eight hours. This estimate is never credited to P&amp;L. The funding cost exit uses net funding paid as a percentage of spot entry value.</p>
-      <button type="button" class="uab-btn accent" data-action="trial-restart">Start new paired trial</button>
-      <span class="uab-sub">Unlock to replace both trial histories. The standalone tracker continues unchanged.</span>
+      <button type="button" class="uab-btn accent" data-action="trial-restart">Start new comparison</button>
+      <span class="uab-sub">Unlock to replace all three trial histories. The standalone tracker continues unchanged.</span>
       <div id="uabTrialMessage" role="status" class="uab-carry-msg"></div>`;
   }
 
@@ -491,11 +513,13 @@
       root.innerHTML = `
         <div id="upbitArbControlsWrap"></div>
         <section id="carry-comparison" class="uab-panel">
-          <div id="uabTrialTime" class="uab-sub">Loading the paired paper comparison…</div>
+          <div id="uabTrialTime" class="uab-sub">Loading paper portfolios…</div>
           <div id="uabTrialBody" hidden>
             <div id="uabTrialSummary"></div>
             <details><summary>Four pairs · holdings, exits and entry checks</summary><div data-trial="four"></div></details>
             <details><summary>Broad basket · holdings, exits and entry checks</summary><div data-trial="basket"></div></details>
+            <details><summary>Relative rotation · holdings, switches and entry checks</summary><div data-trial="rotation"></div></details>
+            <details><summary>Four pairs and basket · original P&amp;L history</summary><div id="uabOriginalCurve"></div></details>
             <details><summary>Trial rules and sizing</summary><div id="uabTrialRules"></div></details>
           </div>
         </section>
@@ -625,7 +649,9 @@
         this.openedPremium = true;
         this.premium.host.scrollIntoView({block:"center"});
       }
-      for (const key of ["four", "basket"]) {
+      const history = host.querySelector("#uabOriginalCurve");
+      if (history) history.innerHTML = '<div class="uab-sub">Four pairs in blue · Broad basket in teal · Net USD if closed</div>'+comparisonPlot(t.curve);
+      for (const key of t.rotation ? ["four", "basket", "rotation"] : ["four", "basket"]) {
         const el = host.querySelector(`[data-trial="${key}"]`);
         const offsets = Array.from(el.querySelectorAll(".uab-table-wrap"), n => [n.scrollLeft,n.scrollTop]);
         el.innerHTML = comparisonDetails(t[key],key,t.rules[key]);
@@ -638,12 +664,12 @@
     async restartComparison(button) {
       const wrap = document.getElementById("uabTrialRules");
       const msg = document.getElementById("uabTrialMessage");
-      const rules = {four:{}, basket:{}};
+      const rules = {four:{}, basket:{}, rotation:{}};
       for (const el of wrap.querySelectorAll("input[data-rule]")) {
         if (!el.reportValidity()) return;
         rules[el.dataset.arm][el.dataset.rule] = el.type === "checkbox" ? el.checked : Number(el.value);
       }
-      if (!window.confirm("Replace both paper trial histories with a new $1,000 comparison? The original tracker is unaffected.")) return;
+      if (!window.confirm("Replace all three paper trial histories with $1,000 each? The standalone tracker is unaffected.")) return;
       button.disabled = true;
       msg.textContent = "Starting a new paper trial…";
       const ctrl = new AbortController();

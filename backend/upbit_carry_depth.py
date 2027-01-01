@@ -32,7 +32,7 @@ def _sweep(levels, *, cash=None, quantity=None):
 
 
 class CarryDepth:
-    """Both strategies share the same raw levels. No account state in signal pricing."""
+    """All strategies share the same raw levels. No account state in signal pricing."""
 
     def __init__(self, upbit, futures, spot, load_depth=None):
         self.spot = {}
@@ -47,7 +47,7 @@ class CarryDepth:
         self.load_depth = load_depth
         self.supplemental = {}
 
-    def signal_rows(self, rows, ticket):
+    def signal_rows(self, rows, ticket, *, paired=False):
         """Test the planned ticket, before cash, cooldown or capacity constraints."""
         result = []
         for row in rows:
@@ -55,6 +55,11 @@ class CarryDepth:
             budget = ticket(sym)
             buy = _sweep(self.spot.get(sym, {}).get("ask", ()), cash=budget * row["usdt_mid_krw"])
             if buy:
+                if paired:
+                    sell = _sweep(self.spot[sym]["bid"], quantity=buy[1])
+                    if not sell:
+                        continue
+                    row = dict(row, upbit_vwap_krw=sell[0]/sell[1])
                 result.append(dict(row, upbit_buy_vwap_krw=buy[0]/buy[1], signal_ticket_usd=budget))
         return result
 

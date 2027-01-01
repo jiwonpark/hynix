@@ -315,3 +315,132 @@ def test_hedge_price_slippage_rejects_fill_but_preserves_signal():
     for key in ("basket","four"):
         assert trial.snapshot()[key]["signal_count"] == 1
         assert trial.snapshot()[key]["fills"] == 0
+
+
+def _rotation_universe(**prices):
+    return [dict(_row(up_buy=prices.get(s, 99.8 if s in "ABCD" else 100.0)), symbol=s)
+            for s in "ABCDEFGHIJK"]
+
+
+def test_rotation_migrates_paired_checkpoint_without_restarting_or_backdating(tmp_path):
+    import json
+    from backend.upbit_carry_comparison import CarryComparison
+    path = tmp_path / "trial.json"
+    trial = CarryComparison(path)
+    now = 1_800_000_000_000
+    trial.update(_rotation_universe(), {}, now, {"E": now})
+    old = json.loads(path.read_text())
+    for k in ("ledgers", "stats", "rules"):
+        del old[k]["rotation"]
+    for k in ("offsets", "matched", "rotation_spike_start"):
+        del old[k]
+    path.write_text(json.dumps(old))
+    trial = CarryComparison(path)
+    trial.update(_rotation_universe(), {}, now+20_000, {"E": now})
+    snap = trial.snapshot()
+    assert snap["ok"]
+    assert snap["four"]["started_at_ms"] == snap["basket"]["started_at_ms"] == now
+    assert snap["four"]["scans"] == snap["basket"]["scans"] == 2
+    assert snap["rotation"]["scans"] == 1
+    assert snap["rotation"]["started_at_ms"] == now+20_000
+    assert snap["rotation"]["accounts"]["combined"]["start_usd"] == 1000
+    assert snap["rotation"]["spike_count"] == 0 and snap["spike_count"] == 1
+    assert snap["rotation"]["fills"] == 4
+    assert snap["matched"]["changes"] == {"four": 0, "basket": 0, "rotation": snap["rotation"]["net_if_closed_usd"]}
+    assert snap["matched"]["curve"][0] == [now+20_000, 0, 0, 0]
+    assert all(p["entry_ms"] == now for p in snap["four"]["open_positions"])
+    restored = CarryComparison(path)
+    assert restored.offsets == trial.offsets
+    assert restored.matched == trial.matched
+    restored.update(_rotation_universe(), {}, now+40_000)
+    assert restored.snapshot()["rotation"]["started_at_ms"] == now+20_000
+    assert restored.snapshot()["rotation"]["fills"] == 4
+
+
+def test_full_book_rotation_is_funded_and_never_books_the_predicted_advantage(tmp_path):
+    import pytest
+    from backend.upbit_carry_comparison import CarryComparison
+    path = tmp_path / "trial.json"
+    now = 1_800_000_000_000
+    trial = CarryComparison(path)
+    trial.update(_rotation_universe(), {}, now)
+    trial.update(_rotation_universe(A=100.1, E=99.6), {}, now+20_000)
+    result = trial.snapshot()["rotation"]
+    assert {c["symbol"] for c in result["entry_signals"]} == set("BCDE")
+    assert {p["symbol"] for p in result["open_positions"]} == set("BCDE")
+    assert result["switch_count"] == result["closed"] == 1
+    close = result["closed_trades"][0]
+    assert close["symbol"] == "A" and close["exit_reason"] == "RELATIVE_ROTATION"
+    assert close["rotation"]["target"] == "E" and close["rotation"]["status"] == "PASS"
+    assert close["rotation"]["value"] == pytest.approx(.302, abs=.001)
+    assert close["net_pnl_usd"] == pytest.approx(125/99.8*.3 - close["fees_usd"], abs=.00011)
+    ledger = trial.books["rotation"]
+    realized = ledger.upbit_realized_pnl_usd + ledger.hedge_realized_pnl_usd
+    assert close["net_pnl_usd"] == round(realized, 4)
+    assert result["accounts"]["combined"]["realized_pnl_usd"] == round(realized, 2)
+    assert result["accounts"]["hedge"]["free_collateral_usd"] >= -1e-8
+    assert result["accounts"]["upbit"]["cash_usd"] >= -1e-8
+    assert trial.snapshot()["four"]["closed"] == 0
+    assert trial.snapshot()["basket"]["closed"] == 0
+    again = CarryComparison(path)
+    again.update(_rotation_universe(A=99.55,E=100.1), {}, now+40_000)
+    # Cooldown prevents a fill but never hides the signal.
+    assert "A" in {s["symbol"] for s in again.snapshot()["rotation"]["entry_signals"]}
+    assert again.snapshot()["rotation"]["switch_count"] == 1
+    assert again.snapshot()["rotation"]["fills"] == 5
+
+
+def test_rotation_respects_fees_funding_switches_and_earlier_tp():
+    from backend.upbit_carry_comparison import CarryComparison, trial_rules
+    import pytest
+    now = 1_800_000_000_000
+    def simulate(changes, mark=100.1, funding=.25):
+        t = CarryComparison()
+        t._new({"rotation": changes})
+        t.update(_rotation_universe(), {}, now)
+        rows = _rotation_universe(A=mark, E=99.6)
+        rows[0]["bn_funding_8h_pct"] = funding
+        t.update(rows, {}, now+20_000)
+        return t.snapshot()["rotation"]
+    def check(a):
+        return next(p["rotation"] for p in a["open_positions"] if p["symbol"] == "A")
+    assert check(simulate({}))["status"] == "WAITING"
+    assert check(simulate({}))["funding_cost_pct"] == .25
+    assert check(simulate({"use_rotation": False}))["status"] == "OFF"
+    assert simulate({"use_funding_adjustment": False})["switch_count"] == 1
+    assert simulate({"funding_hours": 2})["switch_count"] == 1
+    assert simulate({"min_rotation_pct": .35}, funding=0)["switch_count"] == 0
+    assert simulate({"min_discount_pct": .5})["fills"] == 0
+    assert simulate({"use_discount": False, "min_discount_pct": .5})["fills"] >= 4
+    assert simulate({"use_baseline": False}, funding=0)["closed_trades"][0]["rotation"]["value"] == pytest.approx(.30, abs=.001)
+    tp = simulate({}, 101)
+    assert tp["closed_trades"][0]["exit_reason"] == "TAKE_PROFIT" and tp["switch_count"] == 0
+    for invalid in ({"baseline_scans":1.5},{"min_rotation_pct":-1},{"use_discount":1},{"funding_hours":0}):
+        with pytest.raises(ValueError):
+            trial_rules("rotation", invalid)
+
+
+def test_rotation_rejects_thin_depth_without_selling_and_requires_fresh_exit():
+    from backend.upbit_carry_comparison import CarryComparison
+    from backend.upbit_carry_depth import CarryDepth
+    now = 1_800_000_000_000
+    t = CarryComparison()
+    t.update(_rotation_universe(), {}, now)
+    rows = _rotation_universe(A=100.1, E=99.6)
+    spot = {r["symbol"]: [dict(ask_price=r["upbit_buy_vwap_krw"], ask_size=100,
+                               bid_price=r["upbit_vwap_krw"], bid_size=100)] for r in rows}
+    hedge = {s: dict(bidPrice=100, askPrice=100, bidQty=100, askQty=100) for s in spot}
+    hedge["E"]["bidQty"] = .01
+    t.update(rows, {}, now+20_000, depth=CarryDepth(spot, hedge, {}))
+    a = t.snapshot()["rotation"]
+    assert a["closed"] == 0 and a["fills"] == 4
+    assert "E" in {c["symbol"] for c in a["entry_signals"]}
+    hedge["E"]["bidQty"] = 100
+    hedge["A"]["askQty"] = 0
+    t.update(rows, {}, now+40_000, depth=CarryDepth(spot, hedge, {}))
+    assert t.snapshot()["rotation"]["stale_symbols"] == ["A"]
+    assert t.snapshot()["matched"]["changes"]["rotation"] is None
+    assert not t.snapshot()["rotation"]["closed"]
+    hedge["A"]["askQty"] = 100
+    t.update(rows, {}, now+60_000, depth=CarryDepth(spot, hedge, {}))
+    assert t.snapshot()["rotation"]["switch_count"] == 1

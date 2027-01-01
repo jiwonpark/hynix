@@ -121,6 +121,7 @@ const arm = {
 const now = Date.now();
 const trial = {
   started_at_ms: now-5000, last_eval_ms:now, last_eval_kst:"TEST KST", ok:true,
+  quoted_books:20,expected_books:21,eligible_books:19,spike_premium_pct:0.5,
   net_difference_usd:0.35, spike_count:0, scans:2, rules:{four:{},basket:{ticket_usd:10}},
   four:{...arm,net_if_closed_usd:-0.50}, basket:{...arm,net_if_closed_usd:-0.15,exit_pricing:{fixed_net_usd:-0.165,delta_usd:0.015}},
   curve:[[now-5000,0,0],[now,-0.50,-0.15]],
@@ -144,5 +145,26 @@ assert.strictEqual(trialNodes["#uabTrialRules"].innerHTML,"editing");
 tab.streamError = "timeout";
 tab.renderComparison();
 assert.ok(trialNodes["#uabTrialTime"].textContent.includes("timeout"));
+tab.streamError = "";
+trialNodes['[data-trial="rotation"]'] = {querySelectorAll:()=>[]};
+trialNodes["#uabOriginalCurve"] = {};
+trial.started_at_ms++;
+trial.last_eval_ms++;
+trial.basket.stale_symbols = [];
+trial.rotation = {...arm, started_at_kst:"ROTATION KST",net_if_closed_usd:-0.32,
+  scans:1, switch_count:0, spike_count:0, median_pct:0.1,
+  candidates:[{symbol:"ETH", entry_premium_pct:-.1, signal_ticket_usd:125,
+    conditions:{discount:{value:.2,status:"PASS",threshold:.05}}}]};
+trial.rules.rotation = {min_rotation_pct:0.15, use_rotation:true,min_discount_pct:.05};
+trial.matched = {started_at_kst:"NEW KST", changes:{four:-.7,basket:-.52,rotation:-.32},
+  curve:[[now-100,0,0,0],[now,-.7,-.52,-.32]]};
+tab.renderComparison();
+assert.match(trialNodes["#uabTrialSummary"].innerHTML,/Rotation leads by \$0.20/);
+assert.match(trialNodes["#uabTrialSummary"].innerHTML,/Same period from NEW KST/);
+assert.equal(trialNodes["#uabTrialSummary"].innerHTML.match(/<polyline/g).length,3);
+assert.equal(trialNodes["#uabOriginalCurve"].innerHTML.match(/<polyline/g).length,2);
+assert.match(trialNodes["#uabTrialRules"].innerHTML,/data-arm="rotation" data-rule="use_rotation" checked/);
+assert.match(trialNodes['[data-trial="rotation"]'].innerHTML,/Discount ≥ 0.05 pp: PASS/);
+assert.doesNotMatch(trialNodes["#uabTrialSummary"].innerHTML,/NaN|undefined/);
 delete global.document;
 console.log("test_upbit_arb_tab.js: ALL PASSED");

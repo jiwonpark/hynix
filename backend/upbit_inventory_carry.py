@@ -630,6 +630,93 @@ class InventoryCarryTracker:
         candidates = evaluate_carry_candidates(rows, insights, self.config)
         self.process_candidates(candidates, now_ms)
 
+    def _plan_entry(self, cand, now_ms, depth, target, minimum, spot_cash, hedge_cash):
+        """Price both legs before changing either wallet, including a possible replacement."""
+        cur_bucket = _funding_bucket(now_ms)
+        sym = cand["symbol"]
+        venue = cand["hedge_venue"]
+        perp_fee_bps = 0.0 if venue == "LIGHTER_0BP" else self.config.binance_fut_fee_bps
+        up_fee_rate = self.config.upbit_spot_fee_bps / 10_000.0
+        perp_fee_rate = perp_fee_bps / 10_000.0
+        lev = self.config.hedge_leverage
+
+        avail_upbit = spot_cash / (1.0 + up_fee_rate)
+        if depth is not None:
+            budget = min(target, avail_upbit)
+            if budget < minimum:
+                return None
+            limit = hedge_cash / (1 / lev + perp_fee_rate)
+            fill = depth.fill_quote(cand, budget, limit)
+            if not fill or fill["fill_usd"] < minimum:
+                return None
+            # A deeper hedge bid may invalidate an otherwise valid signal.
+            if self.config.use_max_entry_premium and fill["entry_premium_pct"] > self.config.max_entry_premium_pct + 1e-10:
+                return None
+            if cand.get("max_funded_premium_pct") is not None and fill["entry_premium_pct"] > cand["max_funded_premium_pct"]:
+                return None
+            cand = fill
+            slot_notional = fill["fill_usd"]
+            qty = fill["fill_qty"]
+        else:
+            ratio = float(cand["perp_bid_usd"]) / float(cand["up_buy_usd"])
+            avail_hedge = hedge_cash / (ratio * (1 / lev + perp_fee_rate))
+            slot_notional = min(target, avail_upbit, avail_hedge)
+            if slot_notional < minimum:
+                return None
+            qty = slot_notional / float(cand["up_buy_usd"])
+        short_entry_notional = qty * float(cand["perp_bid_usd"])
+        margin_locked = short_entry_notional / lev
+        upbit_entry_fee = slot_notional * up_fee_rate
+        hedge_entry_fee = short_entry_notional * perp_fee_rate
+
+        if cand.get("discount_ceiling") is not None and cand["entry_premium_pct"] > cand["discount_ceiling"] + 1e-10:
+            return None
+        position = {
+            "symbol": sym,
+            "hedge_venue": venue,
+            "perp_source": cand["perp_source"],
+            "entry_ms": now_ms,
+            "entry_kst": _format_kst(now_ms),
+            "notional_usd": round(slot_notional, 6),
+            "qty": qty,
+            "margin_locked_usd": round(margin_locked, 6),
+            "hedge_leverage": lev,
+            "entry_upbit_krw": float(cand["up_buy_krw"]),
+            "entry_upbit_usd": float(cand["up_buy_usd"]),
+            "entry_perp_bid_usd": float(cand["perp_bid_usd"]),
+            "entry_usdt_mid_krw": float(cand["usdt_mid_krw"]),
+            "entry_premium_pct": float(cand["entry_premium_pct"]),
+            "entry_funding_8h_pct": cand["bn_funding_8h_pct"],
+            "upbit_fee_bps": self.config.upbit_spot_fee_bps,
+            "perp_fee_bps": perp_fee_bps,
+            "upbit_entry_fee_usd": upbit_entry_fee,
+            "hedge_entry_fee_usd": hedge_entry_fee,
+            "entry_fees_usd": upbit_entry_fee + hedge_entry_fee,
+            "funding_usd": 0.0,
+            "funding_events": 0,
+            "last_funding_bucket": cur_bucket,
+            "last_upbit_sell_usd": float(cand["up_sell_usd"]),
+            "last_perp_ask_usd": float(cand["perp_ask_usd"]),
+            "last_usdt_mid_krw": float(cand["usdt_mid_krw"]),
+            "last_funding_8h_pct": cand["bn_funding_8h_pct"],
+            "last_seen_ms": now_ms,
+        }
+        # Wallet debits retain full precision even though the saved position rounds notionals.
+        return cand, position, slot_notional, margin_locked
+
+    def _open_planned(self, plan):
+        cand, pos, slot_notional, margin_locked = plan
+        sym = pos["symbol"]
+        upbit_entry_fee = pos["upbit_entry_fee_usd"]
+        hedge_entry_fee = pos["hedge_entry_fee_usd"]
+        self.upbit_cash_usd -= (slot_notional + upbit_entry_fee)
+        self.upbit_fees_usd += upbit_entry_fee
+        self.hedge_cash_usd -= (margin_locked + hedge_entry_fee)
+        self.hedge_fees_usd += hedge_entry_fee
+
+        self.last_marks[sym] = cand
+        self.open_positions[sym] = pos
+
     def process_candidates(
         self,
         candidates: List[Dict[str, Any]],
@@ -639,6 +726,7 @@ class InventoryCarryTracker:
         basket_ticket_usd: Optional[float] = None,
         funding_budget_pct: Optional[float] = None,
         depth=None,
+        rotation=None,
     ) -> None:
         """Apply execution limits only after evaluating every entry signal.
 
@@ -733,6 +821,11 @@ class InventoryCarryTracker:
                 self._close_position_locked(sym, mtm, reason, now_ms)
                 dirty = True
 
+            # Only a full rotation book can replace a pair. Standard exits have priority.
+            if rotation is not None and len(self.open_positions) == self.config.max_positions:
+                if rotation.switch(self, candidates, now_ms, depth):
+                    dirty = True
+
             # 3. Open new hedged carry positions up to max_positions from ranked entry signals
             slots_free = self.config.max_positions - len(self.open_positions)
             allocations = None
@@ -756,79 +849,12 @@ class InventoryCarryTracker:
                     if now_ms < int(self._cooldown_until_ms.get(sym) or 0):
                         continue
 
-                    venue = cand["hedge_venue"]
-                    perp_fee_bps = 0.0 if venue == "LIGHTER_0BP" else self.config.binance_fut_fee_bps
-                    up_fee_rate = self.config.upbit_spot_fee_bps / 10_000.0
-                    perp_fee_rate = perp_fee_bps / 10_000.0
-                    lev = self.config.hedge_leverage
-
-                    avail_upbit = self.upbit_cash_usd / (1.0 + up_fee_rate)
                     target = target_slot_usd if allocations is None else allocations.get(sym, 0.0)
-                    minimum = 25.0 if allocations is None else 0.01
-                    if depth is not None:
-                        budget = min(target, avail_upbit)
-                        if budget < minimum:
-                            continue
-                        limit = self.hedge_cash_usd / (1 / lev + perp_fee_rate)
-                        fill = depth.fill_quote(cand, budget, limit)
-                        if not fill or fill["fill_usd"] < minimum:
-                            continue
-                        # A deeper hedge bid may invalidate an otherwise valid signal.
-                        if self.config.use_max_entry_premium and fill["entry_premium_pct"] > self.config.max_entry_premium_pct + 1e-10:
-                            continue
-                        if cand.get("max_funded_premium_pct") is not None and fill["entry_premium_pct"] > cand["max_funded_premium_pct"]:
-                            continue
-                        cand = fill
-                        slot_notional = fill["fill_usd"]
-                        qty = fill["fill_qty"]
-                        cand_by_sym[sym] = fill
-                    else:
-                        ratio = float(cand["perp_bid_usd"]) / float(cand["up_buy_usd"])
-                        avail_hedge = self.hedge_cash_usd / (ratio * (1 / lev + perp_fee_rate))
-                        slot_notional = min(target, avail_upbit, avail_hedge)
-                        if slot_notional < minimum:
-                            continue
-                        qty = slot_notional / float(cand["up_buy_usd"])
-                    short_entry_notional = qty * float(cand["perp_bid_usd"])
-                    margin_locked = short_entry_notional / lev
-                    upbit_entry_fee = slot_notional * up_fee_rate
-                    hedge_entry_fee = short_entry_notional * perp_fee_rate
-
-                    self.upbit_cash_usd -= (slot_notional + upbit_entry_fee)
-                    self.upbit_fees_usd += upbit_entry_fee
-                    self.hedge_cash_usd -= (margin_locked + hedge_entry_fee)
-                    self.hedge_fees_usd += hedge_entry_fee
-
-                    self.open_positions[sym] = {
-                        "symbol": sym,
-                        "hedge_venue": venue,
-                        "perp_source": cand["perp_source"],
-                        "entry_ms": now_ms,
-                        "entry_kst": _format_kst(now_ms),
-                        "notional_usd": round(slot_notional, 6),
-                        "qty": qty,
-                        "margin_locked_usd": round(margin_locked, 6),
-                        "hedge_leverage": lev,
-                        "entry_upbit_krw": float(cand["up_buy_krw"]),
-                        "entry_upbit_usd": float(cand["up_buy_usd"]),
-                        "entry_perp_bid_usd": float(cand["perp_bid_usd"]),
-                        "entry_usdt_mid_krw": float(cand["usdt_mid_krw"]),
-                        "entry_premium_pct": float(cand["entry_premium_pct"]),
-                        "entry_funding_8h_pct": cand["bn_funding_8h_pct"],
-                        "upbit_fee_bps": self.config.upbit_spot_fee_bps,
-                        "perp_fee_bps": perp_fee_bps,
-                        "upbit_entry_fee_usd": upbit_entry_fee,
-                        "hedge_entry_fee_usd": hedge_entry_fee,
-                        "entry_fees_usd": upbit_entry_fee + hedge_entry_fee,
-                        "funding_usd": 0.0,
-                        "funding_events": 0,
-                        "last_funding_bucket": cur_bucket,
-                        "last_upbit_sell_usd": float(cand["up_sell_usd"]),
-                        "last_perp_ask_usd": float(cand["perp_ask_usd"]),
-                        "last_usdt_mid_krw": float(cand["usdt_mid_krw"]),
-                        "last_funding_8h_pct": cand["bn_funding_8h_pct"],
-                        "last_seen_ms": now_ms,
-                    }
+                    plan = self._plan_entry(cand, now_ms, depth, target, 25.0 if allocations is None else 0.01,
+                                            self.upbit_cash_usd, self.hedge_cash_usd)
+                    if plan is None:
+                        continue
+                    self._open_planned(plan)
                     slots_free -= 1
                     dirty = True
 

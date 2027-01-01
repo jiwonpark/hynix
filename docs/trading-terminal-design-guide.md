@@ -1599,3 +1599,35 @@ counts separately from simulated fills, realized P&L and open positions.
 ```sh
 python3 -m research.stream_rl.replay_encoders "$work" "$work/cache" "$work/native_sequence.so" "$work/encoder-replay.json"
 ```
+
+## Kimchi Squeeze paper portfolios
+
+Four pairs, Broad basket and Relative rotation run on the same spot and hedge
+scans with independent $500 spot and $500 hedge wallets. The comparison is
+paper-only. It has no exchange order or account access. Starting a new comparison
+requires terminal authentication and replaces all three histories. Upgrading a
+two-portfolio checkpoint starts only Rotation, on its first new scan. Preserve the
+standalone tracker, earlier trades, active spikes and the earlier two-way curve.
+
+Show lifetime metrics with their own start times. For the common chart subtract
+each existing book's net liquidation P&L on the first jointly priced scan. A book
+that starts on that scan uses its pre-fill zero, so entry costs appear immediately.
+If any held quote is stale, withhold the comparison until all books are priced.
+
+Rotation uses the median of eligible coin premium midpoints for a $125 ticket.
+Add the prior EMA of the coin's deviation from that median, initialized at zero
+and reset on a change of quote source or after 24 hours without a quote. Subtract
+the buy premium to get the discount. Rank qualified coins by discount less estimated
+round-trip fees. Every scan publishes all matches before wallet and slot checks.
+
+After regular exits, a full rotation book can switch one pair per scan. Reprice
+the outgoing quantity and the incoming funded size on both books before closing.
+The switch estimate in percentage points is the old sell premium less the new buy
+premium, adjusted for their baseline difference, both pairs' switching fees and
+any adverse funding difference over the configured hours. Only executed paper
+fills, fees and settled funding enter P&L. A switch can realize a loss.
+
+The 24-hour premium archive uses $1,000 reference quotes. The API keeps the
+original sell points and provides a parallel `buys` array of [hedge, spot] values
+at the same scan times. Missing sides and scans before the upgrade remain null.
+These snapshots do not reconstruct full depth or the portfolio's actual fills.

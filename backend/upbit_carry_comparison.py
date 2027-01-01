@@ -1,4 +1,4 @@
-"""Paired, forward-only Inventory Carry paper experiment. No exchange clients."""
+"""Forward-only Inventory Carry paper portfolios. No exchange clients."""
 from __future__ import annotations
 
 import json
@@ -15,9 +15,10 @@ from .upbit_inventory_carry import (
     InventoryCarryConfig, InventoryCarryTracker, PASS, WAITING, OFF,
     _extract_two_way_quotes, _format_kst, evaluate_carry_candidates,
 )
+from .upbit_relative_rotation import DEFAULTS as ROTATION_DEFAULTS, RotationScan
 
 log = logging.getLogger("skhynix-daemon")
-ARMS = ("four", "basket")
+ARMS = ("four", "basket", "rotation")
 # Measurement only, never gates an entry or exit.
 SPIKE_PREMIUM_PCT = 0.50
 RULE_KEYS = (
@@ -39,6 +40,8 @@ def trial_rules(key, edits):
     rules = {k: defaults[k] for k in RULE_KEYS}
     if key == "basket":
         rules.update(BASKET_DEFAULTS)
+    if key == "rotation":
+        rules.update(ROTATION_DEFAULTS)
     if not isinstance(edits, dict) or set(edits) - rules.keys():
         raise ValueError("Unknown trial settings")
     for k, v in edits.items():
@@ -54,6 +57,12 @@ def trial_rules(key, edits):
             raise ValueError(f"Invalid range or precision for {k}")
     if key == "basket" and not (1 <= rules["ticket_usd"] <= 500 and 0.01 <= rules["funding_budget_pct"] <= 5):
         raise ValueError("Invalid ticket or funding budget")
+    if key == "rotation":
+        for name, lo, hi, precision in (("baseline_scans", 1, 4320, 0), ("funding_hours", 1, 72, 0),
+                                        ("min_discount_pct", -5, 5, 3), ("min_rotation_pct", 0, 10, 3)):
+            n = rules[name]
+            if not lo <= n <= hi or n != round(n, precision):
+                raise ValueError(f"Invalid range or precision for {name}")
     return rules
 
 
@@ -100,7 +109,7 @@ def _metrics():
 
 
 class CarryComparison:
-    """Two synchronized portfolios, stored together, independent of the original tracker."""
+    """Three synchronized portfolios, stored together, independent of the standalone tracker."""
 
     def __init__(self, path: Optional[Path] = None):
         self.path = path
@@ -111,12 +120,21 @@ class CarryComparison:
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 self._new(data["rules"])
-                self.stats = data["stats"]
+                legacy = set(data["ledgers"]) == {"four", "basket"} and "rotation" not in data["rules"]
+                self.stats.update(data["stats"])
+                if not legacy:
+                    self.offsets = data["offsets"]
+                    self.matched = data["matched"]
+                    self.rotation_spike_start = data["rotation_spike_start"]
                 self.active = data["active"]
                 self.spikes = data["spikes"]
                 self.curve = data["curve"]
                 self.last_ms = data["last_ms"]
                 for key, book in self.books.items():
+                    if legacy and key == "rotation":
+                        continue  # First new scan starts only this ledger.
+                    if key not in data["stats"] or key not in data["rules"]:
+                        raise ValueError("Incomplete carry checkpoint")
                     book.restore_state(data["ledgers"][key])
                     if book.last_eval_ms != self.last_ms or book.config != InventoryCarryConfig.from_dict(self.rules[key]):
                         raise ValueError("Mismatched carry checkpoint")
@@ -124,13 +142,16 @@ class CarryComparison:
                     raise ValueError("Mismatched start")
             except Exception:
                 self.error = "Comparison checkpoint unavailable. Original paper tracker unaffected."
-                log.exception("Unable to restore paired carry ledgers")
+                log.exception("Unable to restore carry ledgers")
 
     def _new(self, settings):
         rules = {k: trial_rules(k, settings.get(k, {})) for k in ARMS}
         self.rules = rules
         self.books = {k: InventoryCarryTracker(storage_path=None) for k in ARMS}
         self.stats = {k: _metrics() for k in ARMS}
+        self.offsets = {}
+        self.matched = None
+        self.rotation_spike_start = 0
         self.active = {}
         self.spikes = 0
         self.curve = []
@@ -143,6 +164,7 @@ class CarryComparison:
         if not self.path:
             return
         state = dict(rules=self.rules, stats=self.stats, active=self.active, spikes=self.spikes,
+                     offsets=self.offsets, matched=self.matched, rotation_spike_start=self.rotation_spike_start,
                      curve=self.curve, last_ms=self.last_ms,
                      ledgers={k: b.export_state() for k, b in self.books.items()})
         temp = self.path.with_suffix(".tmp")
@@ -155,7 +177,7 @@ class CarryComparison:
             if self.error or not self.current or self.current["started_at_ms"] != expected_start_ms:
                 raise ValueError("Refresh the comparison before starting a new run")
             if not isinstance(settings, dict) or set(settings) != set(ARMS):
-                raise ValueError("Both trial arms are required")
+                raise ValueError("All three paper portfolios are required")
             # Commit the replacement before retiring the current comparison in memory.
             fresh = CarryComparison()
             fresh._new(settings)
@@ -168,7 +190,7 @@ class CarryComparison:
             return set().union(*(book.open_positions for book in self.books.values()))
 
     def snapshot(self):
-        # Only complete two-arm snapshots are published. Serve the last one while
+        # Only complete snapshots are published. Serve the last one while
         # the scanner is gathering deeper quotes instead of blocking the API.
         latest = self.current
         if self.error:
@@ -193,9 +215,12 @@ class CarryComparison:
         quotes = {r["symbol"]: q for r in rows if (q := quoted(r))}
         universe = [r for r in rows if r["symbol"] in quotes]
         marks = {r["symbol"]: q for r in extra_rows if (q := quoted(r))}
-        if not self.last_ms:
-            for book in self.books.values():
+        for key, book in self.books.items():
+            if not book.last_eval_ms:
                 book.reset(now_ms=now_ms)
+                if key == "rotation":
+                    self.rotation_spike_start = self.spikes
+        if not self.last_ms:
             self.curve = [[now_ms, 0, 0]]
         cfg = self.books["four"].config
         ticket = min(cfg.upbit_capital_usd, cfg.hedge_capital_usd * cfg.hedge_leverage) / cfg.max_positions
@@ -213,18 +238,32 @@ class CarryComparison:
         results = {}
         for key, book in self.books.items():
             rules = self.rules[key]
-            candidates = (basket_candidates(universe, insights, book.config, rules, history, depth) if key == "basket"
-                          else control)
+            rotation = None
+            if key == "rotation":
+                rotation = RotationScan(rules, self.offsets)
+                paired = (depth.signal_rows(universe, lambda sym: ticket, paired=True)
+                          if depth is not None else universe)
+                candidates = rotation.rank(paired, insights, book.config, now_ms)
+            elif key == "basket":
+                candidates = basket_candidates(universe, insights, book.config, rules, history, depth)
+            else:
+                candidates = control
             if depth is None:
                 for c in candidates:
                     c.update(quotes[c["symbol"]])
             budget = rules.get("funding_budget_pct") if rules.get("use_funding_budget") else None
             book.process_candidates(candidates, now_ms, exit_marks=reference, depth=depth,
-                                    basket_ticket_usd=rules.get("ticket_usd"), funding_budget_pct=budget)
+                                    basket_ticket_usd=rules.get("ticket_usd"), funding_budget_pct=budget,
+                                    rotation=rotation)
             results[key] = self._result(key, book, candidates, reference, budget, now_ms, depth is not None)
+            if rotation:
+                results[key]["median_pct"] = rotation.market
+                results[key]["switch_count"] = self.stats[key].get("switches", 0)
+                for p in results[key]["open_positions"]:
+                    p["rotation"] = rotation.check(p["symbol"])
 
         self.last_ms = now_ms
-        four, basket = (results[k] for k in ARMS)
+        four, basket = results["four"], results["basket"]
         valid = not (four["stale_symbols"] or basket["stale_symbols"])
         point = [now_ms, four["net_if_closed_usd"], basket["net_if_closed_usd"]]
         if valid and (len(self.curve) == 1 or now_ms - self.curve[-1][0] >= 300_000):
@@ -234,14 +273,34 @@ class CarryComparison:
         if valid and point != curve[-1]:
             curve.append(point)
         start = self.books["four"].started_at_ms
+        matched = self._matched_result(results, now_ms)
         self.current = dict(
             ok=True, paper_only=True, started_at_ms=start, started_at_kst=_format_kst(start),
             last_eval_ms=now_ms, last_eval_kst=_format_kst(now_ms), scans=self.books["four"].eval_count,
-            rules=self.rules, spike_count=self.spikes, spike_starts=spike_starts, curve=curve,
+            rules=self.rules, spike_count=self.spikes, spike_starts=spike_starts, curve=curve, matched=matched,
             spike_premium_pct=SPIKE_PREMIUM_PCT, quoted_books=len(quotes), expected_books=expected_books,
             eligible_books=sum(c["all_safeguards_pass"] for c in control),
             net_difference_usd=round(point[2] - point[1], 6) if valid else None, **results,
         )
+
+    def _matched_result(self, results, now_ms):
+        """Compare changes from a common clock without restarting the two existing ledgers."""
+        priced = all(not a["stale_symbols"] for a in results.values())
+        values = [results[k]["net_if_closed_usd"] for k in ARMS]
+        if self.matched is None:
+            if not priced:
+                return None
+            base = [0 if self.books[k].eval_count == 1 else v for k, v in zip(ARMS, values)]
+            self.matched = dict(start=now_ms, base=base, curve=[[now_ms, 0, 0, 0]])
+        state = self.matched
+        curve = state["curve"]
+        changes = [round(v-b, 6) for v, b in zip(values, state["base"])] if priced else [None]*3
+        point = [now_ms, *changes]
+        if priced and (len(curve) == 1 or now_ms - curve[-1][0] >= 300_000):
+            curve.append(point)
+            del curve[:-288]
+        return dict(started_at_kst=_format_kst(state["start"]), started_at_ms=state["start"],
+                    changes=dict(zip(ARMS, changes)), curve=curve + ([point] if priced and point != curve[-1] else []))
 
     def _observe_spikes(self, active_spikes):
         # A spike is covered only by an existing position at its first qualifying scan.
@@ -266,6 +325,8 @@ class CarryComparison:
             if trade["exit_ms"] != now_ms:
                 break
             m["closed"] += 1
+            if trade["exit_reason"] == "RELATIVE_ROTATION":
+                m["switches"] = m.get("switches", 0) + 1
             m["wins"] += int(trade["net_pnl_usd"] > 0)
             event = self.active.get(trade["symbol"], {})
             if trade["exit_reason"] == "TAKE_PROFIT" and event.get(key) == trade["entry_ms"]:
@@ -308,6 +369,8 @@ class CarryComparison:
         combined.update(closed_trades_count=m["closed"], entry_signals_count=m["signals"],
                         win_rate_pct=round(100*m["wins"]/m["closed"], 1) if m["closed"] else None)
         return dict(
+            started_at_ms=book.started_at_ms, started_at_kst=_format_kst(book.started_at_ms), scans=book.eval_count,
+            spike_count=self.spikes - (self.rotation_spike_start if key == "rotation" else 0),
             net_if_closed_usd=net, accounts=snapshot["accounts"], open_positions=positions,
             exit_pricing=None if stale or not sized else {
                 "fixed_net_usd": round(net - spot_delta - hedge_delta, 6),

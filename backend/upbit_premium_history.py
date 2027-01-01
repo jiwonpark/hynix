@@ -18,10 +18,12 @@ DAY_MS = 86_400_000
 # Slot indices are append-only, so old rows never shift when listings change.
 # A zero-filled slot is a missing observation, not 0% premium.
 CELL = struct.Struct("<ffB")
+BUY = struct.Struct("<ff")
 SOURCES = ("", "BINANCE_FUT_BOOK", "LIGHTER_0BP (BN fut proxy)", "LIGHTER_SPOT_PROXY", "SPOT_ONLY")
 START = 8
-MAX_BYTES = 16 * 1024 * 1024
-RESERVE = 64 * 1024 * 1024
+# Allow one 8 KiB page per 20-second scan plus indexes and listing growth.
+MAX_BYTES = 48 * 1024 * 1024
+RESERVE = 512 * 1024 * 1024
 
 
 def observations(rows, trial, timestamp):
@@ -43,7 +45,19 @@ def observations(rows, trial, timestamp):
         source = SOURCES.index(quote["perp_source"]) if quote else SOURCES.index("SPOT_ONLY")
         if symbol in starts:
             source |= START
-        yield symbol, (quote["exit_premium_pct"] if quote else 0, spot, source)
+        buy = row.get("upbit_buy_vwap_krw")
+        bid = row.get("binance_bid_usd")
+        complete = (row.get("upbit_buy_sufficient", True) and buy and math.isfinite(buy) and buy > 0)
+        buy_spot = (buy / fx / bid - 1) * 100 if complete and bid and math.isfinite(bid) and bid > 0 else math.nan
+        buy_hedge = quote["entry_premium_pct"] if complete and quote else math.nan
+        yield symbol, (quote["exit_premium_pct"] if quote else 0, spot, source, buy_hedge, buy_spot)
+
+
+def decode_buy(cell):
+    # SQL NULL means a scan recorded before buy-side collection began.
+    if not cell or len(cell) != BUY.size:
+        return [None, None]
+    return [round(x, 6) if math.isfinite(x) else None for x in BUY.unpack(cell)]
 
 
 def decode(cell):
@@ -74,15 +88,19 @@ class PremiumHistory:
                 db.execute(f"PRAGMA max_page_count={MAX_BYTES // page_size}")
                 db.execute("CREATE TABLE IF NOT EXISTS markets (symbol TEXT PRIMARY KEY, slot INTEGER UNIQUE)")
                 db.execute("CREATE TABLE IF NOT EXISTS scans (ts INTEGER PRIMARY KEY, data BLOB NOT NULL)")
+                if not any(c[1] == "buys" for c in db.execute("PRAGMA table_info(scans)")):
+                    db.execute("ALTER TABLE scans ADD COLUMN buys BLOB")
                 db.execute("DELETE FROM scans WHERE ts < ?", (timestamp - DAY_MS,))
                 slots = dict(db.execute("SELECT symbol, slot FROM markets"))
                 for sym in sorted(values.keys() - slots.keys()):
                     slots[sym] = len(slots)
                     db.execute("INSERT INTO markets VALUES (?, ?)", (sym, slots[sym]))
                 data = bytearray(len(slots) * CELL.size)
+                buys = bytearray(BUY.pack(math.nan, math.nan) * len(slots))
                 for sym, sample in values.items():
-                    CELL.pack_into(data, slots[sym] * CELL.size, *sample)
-                db.execute("INSERT OR IGNORE INTO scans VALUES (?, ?)", (timestamp, data))
+                    CELL.pack_into(data, slots[sym] * CELL.size, *sample[:3])
+                    BUY.pack_into(buys, slots[sym] * BUY.size, *sample[3:])
+                db.execute("INSERT OR IGNORE INTO scans (ts,data,buys) VALUES (?, ?, ?)", (timestamp, data, buys))
             self.error = ""
         except Exception:
             if not self.error:
@@ -97,27 +115,33 @@ class PremiumHistory:
             with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
                 db.execute("BEGIN")
                 slots = dict(db.execute("SELECT symbol, slot FROM markets"))
-                recent = list(db.execute("SELECT ts, data FROM scans WHERE ts >= ? ORDER BY ts DESC LIMIT 30",
+                column = "buys" if any(c[1] == "buys" for c in db.execute("PRAGMA table_info(scans)")) else "NULL"
+                recent = list(db.execute(f"SELECT ts, data, {column} FROM scans WHERE ts >= ? ORDER BY ts DESC LIMIT 30",
                                          (now - DAY_MS,)))[::-1]
                 if not recent or not slots:
                     return {"ok": False, "error": self.error or "No premiums recorded in the last 24 hours."}
                 markets = []
                 for sym, slot in slots.items():
                     offset = slot * CELL.size
-                    samples = [decode(data[offset:offset + CELL.size]) for _, data in recent]
+                    samples = [decode(data[offset:offset + CELL.size]) for _, data, _ in recent]
                     carry, spot, source, _ = samples[-1]
+                    buy, buy_spot = decode_buy((recent[-1][2] or b"")[slot * BUY.size:(slot + 1) * BUY.size])
                     markets.append(dict(symbol=sym, carry=carry, spot=spot, source=source,
+                                        buy=buy, buy_spot=buy_spot,
                                         preview=[x[0] if carry is not None else x[1] for x in samples]))
                 markets.sort(key=lambda m: (m["carry"] is None, -(m["carry"] or 0), m["symbol"]))
                 selected = symbol.strip().upper() or markets[0]["symbol"]
                 points = []
+                buys = []
                 if selected in slots:
                     start = now - max(1, min(1440, int(minutes))) * 60_000
-                    for ts, cell in db.execute("SELECT ts, substr(data, ?, ?) FROM scans WHERE ts >= ? ORDER BY ts",
-                                               (slots[selected] * CELL.size + 1, CELL.size, start)):
+                    for ts, cell, entry in db.execute(
+                            f"SELECT ts, substr(data, ?, ?), substr({column}, ?, ?) FROM scans WHERE ts >= ? ORDER BY ts",
+                            (slots[selected] * CELL.size + 1, CELL.size, slots[selected] * BUY.size + 1, BUY.size, start)):
                         points.append([ts, *decode(cell)])
-                return dict(ok=True, symbol=selected, markets=markets, points=points,
-                            preview_ms=[t for t, _ in recent], last_scan_ms=recent[-1][0],
+                        buys.append(decode_buy(entry))
+                return dict(ok=True, symbol=selected, markets=markets, points=points, buys=buys,
+                            preview_ms=[t for t, _, _ in recent], last_scan_ms=recent[-1][0],
                             spike_pct=SPIKE_PREMIUM_PCT, warning=self.error)
         except sqlite3.Error:
             return {"ok": False, "error": "Premium archive unavailable. Retry shortly."}

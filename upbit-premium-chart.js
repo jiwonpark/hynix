@@ -1,7 +1,8 @@
-/* Per-market Upbit sell premium. Time is the scanner timestamp, including gaps. */
+/* Per-market Upbit two-way premiums. Time is the scanner timestamp, including gaps. */
 (function (root) {
   "use strict";
   const BLUE = "#245bce", TEAL = "#008477", GOLD = "#bb650b";
+  const BUY = "#be3158", BUY_SPOT = "#995311";
   const GAP = 65000;
   const windows = [[15,"15m"],[60,"1h"],[360,"6h"],[1440,"24h"]];
   const fmt = v => Number.isFinite(v) ? (v > 0 ? "+" : "") + v.toFixed(3) + "%" : "—";
@@ -12,15 +13,16 @@
     LIGHTER_SPOT_PROXY:"Binance spot · Lighter proxy", SPOT_ONLY:"Binance spot only"
   })[s] || "No current quote";
 
-  function prepare(points) {
-    // [timestamp, carry %, spot %, source, carry spike start, trailing carry MA7]
+  function prepare(points, buys = []) {
+    // Keep historical sell indices intact. Missing buy scans have no synthetic spread.
     const window = [];
     return points.map((p,i) => {
       const prev = points[i-1];
       if (!prev || prev[3] !== p[3] || p[0]-prev[0] > GAP || p[1] == null) window.length = 0;
       if (Number.isFinite(p[1])) window.push(p[1]);
       if (window.length > 7) window.shift();
-      return [...p, window.length === 7 ? window.reduce((x,y)=>x+y,0)/7 : null];
+      return [...p, window.length === 7 ? window.reduce((x,y)=>x+y,0)/7 : null,
+        buys[i]?.[0] ?? null, buys[i]?.[1] ?? null];
     });
   }
 
@@ -32,7 +34,7 @@
     }
     for (const p of points) {
       if (!Number.isFinite(p[column])) { end(); continue; }
-      if (length && (p[0]-last[0] > GAP || (column !== 2 && p[3] !== last[3]))) end();
+      if (length && (p[0]-last[0] > GAP || (![2,7].includes(column) && p[3] !== last[3]))) end();
       path += (length ? "L" : "M") + x(p[0]).toFixed(2) + "," + y(p[column]).toFixed(2);
       last = p;
       length++;
@@ -105,7 +107,7 @@
             <div class="kp-stat"></div><div class="kp-plot"></div><div class="kp-read"></div>
           </div>
         </div>
-        <div class="kp-note">Upbit sell VWAP for the $1,000 reference scan, converted at the KRW/USDT midpoint and compared with the hedge or spot ask. Before fees. Portfolio exits use the quantity held. Orange dots mark new spikes counted by the carry trial. MA7 uses seven consecutive hedge quotes. Mini charts show up to 30 scans. Drag to pan, scroll to zoom, or double-click to reset.</div>`;
+        <div class="kp-note">$1,000 Upbit reference quotes before fees, converted at the KRW/USDT midpoint. Buy uses the Upbit ask VWAP against the hedge or spot bid. Sell uses the bid VWAP against the ask. Missing buys stay blank. Portfolio fills use actual sizes. Orange dots mark new spikes. MA7 uses seven consecutive hedge sell quotes. Mini charts show up to 30 scans. Drag to pan, scroll to zoom, or double-click to reset.</div>`;
       this.q = s=>host.querySelector(s);
       this.list = this.q(".kp-list");
       this.plot = this.q(".kp-plot");
@@ -215,7 +217,7 @@
         const warning=body.warning || (age>GAP || age < -10000 ? "Stale scan" : "");
         this.status(warning,body.last_scan_ms);
         if (!same) {
-          this.points=prepare(body.points);
+          this.points=prepare(body.points, body.buys);
           this.renderMarkets();
           this.draw();
         }
@@ -267,7 +269,8 @@
       if (!this.points || !this.plot.clientWidth) return;
       const total=this.points.length, last=this.points.at(-1);
       this.geometry=null;
-      this.q('[data-kp=selection]').textContent=this.symbol+(last?.[1]!=null?" · Latest hedge ":" · Latest spot ")+fmt(last?.[1]??last?.[2]);
+      this.q('[data-kp=selection]').textContent=this.symbol+(last?.[1]!=null?" · Hedge":" · Spot")+
+        " · Buy "+fmt(last?.[1]!=null?last?.[6]:last?.[7])+" · Sell "+fmt(last?.[1]??last?.[2]);
       this.q(".kp-read").textContent="";
       this.q(".kp-stat").textContent="";
       if (!total || !this.points.some(p=>p[1]!=null || p[2]!=null)) {
@@ -281,7 +284,7 @@
       const width=this.plot.clientWidth, height=this.plot.clientHeight;
       const w=width-80, h=height-48;
       if (w<60) return;
-      const all=visible.flatMap(p=>[p[1],p[2],p[5]]).filter(Number.isFinite);
+      const all=visible.flatMap(p=>[p[1],p[2],p[5],p[6],p[7]]).filter(Number.isFinite);
       const spikes=visible.filter(p=>p[4] && p[1]!=null);
       const cutoff=this.data.spike_pct;
       const hedge=visible.map(p=>p[1]).filter(Number.isFinite);
@@ -289,7 +292,7 @@
       const source=sourceName(last[3]);
       const stats=values.length?`Low ${fmt(Math.min(...values))} · High ${fmt(Math.max(...values))}`:"No quotes";
       this.q(".kp-stat").textContent=this.preview ? "Recent scans only · Waiting for full history and spike markers…" :
-        `${source} · Visible ${hedge.length?"hedge":"spot"} · ${stats} · ${values.length} samples · ${spikes.length} spike starts ≥ ${cutoff.toFixed(2)}%`;
+        `${source} · Visible ${hedge.length?"hedge":"spot"} sells · ${stats} · ${values.length} samples · ${spikes.length} spike starts ≥ ${cutoff.toFixed(2)}%`;
       if (!all.length) {
         this.plot.innerHTML='<div class="kp-empty">No scans in this window. Select Latest to return.</div>';
         return;
@@ -318,6 +321,8 @@
         ${grid}
         ${line(visible,2,x,y,TEAL,1.35)}
         ${line(visible,1,x,y,BLUE,1.6)}
+        ${line(visible,7,x,y,BUY_SPOT,1.15,true)}
+        ${line(visible,6,x,y,BUY,1.5)}
         ${line(visible,5,x,y,"#8754c1",1.25,true)}
         ${markers}
         <g data-kp="cursor" pointer-events="none"></g>
@@ -337,11 +342,12 @@
         p=g.visible.reduce((a,b)=>Math.abs(a[0]-t)<=Math.abs(b[0]-t)?a:b);
         const l=g.x(p[0]);
         cursor.innerHTML=`<line x1="${l}" y1="10" x2="${l}" y2="${g.h+14}" stroke="#64748b" stroke-dasharray="3 3"/>`+
-          [[2,TEAL],[1,BLUE]].map(([j,c])=>p[j]==null?"":`<circle cx="${l}" cy="${g.y(p[j])}" r="3.2" fill="${c}" stroke="white"/>`).join("");
+          [[2,TEAL],[1,BLUE],[7,BUY_SPOT],[6,BUY]].map(([j,c])=>p[j]==null?"":`<circle cx="${l}" cy="${g.y(p[j])}" r="3.2" fill="${c}" stroke="white"/>`).join("");
       }
       this.q(".kp-read").innerHTML=`<span>${kst(p[0])} KST</span>
-        <span style="color:${BLUE}">Hedge ${fmt(p[1])}</span><span style="color:${TEAL}">Spot ${fmt(p[2])}</span>
-        <span style="color:#8754c1">Hedge MA7 ${fmt(p[5])}</span>
+        <span style="color:${BUY}">Buy · Hedge ${fmt(p[6])}</span><span style="color:${BLUE}">Sell · Hedge ${fmt(p[1])}</span>
+        <span style="color:${BUY_SPOT}">Buy · Spot ${fmt(p[7])}</span><span style="color:${TEAL}">Sell · Spot ${fmt(p[2])}</span>
+        <span style="color:#8754c1">Sell MA7 ${fmt(p[5])}</span>
         ${p[4]?'<span style="color:#bb650b">● Spike start</span>':""}
         ${clientX==null||this.preview?"":"<span>"+esc(sourceName(p[3]))+"</span>"}`;
     }

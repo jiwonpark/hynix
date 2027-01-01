@@ -75,3 +75,27 @@ def test_retention_window_and_low_disk_recovery(history, monkeypatch):
         assert "paused" in data["warning"] and data["last_scan_ms"] == NOW+DAY_MS+1
     history.record([market()], {}, NOW+DAY_MS+20)
     assert not history.read(now_ms=NOW+DAY_MS+20)["warning"]
+
+
+def test_buy_archive_migrates_legacy_rows_and_keeps_both_sides_aligned(history):
+    import sqlite3
+    from backend.upbit_premium_history import CELL
+    history.path.parent.mkdir()
+    with sqlite3.connect(history.path) as db:
+        db.execute("CREATE TABLE markets (symbol TEXT PRIMARY KEY, slot INTEGER UNIQUE)")
+        db.execute("INSERT INTO markets VALUES ('ETH', 0)")
+        db.execute("CREATE TABLE scans (ts INTEGER PRIMARY KEY, data BLOB NOT NULL)")
+        db.execute("INSERT INTO scans VALUES (?,?)", (NOW, CELL.pack(1, 0, 1)))
+    assert history.read("ETH", now_ms=NOW)["buys"] == [[None, None]]
+    t = NOW + 20_000
+    history.record([market(), market("AAA", hedge="NONE"), dict(market("BBB"), upbit_buy_sufficient=False)], {}, t)
+    result = history.read("ETH", now_ms=t)
+    assert result["points"][0] == [NOW, 1, 0, "BINANCE_FUT_BOOK", False]
+    assert result["buys"][0] == [None, None]
+    expected = [100*(101.01/99.9-1), 100*(101.01/100.9-1)]
+    assert result["buys"][1] == pytest.approx(expected, abs=1e-6)
+    assert history.read("AAA", now_ms=t)["buys"][1] == [None, result["buys"][1][1]]
+    assert history.read("BBB", now_ms=t)["buys"] == [[None, None], [None, None]]
+    history.record([], {}, t+10_000)
+    assert history.read("ETH", now_ms=t+10_000)["buys"][-1] == [None, None]
+    assert history.read("ETH", now_ms=t+10_000)["points"][-1][1] is None
