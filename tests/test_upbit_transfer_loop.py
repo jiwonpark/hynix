@@ -165,3 +165,23 @@ def test_migrate_resume_compare_and_explicit_reset(tmp_path):
     restored.restart(rules, START)
     assert CarryComparison(path).transfer.rules["ticket_usd"] == 15
     assert restored.transfer.s["scans"] == 0
+
+
+def test_hedge_depth_and_last_priced_curve_across_missing_quotes():
+    t = CarryComparison(with_transfer=True)
+    t.update([], {}, START, transfer_market=market())
+    m = market()
+    m["B"]["future"]["askQty"] = 1
+    def depth(book):
+        return CarryDepth({}, {k:v["future"] for k,v in m.items()}, {}, lambda sym, proxy:book)
+    t.update([], {}, START+MIN, transfer_market=m, depth=depth({"asks":[[10.1,1], [10.2,4]]}))
+    d = t.snapshot()
+    assert not d["transfer"]["stale_symbols"]
+    pos = d["transfer"]["open_positions"][1]
+    assert pos["cover"] == pytest.approx(10.1+3.8*10.2)
+    assert d["matched"]["curve"][-1][0] == START+MIN
+    t.update([], {}, START+2*MIN, transfer_market=m, depth=depth({"asks":[[10,1]]}))
+    missing = t.snapshot()
+    assert missing["transfer"]["stale_symbols"] == ["B"]
+    assert missing["matched"]["changes"]["transfer"] is None
+    assert missing["matched"]["curve"] == d["matched"]["curve"]

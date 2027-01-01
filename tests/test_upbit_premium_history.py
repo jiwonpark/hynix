@@ -99,3 +99,17 @@ def test_buy_archive_migrates_legacy_rows_and_keeps_both_sides_aligned(history):
     history.record([], {}, t+10_000)
     assert history.read("ETH", now_ms=t+10_000)["buys"][-1] == [None, None]
     assert history.read("ETH", now_ms=t+10_000)["points"][-1][1] is None
+
+
+def test_scan_can_commit_during_24h_reader(history):
+    import sqlite3
+    from contextlib import closing
+
+    history.record([market()], {}, NOW)
+    with closing(sqlite3.connect(history.path.as_uri() + "?mode=ro", uri=True)) as reader:
+        reader.execute("BEGIN")
+        assert reader.execute("SELECT count(*) FROM scans").fetchone()[0] == 1
+        history.record([market()], {}, NOW+20_000)
+        assert not history.error
+        assert reader.execute("SELECT count(*) FROM scans").fetchone()[0] == 1
+    assert len(history.read("ETH", now_ms=NOW+20_000)["points"]) == 2

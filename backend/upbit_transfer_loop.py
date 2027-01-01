@@ -266,7 +266,7 @@ class TransferLoop:
                                   entry_kst=_format_kst(now), funding=0., next=0, rate=None,
                                   sale=lot["cost"], cover=lot["margin"], entry_fees=f+g)
 
-    def advance(self, market, history, now, *, allow_stock=True):
+    def advance(self, market, history, now, *, allow_stock=True, depth=None):
         s, r = self.s, self.rules
         pairs, seeds = opportunities(market, history, r)
         signals = [dict(ts_ms=now, outbound=p["out"]["symbol"], inbound=p["in"]["symbol"],
@@ -283,7 +283,15 @@ class TransferLoop:
         positions = s["positions"]
         for sym, p in positions.items():
             q = market.get(sym)
-            mark = _prices(q,p["home"],p["qty"]) if q else None
+            mark = _prices(q, p["home"], p["qty"]) if q else None
+            if not mark and q and depth is not None:
+                # Reuse full depth requested for the held size. Never mix
+                # cached top prices with levels from a newer depth snapshot.
+                sell = _spot(q, p["home"], "bid", p["qty"])
+                hedge = depth._hedge(sym, {"perp_source": "BINANCE_FUT_BOOK"}, p["qty"])
+                cover = _sweep(hedge["ask"], quantity=p["qty"])
+                if sell and cover:
+                    mark = sell, cover[0]
             if mark:
                 p["sale"], p["cover"] = mark
             if p["next"] and p["next"] <= now:

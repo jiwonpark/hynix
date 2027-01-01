@@ -84,6 +84,11 @@ class PremiumHistory:
             values = dict(observations(rows, trial, timestamp))
             with closing(sqlite3.connect(self.path, timeout=0.3)) as db, db:
                 db.execute("PRAGMA page_size=8192")
+                # Long 24h chart reads must not block a new scan at commit.
+                # Keep the WAL small on this space-constrained host.
+                db.execute("PRAGMA journal_mode=WAL").fetchone()
+                db.execute("PRAGMA wal_autocheckpoint=64")
+                db.execute("PRAGMA journal_size_limit=4194304")
                 page_size = db.execute("PRAGMA page_size").fetchone()[0]
                 db.execute(f"PRAGMA max_page_count={MAX_BYTES // page_size}")
                 db.execute("CREATE TABLE IF NOT EXISTS markets (symbol TEXT PRIMARY KEY, slot INTEGER UNIQUE)")

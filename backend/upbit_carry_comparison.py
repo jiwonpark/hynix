@@ -283,7 +283,10 @@ class CarryComparison:
         if depth is not None:
             # Quote planning follows independent signal generation. A holding in
             # another paper portfolio cannot exclude a rotation candidate.
-            positions = (p for book in self.books.values() for p in book.open_positions.values())
+            positions = [p for book in self.books.values() for p in book.open_positions.values()]
+            if self.transfer:
+                positions.extend(dict(symbol=p["symbol"], qty=p["qty"], perp_source="BINANCE_FUT_BOOK")
+                                 for p in self.transfer.s["positions"].values())
             replacements = scan.replacements(ranked, rotation_book, now_ms)
             if hybrid.open_positions:
                 replacements.extend(basket_scan.replacements(basket_ranked, hybrid, now_ms))
@@ -339,7 +342,7 @@ class CarryComparison:
                 trial = TransferLoop(self.transfer.rules, copy.deepcopy(self.transfer.s))
                 ready = all(not results[k]["stale_symbols"] for k in ARMS)
                 market = transfer_market or {}
-                results["transfer"] = trial.advance(market, history, now_ms,
+                results["transfer"] = trial.advance(market, history, now_ms, depth=depth,
                                                      allow_stock=ready or self.five_matched is not None)
                 matched = self._matched_result(results, now_ms, ARMS+("transfer",), self.five_matched)
                 self.transfer = trial
@@ -377,8 +380,13 @@ class CarryComparison:
         if priced and (len(curve) == 1 or now_ms - curve[-1][0] >= 300_000):
             curve.append(point)
             del curve[:-288]
+        # Preserve the latest priced scan between five-minute samples, even
+        # if the next scan is in transit or has insufficient depth.
+        if priced:
+            state["last_priced"] = point
+        last = state.get("last_priced", curve[-1])
         return dict(started_at_kst=_format_kst(state["start"]), started_at_ms=state["start"],
-                    changes=dict(zip(keys, changes)), curve=curve + ([point] if priced and point != curve[-1] else []))
+                    changes=dict(zip(keys, changes)), curve=curve + ([last] if last != curve[-1] else []))
 
     def _observe_spikes(self, active_spikes):
         # A spike is covered only by an existing position at its first qualifying scan.
