@@ -928,14 +928,14 @@ def _http_get_json(url: str, timeout: float = 12.0) -> Any:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _upbit_withdrawal_terms(sym):
+def _upbit_withdrawal_terms(sym, network=None):
     """Authenticated GET only. Do not persist balances, addresses or signed headers."""
     import hashlib
     import uuid
     import jwt
     from .config import config
 
-    query = urllib.parse.urlencode({"currency":sym, "net_type":sym})
+    query = urllib.parse.urlencode({"currency":sym, "net_type":network or sym})
     token = jwt.encode(dict(access_key=config.UPBIT_ACCESS_KEY, nonce=str(uuid.uuid4()),
                             query_hash=hashlib.sha512(query.encode()).hexdigest(), query_hash_alg="SHA512"),
                        config.UPBIT_SECRET_KEY, algorithm="HS512")
@@ -969,7 +969,8 @@ def transfer_market(rows, depth, wallets, coins, terms, premiums):
                      next=int(_finite(premiums.get(sym,{}).get("nextFundingTime"),0)))
         quote["receiving"] = {"in": [], "out": []}
         result[sym] = quote
-        networks = {_canonical_net(w["net_type"]) for w in wallets.get(sym,[])
+        quote["out_networks"] = {}
+        networks = {_canonical_net(w["net_type"]):w["net_type"] for w in wallets.get(sym,[])
                     if w.get("net_type") and w.get("wallet_state")=="working"
                     and w.get("block_state","normal") in ("normal","active","")}
         for net in coins.get(sym, {}).get("networkList",[]):
@@ -986,9 +987,105 @@ def transfer_market(rows, depth, wallets, coins, terms, premiums):
             if (net.get("withdrawEnable") and fee is not None and fee >= 0 and minimum is not None
                     and minimum >= 0 and ("in" not in quote or fee < quote["in"]["fee"])):
                 quote["in"] = dict(network=name, fee=fee, minimum=minimum, eta=eta)
+            if net.get("depositEnable"):
+                quote["out_networks"][networks[_canonical_net(name)]] = dict(network=name, eta=eta)
             if (sym in terms and net.get("depositEnable") and _canonical_net(name)==sym):
                 quote["out"] = dict(network=name, eta=eta, **terms[sym])
     return result
+
+
+def _sequential_markets(market, cache, now, shipment):
+    """Refresh verified Upbit fees and prioritized depth without changing the fifth arm."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    ranked = {"out": [], "in": []}
+    for sym, q in market.items():
+        if not q["safe"] or not q["future"] or q["funding"] is None:
+            continue
+        for side, up, bn in (("out","ask","bid"), ("in","bid","ask")):
+            if not (q.get("out_networks") if side == "out" else q.get("in")):
+                continue
+            ref = _finite(q["bn"].get(bn+"Price"))
+            levels = q["up"][up]
+            if ref and ref > 0 and levels and levels[0][0]:
+                ratio = levels[0][0]/q["fx"]/ref
+                ranked[side].append((ratio if side == "out" else -ratio, sym))
+    for rows in ranked.values():
+        rows.sort()
+
+    # Query the lowest prospective buys first, expanding coverage on every scan.
+    # Each quote applies exclusively to its verified Upbit currency/network pair.
+    for key, (expiry, _) in list(cache.items()):
+        if expiry <= now:
+            del cache[key]
+    pending, extra = [], []
+    for _, sym in ranked["out"]:
+        q = market[sym]
+        seen = bool(q.get("out")) or any((sym,k) in cache and cache[sym,k][1] for k in q["out_networks"])
+        for network, rail in q["out_networks"].items():
+            if q.get("out") and rail["network"] == q["out"]["network"]:
+                continue
+            if (sym,network) not in cache:
+                (extra if seen else pending).append((sym,network))
+                seen = True
+    pending.extend(extra)
+
+    def refresh(key):
+        try:
+            return _upbit_withdrawal_terms(*key)
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="paper-route") as pool:
+        for key, value in zip(pending[:4],pool.map(refresh, pending[:4])):
+            cache[key] = (now+(900 if value else 120), value)
+        for _, sym in ranked["out"]:
+            q = market[sym]
+            choices = [q["out"]] if q.get("out") else []
+            for network, rail in q["out_networks"].items():
+                terms = cache.get((sym,network), (0,None))[1]
+                if terms:
+                    choices.append(dict(rail, **terms))
+            if choices:
+                q["sequential_out"] = min(choices, key=lambda c: (c["fee"], c["eta"]))
+
+        # Top-of-book is enough for many symbols. Request a complete book for
+        # thin leaders on both sides, independent of what this account holds.
+        requests = set()
+        def plan(sym, size):
+            for venue, book in (("Binance",market[sym]["bn"]), ("perp",market[sym]["future"])):
+                if any((_finite(book.get(k+"Price"),0) * _finite(book.get(k+"Qty"),0)) < size
+                       for k in ("bid","ask")):
+                    requests.add((sym,venue))
+
+        for side, rows in ranked.items():
+            available = [sym for _,sym in rows if side == "in" or market[sym].get("sequential_out")]
+            for sym in available[:3]:
+                plan(sym, 520.)
+
+        def fetch(key):
+            sym, venue = key
+            base = "https://api.binance.com/api/v3" if venue == "Binance" else "https://fapi.binance.com/fapi/v1"
+            query = urllib.parse.urlencode({"symbol":sym+"USDT","limit":20})
+            try:
+                raw = _http_get_json(base+"/depth?"+query, timeout=1.2)
+                levels = {k:[(float(x[0]),float(x[1])) for x in raw[k+"s"]]
+                          for k in ("bid","ask")}
+                if all(levels.values()) and all(math.isfinite(n) and n > 0
+                        for book in levels.values() for level in book for n in level):
+                    return levels
+            except Exception:
+                return None
+
+        # Requests specific to an active shipment are for its mark only.
+        signal_requests = requests.copy()
+        if shipment and shipment["symbol"] in market:
+            plan(shipment["symbol"], float("inf"))
+        keys = sorted(requests)
+        for (sym,venue), levels in zip(keys, pool.map(fetch, keys)):
+            if levels:
+                target = "books" if (sym,venue) in signal_requests else "mark_books"
+                market[sym].setdefault(target,{})[venue] = levels
 
 
 class UpbitArbScanner:
@@ -1021,10 +1118,11 @@ class UpbitArbScanner:
         self.inventory_carry = InventoryCarryTracker(storage_path=resolved_carry_path)
         self.carry_comparison = CarryComparison(
             resolved_carry_path.with_name(resolved_carry_path.stem + "_comparison.json")
-            if resolved_carry_path else None, with_transfer=True
+            if resolved_carry_path else None, with_sequential=True
         )
         self._transfer_terms = {}
         self._transfer_terms_at = 0.0
+        self._sequential_terms = {}
         self._cached_insights: Optional[Dict[str, Any]] = None
         self._cached_insights_count: int = -1
         self._cached_insights_at: float = 0.0
@@ -1378,7 +1476,7 @@ class UpbitArbScanner:
         trial_rows.extend(r for r in extra_rows if r["symbol"] in trial_symbols)
         # Most positions fit the displayed hedge quote. Fetch deeper levels once
         # per symbol only when a fill needs them. Bound latency on thin markets.
-        depth_deadline = time.monotonic() + 3.0
+        depth_deadline = 0.
         depth_calls = 0
         depth_lock = threading.Lock()
 
@@ -1405,6 +1503,13 @@ class UpbitArbScanner:
                                          self._transfer_terms, next_times)
             except Exception:
                 logger.exception("Paper transfer market unavailable")
+        try:
+            if market:
+                _sequential_markets(market, self._sequential_terms, t0,
+                                    self.carry_comparison.sequential.s["active"])
+        except Exception:
+            logger.exception("Sequential paper quotes unavailable")
+        depth_deadline = time.monotonic() + 3.0
         self.carry_comparison.update(trial_rows, insights_now, now_ms, history=history,
                                      expected_books=len(trial_symbols), depth=depth, transfer_market=market)
         if self.premium_history:

@@ -274,6 +274,45 @@ tab.renderCarryLive();
 assert.match(trialNodes["#uabTrialSummary"].innerHTML,/In transit · ranking paused/);
 assert.match(tracker.innerHTML,/Earliest/);
 assert.doesNotMatch(tracker.innerHTML,/NaN|undefined/);
+trialNodes["#uabFiveCurve"]={parentElement:{}};
+trial.five_matched=trial.matched;
+trial.transfer.active=[];
+trial.transfer.net_if_closed_usd=.12;
+trial.matched={started_at_kst:"SIXTH KST",changes:{...trial.matched.changes,transfer:0,sequential:-1.25},
+  curve:[[now-100,0,0,0,0,0,0],[now,-.7,-.52,-.32,-.12,0,-1.25]]};
+const shipment = {...leg,entry_ms:now,entry_kst:"NOW KST",short_qty:22,cost:499,side:"out",spot_fee:.25,
+  hedge_fee:.25,quote_net_usd:-1.15,check:"OFF"};
+trial.sequential={...trial.transfer,started_at_kst:"SIXTH KST",net_if_closed_usd:null, active:[shipment],
+  open_positions:[shipment],marked_usd:-1.25,side:"out",eligible:{in:1,out:1},cycles:0,
+  candidates:[shipment,{...shipment,side:"in",check:"WAITING"}],entry_signals:[{symbol:"ALGO",side:"out"}]};
+trial.rules.sequential={use_out_limit:false,max_out_pct:0,use_in_limit:true,min_in_pct:1,
+  out_minutes:10,in_minutes:15,upbit_bps:5,binance_bps:10,perp_bps:5};
+trial.last_eval_ms++;
+tab.renderComparison();
+tab.selectCarryMethod("sequential");
+const sixth=trialNodes["#uabTrialSummary"].innerHTML;
+assert.equal(sixth.match(/<polyline/g).length,6);
+assert.equal(trialNodes["#uabFiveCurve"].innerHTML.match(/<polyline/g).length,5);
+assert.match(sixth,/Same period · marked/);
+assert.match(sixth,/estimated/);
+assert.match(sixth,/-\$1.25/);
+assert.match(tracker.innerHTML,/Short units/);
+assert.match(tracker.innerHTML,/In transit · Upbit → Binance/);
+assert.match(tracker.innerHTML,/≥ 1%: WAITING/);
+assert.match(tracker.innerHTML,/≤ 0%: OFF/);
+assert.doesNotMatch(tracker.innerHTML+sixth,/NaN|undefined/);
+for (const rule of Object.keys(trial.rules.sequential)) {
+  assert.ok(trialNodes["#uabTrialRules"].innerHTML.includes('data-arm="sequential" data-rule="'+rule+'"'));
+}
+trial.sequential.closed_trades=[{...shipment,exit_kst:"EXIT KST",exit_ms:now+610000,net_usd:-2.61,
+  sale:498,funding:0}];
+trial.sequential.closed=1;
+trial.sequential.active=[];
+trial.last_eval_ms++;
+tab.renderCarryLive();
+assert.match(tracker.innerHTML,/EXIT KST/);
+assert.match(tracker.innerHTML,/-\$2.61/);
+assert.doesNotMatch(tracker.innerHTML,/NaN|undefined/);
 delete tab.payload.carry_comparison;
 tab.selectCarryMethod("four");
 assert.match(active.textContent,/unavailable/);

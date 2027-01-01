@@ -1606,11 +1606,11 @@ Four pairs, Broad basket, Relative rotation and Basket + rotation use the same s
 scans with independent $500 spot and $500 hedge wallets. The comparison is
 paper-only. The scanner reads wallet metadata and withdrawal terms. It must never
 place orders or send funds. Starting a new comparison requires terminal
-authentication and replaces all five histories. Upgrading an
+authentication and replaces all six histories. Upgrading an
 older checkpoint starts only the missing portfolios on the next scan. Preserve
 the standalone tracker, earlier trades, active spikes and earlier comparisons.
 
-Use the same five comparison ledgers in the Inventory Carry portfolio tracker.
+Use the same six comparison ledgers in the Inventory Carry portfolio tracker.
 Selecting a method changes only the local view. Show its start and scan times,
 spot and hedge balances, equity before closing fees, net P&L if closed, positions,
 exits and entry checks. Link each comparison heading to its matching tracker and
@@ -1680,3 +1680,33 @@ liquidation ranking while in transit or missing marks. Track stocking, exit
 fees, basis drift, and estimated funding at announced times separately from
 cycle profit. The 35% margin stop halts dispatch and waits for safe paired
 unwinds. Preserve pending transfers and funding across restarts.
+
+
+### All-in sequential transfer
+
+Start the sixth paper portfolio with $500 Upbit spot cash and $500 Binance
+perpetual collateral. Do not pre-position any coins or spend another portfolio's
+cash. Each scan independently ranks eligible coins for both directions using a
+$500 reference ticket. The outbound signal minimizes the Upbit ask over Binance
+spot bid premium. The return signal maximizes the Upbit bid over Binance spot
+ask premium. Use executable sizes and verified routes. Refresh additional
+Upbit withdrawal terms starting with the lowest prospective quotes. Show the
+eligible counts because coverage depends on metadata availability and depth.
+Both directional premium limits default off. A projected loss can still trigger
+a leg. Fees affect sizing, net estimates and settlement.
+
+Only one shipment can be open. Spend the source cash that can be hedged with
+the available 1× collateral. Open a short for exactly the delivered quantity
+after the withdrawal fee. Leave unused balances on their respective venues.
+A leg waits for both its minimum delay and the network estimate. Confirm the
+receiving network is working. Sell and cover at current executable prices on
+arrival. Keep the short while awaiting marks. The next leg uses that scan's
+rankings. Do not reserve a return coin or a price on the outgoing scan. Keep
+each leg's fees, signed funding and actual delayed result. A round trip closes
+only on return to Upbit. The 35% margin stop prevents further dispatches.
+
+The six-way chart uses changes in net marked equity at the first common scan.
+Estimate in-transit units at destination bids after cover and exit fees and
+label results as provisional. Never report those estimates as realized or
+immediately liquidatable. Retain the earlier five-way liquidation window
+separately. Do not reset or rebase the five running histories on migration.

@@ -17,6 +17,7 @@ from .upbit_inventory_carry import (
     _extract_two_way_quotes, _format_kst, evaluate_carry_candidates,
 )
 from .upbit_transfer_loop import TransferLoop
+from .upbit_sequential import SequentialTransfer
 from .upbit_relative_rotation import DEFAULTS as ROTATION_DEFAULTS, RotationScan
 
 log = logging.getLogger("skhynix-daemon")
@@ -118,8 +119,9 @@ def _metrics():
 class CarryComparison:
     """Synchronized portfolios, stored together, independent of the standalone tracker."""
 
-    def __init__(self, path: Optional[Path] = None, *, with_transfer=False):
-        self.with_transfer = with_transfer
+    def __init__(self, path: Optional[Path] = None, *, with_transfer=False, with_sequential=False):
+        self.with_sequential = with_sequential
+        self.with_transfer = with_transfer or with_sequential
         self.path = path
         self.lock = threading.RLock()
         self.error = None
@@ -146,6 +148,13 @@ class CarryComparison:
                     self.with_transfer = True
                     self.transfer = TransferLoop(data["transfer"]["rules"], data["transfer"]["state"])
                     self.five_matched = data["five_matched"]
+                if data.get("sequential") is not None:
+                    if not data.get("transfer"):
+                        raise ValueError("Missing fifth portfolio")
+                    self.with_sequential = True
+                    seq = data["sequential"]
+                    self.sequential = SequentialTransfer(seq["rules"], seq["state"])
+                    self.six_matched = data["six_matched"]
                 self.active = data["active"]
                 self.spikes = data["spikes"]
                 self.curve = data["curve"]
@@ -171,6 +180,8 @@ class CarryComparison:
         rules["basket_rotation"] = trial_rules("basket_rotation", {**inherited, **settings.get("basket_rotation", {})})
         self.transfer = TransferLoop(settings.get("transfer")) if self.with_transfer else None
         self.five_matched = None
+        self.sequential = SequentialTransfer(settings.get("sequential")) if self.with_sequential else None
+        self.six_matched = None
         self.rules = rules
         self.books = {k: InventoryCarryTracker(storage_path=None) for k in ARMS}
         self.stats = {k: _metrics() for k in ARMS}
@@ -196,6 +207,8 @@ class CarryComparison:
                      basket_offsets=self.basket_offsets, previous_matched=self.previous_matched,
                      basket_spike_start=self.basket_spike_start,
                      curve=self.curve, last_ms=self.last_ms, five_matched=self.five_matched,
+                     six_matched=self.six_matched,
+                     sequential=dict(rules=self.sequential.rules, state=self.sequential.s) if self.sequential else None,
                      transfer=dict(rules=self.transfer.rules, state=self.transfer.s) if self.transfer else None,
                      ledgers={k: b.export_state() for k, b in self.books.items()})
         temp = self.path.with_suffix(".tmp")
@@ -210,7 +223,7 @@ class CarryComparison:
             if not isinstance(settings, dict) or set(settings) != set(self.current["rules"]):
                 raise ValueError("All paper portfolios are required")
             # Commit the replacement before retiring the current comparison in memory.
-            fresh = CarryComparison(with_transfer=self.with_transfer)
+            fresh = CarryComparison(with_transfer=self.with_transfer, with_sequential=self.with_sequential)
             fresh._new(settings)
             fresh.path = self.path
             fresh._save()
@@ -221,6 +234,8 @@ class CarryComparison:
             held = set().union(*(book.open_positions for book in self.books.values()))
             if self.transfer:
                 held.update(self.transfer.s["positions"])
+            if self.sequential and self.sequential.s["active"]:
+                held.add(self.sequential.s["active"]["symbol"])
             return held
 
     def snapshot(self):
@@ -350,9 +365,26 @@ class CarryComparison:
                 results.pop("transfer", None)
                 transfer_error = "Transfer loop unavailable on this scan. Retrying."
                 log.exception("Paper transfer simulation failed")
+        five_matched, sequential_error = None, None
+        if self.sequential:
+            public_rules["sequential"] = self.sequential.rules
+            five_matched, matched = matched, None
+            try:
+                trial = SequentialTransfer(self.sequential.rules, copy.deepcopy(self.sequential.s))
+                ready = five_matched and five_matched["changes"]["transfer"] is not None
+                results["sequential"] = trial.advance(transfer_market or {}, now_ms,
+                                                       enabled=ready or self.six_matched is not None)
+                if "transfer" in results and (ready or self.six_matched is not None):
+                    matched = self._matched_result(results, now_ms, ARMS+("transfer","sequential"), self.six_matched)
+                self.sequential = trial
+            except Exception:
+                results.pop("sequential", None)
+                sequential_error = "All-in transfer unavailable on this scan. Retrying."
+                log.exception("Sequential paper transfer failed")
         self.current = dict(
             ok=True, paper_only=True, started_at_ms=start, started_at_kst=_format_kst(start),
             last_eval_ms=now_ms, last_eval_kst=_format_kst(now_ms), scans=self.books["four"].eval_count,
+            five_matched=five_matched, sequential_error=sequential_error,
             rules=public_rules, four_matched=four_matched, transfer_error=transfer_error,
             spike_count=self.spikes, spike_starts=spike_starts, curve=curve, matched=matched,
             previous_matched=previous,
@@ -363,14 +395,28 @@ class CarryComparison:
 
     def _matched_result(self, results, now_ms, keys, state):
         """Keep earlier comparison windows separate from the new common clock."""
-        priced = all(not results[k]["stale_symbols"] and results[k]["net_if_closed_usd"] is not None for k in keys)
-        values = [results[k]["net_if_closed_usd"] for k in keys]
+        # Sequential transfers usually have no flat scan. Compare all six on
+        # destination marks after estimated exit fees. Preserve prior windows.
+        six = "sequential" in keys
+        def value(k):
+            a = results[k]
+            if six and k == "sequential":
+                return a["marked_usd"]
+            if six and k == "transfer" and a["active"]:
+                c = a["accounts"]["combined"]
+                return c["pnl_usd"] - c["est_close_fees_usd"]
+            return a["net_if_closed_usd"]
+        values = [value(k) for k in keys]
+        priced = all(not results[k]["stale_symbols"] and v is not None for k,v in zip(keys,values))
         if state is None:
             if not priced:
                 return None
-            base = [0 if results[k]["scans"] == 1 or k == "transfer" else v for k, v in zip(keys, values)]
+            new_arm = "sequential" if six else "transfer"
+            base = [0 if results[k]["scans"] == 1 or k == new_arm else v for k, v in zip(keys, values)]
             state = dict(start=now_ms, base=base, curve=[[now_ms] + [0]*len(keys)])
-            if "transfer" in keys:
+            if six:
+                self.six_matched = state
+            elif "transfer" in keys:
                 self.five_matched = state
             else:
                 self.matched = state
