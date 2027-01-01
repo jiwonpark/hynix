@@ -1602,12 +1602,12 @@ python3 -m research.stream_rl.replay_encoders "$work" "$work/cache" "$work/nativ
 
 ## Kimchi Squeeze paper portfolios
 
-Four pairs, Broad basket and Relative rotation run on the same spot and hedge
+Four pairs, Broad basket, Relative rotation and Basket + rotation use the same spot and hedge
 scans with independent $500 spot and $500 hedge wallets. The comparison is
 paper-only. It has no exchange order or account access. Starting a new comparison
-requires terminal authentication and replaces all three histories. Upgrading a
-two-portfolio checkpoint starts only Rotation, on its first new scan. Preserve the
-standalone tracker, earlier trades, active spikes and the earlier two-way curve.
+requires terminal authentication and replaces all four histories. Upgrading an
+older checkpoint starts only the missing portfolios on the next scan. Preserve
+the standalone tracker, earlier trades, active spikes and earlier comparisons.
 
 Show lifetime metrics with their own start times. For the common chart subtract
 each existing book's net liquidation P&L on the first jointly priced scan. A book
@@ -1626,6 +1626,17 @@ The switch estimate in percentage points is the old sell premium less the new bu
 premium, adjusted for their baseline difference, both pairs' switching fees and
 any adverse funding difference over the configured hours. Only executed paper
 fills, fees and settled funding enter P&L. A switch can realize a loss.
+
+Basket + rotation inherits the broad basket settings and the relative rotation
+switch settings at launch. Its opening basket and independent entry signals use
+the usual spike-weighted tickets, scaled to both wallets. The discount condition
+applies only to replacement candidates. Track a separate EMA of premium offsets
+at the basket ticket sizes. If the wallets cannot fund every new target, compare
+sales of existing pairs against eligible unheld coins, using the same cost and
+funding adjustments as Rotation. Switch at most one pair per scan. Keep the
+basket minimum fill and cash limits for the replacement, then allocate remaining
+cash across ordinary entries. Show the difference in same-period net liquidation
+P&L. An incumbent basket can have different starting positions and sunk costs.
 
 The 24-hour premium archive uses $1,000 reference quotes. The API keeps the
 original sell points and provides a parallel `buys` array of [hedge, spot] values

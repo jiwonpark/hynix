@@ -19,6 +19,7 @@ class RotationScan:
 
     def __init__(self, rules, offsets):
         self.rules = rules
+        self.basket = "ticket_usd" in rules
         self.offsets = offsets
         self.fair = {}
         self.checks = {}
@@ -27,8 +28,17 @@ class RotationScan:
     def rank(self, rows, insights, config, now_ms):
         # The ledger has no part in the universe, reference prices or ranking.
         candidates = evaluate_carry_candidates(rows, insights, config)
-        mids = {c["symbol"]: (c["entry_premium_pct"] + c["exit_premium_pct"]) / 2
-                for c in candidates if c["all_safeguards_pass"]}
+        self.measure(candidates, now_ms)
+        return sorted(candidates, key=lambda c: (not c["entry_signal"], -c["relative_score"], c["symbol"]))
+
+    def measure(self, candidates, now_ms, depth=None):
+        """A basket keeps its normal entries. The discount only screens switch targets."""
+        mids = {}
+        for c in candidates:
+            if c["all_safeguards_pass"]:
+                sell = depth.sell_premium(c) if depth is not None else c["exit_premium_pct"]
+                if sell is not None:
+                    mids[c["symbol"]] = (c["entry_premium_pct"] + sell) / 2
         if len(mids) >= 2:
             self.market = median(mids.values())
         r = self.rules
@@ -44,33 +54,56 @@ class RotationScan:
                 fair = self.market + (offset if r["use_baseline"] else 0)
                 self.fair[sym] = fair
                 discount = fair - c["entry_premium_pct"]
-                if r["use_discount"]:
+                if r["use_discount"] and not self.basket:
                     c["discount_ceiling"] = fair - r["min_discount_pct"]
                 # Seed at the market median. Never fit the current observation to itself.
                 self.offsets[sym] = dict(source=c["perp_source"], ts=now_ms,
                                          ema=offset + alpha * (mids[sym] - self.market - offset))
             status = (OFF if not r["use_discount"] else UNAVAILABLE if discount is None else
                       PASS if discount >= r["min_discount_pct"] else WAITING)
-            c["conditions"]["discount"] = dict(status=status, value=discount, threshold=r["min_discount_pct"])
-            c["entry_signal"] = c["entry_signal"] and status in (PASS, OFF)
+            c["conditions"]["switch_discount" if self.basket else "discount"] = dict(
+                status=status, value=discount, threshold=r["min_discount_pct"])
+            if not self.basket:
+                c["entry_signal"] = c["entry_signal"] and status in (PASS, OFF)
             c["relative_score"] = (discount if discount is not None else -c["entry_premium_pct"]) - c["rt_fee_pct"]
 
         for sym in list(self.offsets):
             if now_ms - self.offsets[sym]["ts"] > 86_400_000:
                 del self.offsets[sym]
-        return sorted(candidates, key=lambda c: (not c["entry_signal"], -c["relative_score"], c["symbol"]))
+
+    def replacements(self, candidates, book, now_ms):
+        if not self.rules["use_rotation"]:
+            return []
+        options = []
+        for c in candidates:
+            sym = c["symbol"]
+            if (not c["entry_signal"] or sym not in self.fair or sym in book.open_positions
+                    or now_ms < book._cooldown_until_ms.get(sym, 0)):
+                continue
+            if self.basket and self.rules["use_discount"]:
+                if c["conditions"]["switch_discount"]["status"] != PASS:
+                    continue
+                c = dict(c, discount_ceiling=self.fair[sym] - self.rules["min_discount_pct"])
+            options.append(c)
+        return sorted(options, key=lambda c: -c["relative_score"])
 
     def check(self, sym):
         return self.checks.get(sym, dict(status=UNAVAILABLE if self.rules["use_rotation"] else OFF,
                                          threshold=self.rules["min_rotation_pct"], target=None, value=None))
 
     def switch(self, book, candidates, now_ms, depth):
-        """After ordinary exits, replace at most one full slot. Never sell on an unfilled plan."""
+        """After ordinary exits, replace at most one position, with both legs prepriced."""
         r = self.rules
         if not r["use_rotation"]:
             return False
-        eligible = [c for c in candidates if c["entry_signal"] and c["symbol"] in self.fair
-                    and c["symbol"] not in book.open_positions and now_ms >= book._cooldown_until_ms.get(c["symbol"], 0)]
+        eligible = self.replacements(candidates, book, now_ms)
+        if not eligible:
+            return False
+        if self.basket:
+            # If the normal allocation can fund every new target, no sale is needed.
+            allocations = book._basket_allocations(candidates, now_ms, r["ticket_usd"])
+            if all(allocations[c["symbol"]] >= c["signal_ticket_usd"] - 1e-8 for c in eligible):
+                return False
         best = None
         for sym, pos in book.open_positions.items():
             quote = book.last_marks.get(sym)
@@ -88,7 +121,8 @@ class RotationScan:
                     if old is None or new is None:
                         continue
                     funding_cost = max(0, old - new) * r["funding_hours"] / 8
-                plan = book._plan_entry(c, now_ms, depth, c["signal_ticket_usd"], 25.0, spot_cash, hedge_cash)
+                plan = book._plan_entry(c, now_ms, depth, c["signal_ticket_usd"],
+                                        0.01 if self.basket else 25.0, spot_cash, hedge_cash)
                 if not plan:
                     continue
                 fill, incoming, notional, _ = plan

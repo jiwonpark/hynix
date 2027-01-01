@@ -821,10 +821,16 @@ class InventoryCarryTracker:
                 self._close_position_locked(sym, mtm, reason, now_ms)
                 dirty = True
 
-            # Only a full rotation book can replace a pair. Standard exits have priority.
-            if rotation is not None and len(self.open_positions) == self.config.max_positions:
+            # A broad basket is constrained by wallet balances rather than a slot count.
+            if rotation is not None and self.open_positions and (
+                    basket_ticket_usd is not None or len(self.open_positions) == self.config.max_positions):
                 if rotation.switch(self, candidates, now_ms, depth):
                     dirty = True
+                    if basket_ticket_usd is not None:
+                        # A smaller replacement can leave change. Do not buy back
+                        # the sale on this scan, even with a zero cooldown.
+                        sold = self.closed_trades[-1]["symbol"]
+                        candidates = [c for c in candidates if c["symbol"] != sold]
 
             # 3. Open new hedged carry positions up to max_positions from ranked entry signals
             slots_free = self.config.max_positions - len(self.open_positions)

@@ -332,7 +332,8 @@ def test_rotation_migrates_paired_checkpoint_without_restarting_or_backdating(tm
     old = json.loads(path.read_text())
     for k in ("ledgers", "stats", "rules"):
         del old[k]["rotation"]
-    for k in ("offsets", "matched", "rotation_spike_start"):
+        del old[k]["basket_rotation"]
+    for k in ("offsets", "matched", "rotation_spike_start", "basket_offsets", "basket_spike_start", "previous_matched"):
         del old[k]
     path.write_text(json.dumps(old))
     trial = CarryComparison(path)
@@ -346,8 +347,9 @@ def test_rotation_migrates_paired_checkpoint_without_restarting_or_backdating(tm
     assert snap["rotation"]["accounts"]["combined"]["start_usd"] == 1000
     assert snap["rotation"]["spike_count"] == 0 and snap["spike_count"] == 1
     assert snap["rotation"]["fills"] == 4
-    assert snap["matched"]["changes"] == {"four": 0, "basket": 0, "rotation": snap["rotation"]["net_if_closed_usd"]}
-    assert snap["matched"]["curve"][0] == [now+20_000, 0, 0, 0]
+    assert snap["matched"]["changes"] == {"four": 0, "basket": 0, "rotation": snap["rotation"]["net_if_closed_usd"],
+                                          "basket_rotation": snap["basket_rotation"]["net_if_closed_usd"]}
+    assert snap["matched"]["curve"][0] == [now+20_000, 0, 0, 0, 0]
     assert all(p["entry_ms"] == now for p in snap["four"]["open_positions"])
     restored = CarryComparison(path)
     assert restored.offsets == trial.offsets
@@ -470,3 +472,124 @@ def test_shared_depth_primes_exits_first_and_reuses_parallel_switch_quotes():
     assert len(calls) == MAX_EXTRA_BOOKS - 2 and max(Counter(calls).values()) == 1
     assert depth._hedge("E", entries[4], 1.25, opening=True)["bid"] == [(100,50)]
     assert calls.count(("E", False)) == 1
+
+
+def test_fourth_portfolio_migrates_without_repricing_the_three_running_histories(tmp_path):
+    import json
+    from backend.upbit_carry_comparison import CarryComparison
+    now = 1_800_000_000_000
+    path = tmp_path / "trial.json"
+    t = CarryComparison(path)
+    t._new({"basket":{"ticket_usd": 12, "weight_spikes": False}, "rotation":{"min_rotation_pct":.22}})
+    t.update(_rotation_universe(), {}, now, {"A":now})
+    t.update(_rotation_universe(), {}, now+20_000)
+    old = json.loads(path.read_text())
+    for k in ("ledgers","stats","rules"):
+        del old[k]["basket_rotation"]
+    for k in ("basket_offsets","basket_spike_start","previous_matched"):
+        del old[k]
+    old["matched"]["base"].pop()
+    for p in old["matched"]["curve"]:
+        p.pop()
+    path.write_text(json.dumps(old))
+    t = CarryComparison(path)
+    assert not t.error
+    assert t.previous_matched == old["matched"]
+    t.update(_rotation_universe(), {}, now+40_000, {})
+    d = t.snapshot()
+    new = d["basket_rotation"]
+    assert new["scans"] == 1 and new["started_at_ms"] == now+40_000
+    assert new["accounts"]["combined"]["start_usd"] == 1000 and new["spike_count"] == 0
+    assert new["net_if_closed_usd"] < 0
+    for k in old["ledgers"]:
+        assert d[k]["started_at_ms"] == now and d[k]["scans"] == 3
+        assert all(p["entry_ms"] == now for p in d[k]["open_positions"])
+    assert d["rules"]["basket_rotation"]["min_rotation_pct"] == .22
+    assert all(d["rules"]["basket_rotation"][k]==v for k,v in d["rules"]["basket"].items())
+    assert d["matched"]["changes"] == {"four":0,"basket":0,"rotation":0,"basket_rotation":new["net_if_closed_usd"]}
+    assert d["previous_matched"]["started_at_ms"] == now
+    assert d["previous_matched"]["curve"][:len(old["matched"]["curve"])] == old["matched"]["curve"]
+    restored = CarryComparison(path)
+    assert not restored.error and restored.matched == t.matched and restored.previous_matched == t.previous_matched
+    assert restored.basket_offsets == t.basket_offsets and restored.basket_offsets is not restored.offsets
+    restored.update(_rotation_universe(), {}, now+60_000)
+    assert restored.snapshot()["basket_rotation"]["started_at_ms"] == now+40_000
+
+
+def _broad_scan(count=70, switch=False, bid=99.7):
+    from backend.upbit_carry_depth import CarryDepth
+    prices = {f"C{i:02}":100 for i in range(count)}
+    if switch:
+        prices.update(C00=100.35, NEW=bid)
+    rows = [dict(_row(up_buy=p),symbol=s) for s,p in prices.items()]
+    spot = {s:[dict(ask_price=p*1300,ask_size=100,bid_price=p*1300,bid_size=100)] for s,p in prices.items()}
+    futures = {s:dict(askPrice=100, bidPrice=100, askQty=100, bidQty=100) for s in prices}
+    return rows, CarryDepth(spot, futures, {})
+
+
+def test_basket_rotation_funds_one_small_switch_and_preserves_broad_entry_stream(tmp_path):
+    from backend.upbit_carry_comparison import CarryComparison
+    now = 1_800_000_000_000
+    path = tmp_path / "trial.json"
+    t = CarryComparison(path)
+    rows, depth = _broad_scan()
+    t.update(rows, {}, now, depth=depth)
+    d = t.snapshot()
+    assert d["basket"]["fills"] == d["basket_rotation"]["fills"] == 70
+    assert d["basket"]["accounts"] == d["basket_rotation"]["accounts"]
+    assert d["basket_rotation"]["candidates"][0]["conditions"]["switch_discount"]["status"] == "WAITING"
+    assert all(c["entry_signal"] for c in d["basket_rotation"]["candidates"])
+    rows, depth = _broad_scan(switch=True)
+    t.update(rows, {}, now+20_000, depth=depth)
+    d = t.snapshot()
+    new, control = d["basket_rotation"], d["basket"]
+    assert new["entry_signals"] == control["entry_signals"]
+    assert new["switch_count"] == 1 and new["fills"] == 71 and len(new["open_positions"]) == 70
+    close = new["closed_trades"][0]
+    assert close["symbol"] == "C00" and close["rotation"]["target"] == "NEW"
+    assert close["rotation"]["status"] == "PASS"
+    assert control["closed"] == 0 and not any(p["symbol"]=="NEW" for p in control["open_positions"])
+    target = next(p for p in new["open_positions"] if p["symbol"]=="NEW")
+    assert 7 < target["notional_usd"] < 8
+    assert new["accounts"]["upbit"]["cash_usd"] >= 0 and new["accounts"]["hedge"]["free_collateral_usd"] >= 0
+    again = CarryComparison(path)
+    again.update(rows, {}, now+40_000, depth=depth)
+    assert again.snapshot()["basket_rotation"]["switch_count"] == 1
+
+
+def test_smaller_replacement_does_not_rebuy_the_sale_in_the_same_scan():
+    from backend.upbit_carry_comparison import CarryComparison
+    now = 1_800_000_000_000
+    t = CarryComparison()
+    t._new({"basket":{"reentry_cooldown_sec":0, "max_entry_premium_pct":0.40}})
+    insights = {"symbol_profiles":[dict(symbol="C00", count=10, avg_peak_net_pct=1, peak_net_pct=1)]}
+    rows, depth = _broad_scan()
+    t.update(rows, insights, now, depth=depth)
+    rows, depth = _broad_scan(switch=True)
+    t.update(rows, insights, now+20_000, depth=depth)
+    new = t.snapshot()["basket_rotation"]
+    assert new["switch_count"] == 1 and new["accounts"]["upbit"]["cash_usd"] > 1
+    assert "C00" in {s["symbol"] for s in new["entry_signals"]}
+    assert "C00" not in {p["symbol"] for p in new["open_positions"]}
+
+
+def test_basket_rotation_switch_controls_and_quote_failure_keep_regular_entries():
+    from backend.upbit_carry_comparison import CarryComparison
+    now = 1_800_000_000_000
+    for changes, count, thin in (({"use_rotation":False},70,False), ({"min_discount_pct":.4},70,False),
+                                  ({"min_rotation_pct":1},70,False), ({},70,True), ({},8,False)):
+        t = CarryComparison()
+        t._new({"basket_rotation":changes})
+        rows, depth = _broad_scan(count)
+        t.update(rows, {}, now, depth=depth)
+        rows, depth = _broad_scan(count, switch=True)
+        if thin:
+            depth.futures["NEW"]["bidQty"] = .001
+        t.update(rows, {}, now+20_000, depth=depth)
+        d = t.snapshot()
+        new, control = d["basket_rotation"], d["basket"]
+        assert new["switch_count"] == 0 and new["entry_signals"] == control["entry_signals"]
+        assert new["accounts"] == control["accounts"]
+        assert new["fills"] == count + (count == 8)
+        if changes.get("use_rotation") is False:
+            assert all(p["rotation"]["status"]=="OFF" for p in new["open_positions"])

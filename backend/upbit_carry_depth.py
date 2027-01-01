@@ -67,6 +67,14 @@ class CarryDepth:
                 result.append(dict(row, upbit_buy_vwap_krw=buy[0]/buy[1], signal_ticket_usd=budget))
         return result
 
+    def sell_premium(self, candidate):
+        """Sell the planned ticket's coins for the baseline, independent of holdings."""
+        qty = candidate["signal_ticket_usd"] / candidate["up_buy_usd"]
+        sale = _sweep(self.spot.get(candidate["symbol"], {}).get("bid", ()), quantity=qty)
+        if not sale:
+            return None
+        return (sale[0] / qty / candidate["usdt_mid_krw"] / candidate["perp_ask_usd"] - 1) * 100
+
     def prepare(self, positions, entries):
         """Reserve scarce depth requests for held quantities before prospective switches."""
         if self.load_depth is None:

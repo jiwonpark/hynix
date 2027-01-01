@@ -166,5 +166,32 @@ assert.equal(trialNodes["#uabOriginalCurve"].innerHTML.match(/<polyline/g).lengt
 assert.match(trialNodes["#uabTrialRules"].innerHTML,/data-arm="rotation" data-rule="use_rotation" checked/);
 assert.match(trialNodes['[data-trial="rotation"]'].innerHTML,/Discount ≥ 0.05 pp: PASS/);
 assert.doesNotMatch(trialNodes["#uabTrialSummary"].innerHTML,/NaN|undefined/);
+trialNodes['[data-trial="basket_rotation"]'] = {querySelectorAll:()=>[]};
+trialNodes["#uabPreviousCurve"] = {parentElement:{}};
+trial.started_at_ms++;
+trial.last_eval_ms++;
+trial.previous_matched = trial.matched;
+trial.basket_rotation = {...arm, started_at_kst:"FOURTH KST", net_if_closed_usd:-.12,
+  scans:2, switch_count:1, spike_count:1, median_pct:.14, candidates:[
+    {symbol:"NEW", entry_premium_pct:.05, signal_ticket_usd:10, entry_signal:true, all_safeguards_pass:true,
+      conditions:{switch_discount:{value:.01,status:"WAITING",threshold:.05}}}]};
+trial.rules.basket_rotation = {...trial.rules.rotation,ticket_usd:10,weight_spikes:true};
+trial.matched = {started_at_kst:"FOURTH KST", changes:{four:-.7,basket:-.52,rotation:-.32,basket_rotation:-.12},
+  curve:[[now-100,0,0,0,0],[now,-.7,-.52,-.32,-.12]]};
+tab.renderComparison();
+const combined = trialNodes["#uabTrialSummary"].innerHTML;
+assert.match(combined,/Basket \+ rotation leads by \$0.20/);
+assert.match(combined,/Basket \+ rotation vs. broad basket.*\+\$0.40/);
+assert.doesNotMatch(combined,/NaN|undefined/);
+assert.equal(combined.match(/<polyline/g).length,4);
+assert.equal(trialNodes["#uabPreviousCurve"].innerHTML.match(/<polyline/g).length,3);
+const html4 = trialNodes['[data-trial="basket_rotation"]'].innerHTML;
+assert.match(html4,/All qualifying pairs · \$10 base/);
+assert.match(html4,/Replacement only/);
+assert.match(html4,/Discount ≥ 0.05 pp: WAITING/);
+assert.match(html4,/>Signal</);
+for(const rule of ["ticket_usd","use_spike_budget","use_funding_budget","min_rotation_pct","use_rotation","use_discount"]){
+  assert.ok(trialNodes["#uabTrialRules"].innerHTML.includes('data-arm="basket_rotation" data-rule="'+rule+'"'));
+}
 delete global.document;
 console.log("test_upbit_arb_tab.js: ALL PASSED");
