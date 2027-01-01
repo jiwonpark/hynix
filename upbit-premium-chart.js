@@ -126,14 +126,15 @@
       this.plot.onpointerleave = ()=>{if (!this.drag) this.inspect(null);};
       this.plot.onpointerdown = e=>{
         if (!this.geometry || e.button !== 0) return;
-        this.drag = {x:e.clientX, ...this.geometry};
+        const {from,span,w}=this.geometry;
+        this.drag = {startX:e.clientX, from, span, w};
         this.plot.setPointerCapture(e.pointerId);
         this.inspect(e.clientX);
       };
       this.plot.onpointerup = this.plot.onpointercancel = ()=>{this.drag=null;};
       this.plot.onpointermove = e=>{
         const d = this.drag;
-        if (d) this.range(d.from-(e.clientX-d.x)*d.span/d.w, d.span);
+        if (d) this.range(d.from-(e.clientX-d.startX)*d.span/d.w, d.span);
         this.inspect(e.clientX);
       };
       this.plot.addEventListener("wheel",e=>{
@@ -165,14 +166,22 @@
         localStorage.setItem("kimchi.premium.coin",symbol);
         localStorage.setItem("kimchi.premium.minutes",String(minutes));
       } catch (_) {}
-      if (!this.points || this.data?.symbol!==symbol || this.loadedMinutes!==minutes) {
-        this.points = null;
+      if (!this.points || this.preview || this.data?.symbol!==symbol || this.loadedMinutes!==minutes) {
+        // Draw the already received mini-chart samples while the full history is in flight.
+        // They contain a single series and no spike flags or historical source metadata.
+        const market=this.data?.markets.find(m=>m.symbol===symbol);
+        this.preview=Boolean(market && market.preview.some(Number.isFinite));
+        this.points = this.preview ? market.preview.map((v,i)=>[
+          this.data.preview_ms[i],market.carry==null?null:v,market.carry==null?v:null,null,false,null
+        ]) : null;
         this.geometry = null;
+        this.cursor=null;
         this.q('[data-kp=selection]').textContent = symbol;
         this.q(".kp-stat").textContent = "";
         this.q(".kp-read").textContent = "";
         this.plot.innerHTML = '<div class="kp-empty">Loading quotes…</div>';
         this.renderMarkets();
+        if (this.preview) this.draw();
         this.load();
       } else this.draw();
     }
@@ -197,7 +206,8 @@
         const body=await response.json();
         if (this.controller!==ctrl) return;
         if (!body.ok) throw Error(body.error);
-        const same = this.points && body.last_scan_ms===this.data?.last_scan_ms && this.loadedMinutes===this.minutes && body.symbol===this.symbol;
+        const same = this.points && !this.preview && body.last_scan_ms===this.data?.last_scan_ms && this.loadedMinutes===this.minutes && body.symbol===this.symbol;
+        this.preview=false;
         this.symbol = body.symbol;
         this.loadedMinutes = this.minutes;
         this.data = body;
@@ -229,7 +239,7 @@
       const query=this.input.value.trim().toUpperCase();
       const rows=this.data.markets.filter(m=>m.symbol.includes(query));
       rows.sort((a,b)=>Number(b.symbol===query)-Number(a.symbol===query));
-      this.q("[data-kp=count]").textContent=rows.length+" coins";
+      this.q("[data-kp=count]").textContent=rows.length+(rows.length===1?" coin":" coins");
       const top = reset?0:this.list.scrollTop;
       this.list.innerHTML=rows.map(m=>{
         const v=m.carry??m.spot;
@@ -251,16 +261,16 @@
       this.draw();
     }
     firstTime() {
-      return this.points.find(p=>p[2]!=null)?.[0] ?? this.points[0][0];
+      return this.points.find(p=>p[1]!=null || p[2]!=null)?.[0] ?? this.points[0][0];
     }
     draw() {
       if (!this.points || !this.plot.clientWidth) return;
       const total=this.points.length, last=this.points.at(-1);
       this.geometry=null;
-      this.q('[data-kp=selection]').textContent=this.symbol+(last?.[1]!=null?" · Hedge ":" · Spot ")+fmt(last?.[1]??last?.[2]);
+      this.q('[data-kp=selection]').textContent=this.symbol+(last?.[1]!=null?" · Latest hedge ":" · Latest spot ")+fmt(last?.[1]??last?.[2]);
       this.q(".kp-read").textContent="";
       this.q(".kp-stat").textContent="";
-      if (!total || !this.points.some(p=>p[2]!=null)) {
+      if (!total || !this.points.some(p=>p[1]!=null || p[2]!=null)) {
         this.plot.innerHTML='<div class="kp-empty">No verified quotes for this coin in the selected period.</div>';
         return;
       }
@@ -278,7 +288,8 @@
       const values=hedge.length?hedge:visible.map(p=>p[2]).filter(Number.isFinite);
       const source=sourceName(last[3]);
       const stats=values.length?`Low ${fmt(Math.min(...values))} · High ${fmt(Math.max(...values))}`:"No quotes";
-      this.q(".kp-stat").textContent=`${source} · ${stats} · ${values.length} samples · ${spikes.length} spike starts ≥ ${cutoff.toFixed(2)}%`;
+      this.q(".kp-stat").textContent=this.preview ? "Recent scans only · Waiting for full history and spike markers…" :
+        `${source} · Visible ${hedge.length?"hedge":"spot"} · ${stats} · ${values.length} samples · ${spikes.length} spike starts ≥ ${cutoff.toFixed(2)}%`;
       if (!all.length) {
         this.plot.innerHTML='<div class="kp-empty">No scans in this window. Select Latest to return.</div>';
         return;
@@ -332,7 +343,7 @@
         <span style="color:${BLUE}">Hedge ${fmt(p[1])}</span><span style="color:${TEAL}">Spot ${fmt(p[2])}</span>
         <span style="color:#8754c1">Hedge MA7 ${fmt(p[5])}</span>
         ${p[4]?'<span style="color:#bb650b">● Spike start</span>':""}
-        ${clientX==null?"":"<span>"+esc(sourceName(p[3]))+"</span>"}`;
+        ${clientX==null||this.preview?"":"<span>"+esc(sourceName(p[3]))+"</span>"}`;
     }
   }
   if (typeof module === "object" && module.exports) module.exports={PremiumChart, prepare, line, miniature, fmt};

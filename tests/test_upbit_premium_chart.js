@@ -48,4 +48,34 @@ assert.match(chart.plot.innerHTML,/No verified quotes/);
 assert.ok(!chart.geometry);
 const html=fs.readFileSync("index.html","utf8");
 assert.ok(html.includes("upbit-premium-chart.js") && html.indexOf("upbit-premium-chart.js")<html.indexOf("upbit-arb-tab.js"));
+// Simulate the actual pointer handlers. Do not let the X mapper overwrite the drag origin.
+global.ResizeObserver=class { observe() {} };
+const host={
+  querySelector:s=>nodes[s]??={addEventListener(){}},
+  querySelectorAll:()=>[], addEventListener(){},
+};
+const interactive=new PremiumChart(host);
+Object.assign(interactive.plot,chart.plot,{setPointerCapture(){}});
+Object.assign(interactive,{
+  points, symbol:"ETH", loadedMinutes:60,
+  data:{spike_pct:0.5,symbol:"ETH",preview_ms:times,markets:[
+    {symbol:"MIRA",preview:rows.map(r=>r[1]),carry:6,spot:9}
+  ]},
+});
+interactive.range(50000,100000);
+interactive.plot.onpointerdown({clientX:300,button:0,pointerId:1});
+interactive.plot.onpointermove({clientX:200});
+assert.ok(interactive.geometry.from>50000);
+assert.equal(interactive.geometry.span,100000);
+assert.doesNotMatch(interactive.plot.innerHTML,/NaN|Infinity/);
+interactive.plot.onpointerup();
+interactive.input.value="";
+interactive.load=()=>{};
+interactive.choose("MIRA");
+assert.ok(interactive.preview);
+assert.match(interactive.plot.innerHTML,/data-series="1"/);
+assert.doesNotMatch(interactive.plot.innerHTML,/data-spike|data-series="5"/);
+assert.match(nodes[".kp-stat"].textContent,/Recent scans only/);
+assert.equal(nodes["[data-kp=count]"].textContent,"1 coin");
+delete global.ResizeObserver;
 console.log("Per-coin premium chart tests passed");
