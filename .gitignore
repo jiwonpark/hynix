@@ -51,6 +51,8 @@ backend/lighter_crypto_bot_state.json
 backend/lighter_micro_runtime_state.json
 backend/lighter_micro_online_model_state.json
 backend/lighter_micro_online_events.jsonl
+backend/lighter_btc_scalp_events.jsonl
+backend/lighter_btc_scalp_events.jsonl.*
 backend/lighter_paper_equity_history.json
 backend/crypto_bot_state.json
 research/ema-trend-yearly-replay/cache/

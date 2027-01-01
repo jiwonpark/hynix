@@ -34,6 +34,8 @@ from typing import Any, Deque, Dict, Iterable, List, Mapping, Optional, Sequence
 
 import aiohttp
 
+from .lighter_btc_journal import BACKUPS, MAX_BYTES, RESERVE_BYTES, BtcEventJournal
+
 
 logger = logging.getLogger(__name__)
 
@@ -1188,6 +1190,7 @@ class BtcScalpRuntime:
         self._last_timestamp_ms = -1
         self._queue: queue.Queue[Optional[Dict[str, Any]]] = queue.Queue(maxsize=RAW_QUEUE_LIMIT)
         self._writer: Optional[threading.Thread] = None
+        self._journal = BtcEventJournal(self.event_path)
         self._writer_stop = threading.Event()
         self._evaluation_inflight = False
         self._lock = threading.RLock()
@@ -1201,6 +1204,8 @@ class BtcScalpRuntime:
             "invalid_frames": 0,
             "dropped_raw_events": 0,
             "queue_overflow": False,
+            "journal_error": None,
+            "journal_last_write_ms": None,
             "first_timestamp_ms": None,
             "latest_timestamp_ms": None,
             "latest_error": None,
@@ -1232,19 +1237,39 @@ class BtcScalpRuntime:
         self._writer_stop.clear()
 
         def run() -> None:
-            self.event_path.parent.mkdir(parents=True, exist_ok=True)
-            with self.event_path.open("a", encoding="utf-8") as stream:
+            retry_at = 0.0
+            try:
                 while not self._writer_stop.is_set() or not self._queue.empty():
                     try:
                         item = self._queue.get(timeout=0.25)
                     except queue.Empty:
                         continue
-                    if item is None:
+                    try:
+                        if item is None:
+                            continue
+                        if time.monotonic() < retry_at:
+                            with self._lock:
+                                self._state["dropped_raw_events"] += 1
+                            continue
+                        self._journal.write(item)
+                        with self._lock:
+                            self._state["journal_last_write_ms"] = item["received_at_ms"]
+                            self._state["journal_error"] = None
+                    except (OSError, ValueError, TypeError, OverflowError) as error:
+                        # Keep draining the bounded queue during a disk outage.
+                        # A malformed event alone must not stop the next valid one.
+                        if isinstance(error, OSError):
+                            retry_at = time.monotonic() + 5
+                        with self._lock:
+                            if self._state["journal_error"] is None:
+                                logger.warning("BTC raw journal write failed: %s", error)
+                            self._state["journal_error"] = str(error)[:180]
+                            self._state["dropped_raw_events"] += 1
+                        self._journal.close()
+                    finally:
                         self._queue.task_done()
-                        continue
-                    stream.write(json.dumps(item, separators=(",", ":"), allow_nan=False) + "\n")
-                    stream.flush()
-                    self._queue.task_done()
+            finally:
+                self._journal.close()
 
         self._writer = threading.Thread(target=run, name="lighter-btc-scalp-journal", daemon=True)
         self._writer.start()
@@ -1253,6 +1278,8 @@ class BtcScalpRuntime:
         self._writer_stop.set()
         if self._writer:
             self._writer.join(timeout=5)
+            if self._writer.is_alive():
+                return
         self._writer = None
 
     def _recent_frames_locked(self, limit: int) -> List[QuoteFrame]:
@@ -1442,7 +1469,15 @@ class BtcScalpRuntime:
             "stale": latest is None or latest_age is None or latest_age > config.max_quote_age_ms * 3,
             "latest_evaluation": latest,
             "config": self.config_schema(),
-            "recorder": {**state, "frames_in_memory": len(self.frames), "frame_capacity": MAX_FRAME_HISTORY, "raw_event_queue_capacity": RAW_QUEUE_LIMIT, "raw_event_queue_size": self._queue.qsize(), "raw_event_journal": str(self.event_path)},
+            "recorder": {
+                **state, "frames_in_memory": len(self.frames), "frame_capacity": MAX_FRAME_HISTORY,
+                "raw_event_queue_capacity": RAW_QUEUE_LIMIT, "raw_event_queue_size": self._queue.qsize(),
+                "raw_event_journal": str(self.event_path),
+                "journal_writer_alive": bool(self._writer and self._writer.is_alive()),
+                "journal_segment_bytes": self._journal.size, "journal_max_segment_bytes": MAX_BYTES,
+                "journal_backup_count": BACKUPS, "journal_reserve_bytes": RESERVE_BYTES,
+                "journal_rotations": self._journal.rotations,
+            },
             "safeguards": {"live_orders": {"state": "BLOCKED", "detail": "Paper-only research build; no signing key or order submitter"}, "queue_overflow": {"state": "WAITING" if state["queue_overflow"] else "PASS", "detail": "Entries disabled after raw-event queue overflow"}, "three_venue_capture": {"state": "PASS" if all(row["connected"] and row["book_valid"] for row in state["venues"].values()) and state["venues"]["lighter"].get("ticker_connected") is True else "WAITING", "detail": "All three books and the Lighter ticker must be valid before an entry can be executable"}},
         }
 

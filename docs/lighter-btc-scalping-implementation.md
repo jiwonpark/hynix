@@ -3,8 +3,31 @@
 This paper-only implementation is mounted inside the Lighter Order-Flow Lab.
 It records public Binance USD-M BTCUSDT depth/aggregate trades, Bybit linear
 BTCUSDT order-book/public-trade messages, and Lighter BTC depth plus ticker
-messages in host availability order. The raw journal is bounded by a write
-queue; an overflow is visible as a blocked safeguard.
+messages in host availability order. An overflow of the bounded write queue
+is visible as a blocked safeguard.
+
+## BTC research log retention
+
+The daemon rotates `backend/lighter_btc_scalp_events.jsonl` before a record
+would take it past 64 MiB. Three closed generations are kept, with `.1`
+newest and `.3` oldest, for a 256 MiB limit. The writer handles rotation
+itself, so no cron job, copy-truncate or service restart is needed. On the
+first write after an upgrade, an oversized legacy file is split into up to
+three recent archives at whole-line boundaries. An incomplete final record
+is discarded on reopen.
+
+The writer checks available space at least every five seconds of activity or
+1 MiB of new data. Below a 512 MiB reserve it stops appending raw events
+and checks again after five seconds. During a write outage it drains the
+queue and counts lost events. Check `recorder.journal_writer_alive`,
+`journal_error`, `journal_last_write_ms`, `journal_rotations` and
+`dropped_raw_events` on `/api/lighter-btc-research/status`. Counters reset
+with the process.
+
+Raw event archives are separate from the in-memory quote frames used for
+the BTC replay. The learned model's `lighter_micro_online_events.jsonl` is
+an independent data source with its own row-based compaction. Leave that
+tape, model weights and account checkpoints in place during log cleanup.
 
 The strategy uses a causal 50 ms grid. At each grid point it reads only the
 latest quote available by the endpoint, measures the preceding 500 ms move,
