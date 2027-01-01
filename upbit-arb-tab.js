@@ -285,6 +285,10 @@
       <div class="uab-sub">New entries use the funded amount. Open P&amp;L includes both spreads and estimated closing fees. Historical entries retain their recorded fills. Lighter uses Binance proxy quotes and funding. Eight-hour settlement is simulated. Exchange minimums and actual fills are not modeled.</div>`;
   }
 
+  function coinLink(symbol) {
+    return `<button type="button" class="kp-link" data-premium-coin="${esc(symbol)}" title="View ${esc(symbol)} Korean premium">${esc(symbol)}</button>`;
+  }
+
   function comparisonDetails(a, key, cfg) {
     const table = (labels, rows, empty) => `<div class="uab-table-wrap"><table class="uab-table"><thead><tr>${labels.map(l=>`<th>${l}</th>`).join("")}</tr></thead><tbody>${rows.join("")||`<tr><td colspan="${labels.length}">${empty}</td></tr>`}</tbody></table></div>`;
     const acct = a.accounts;
@@ -294,20 +298,20 @@
     const candidates = a.candidates.map(c => {
       const rules = c.conditions;
       const budget = rules.spike_budget;
-      return `<tr><td>${esc(c.symbol)}</td><td>${fmtSignedPct(c.entry_premium_pct,3)}</td>
+      return `<tr><td>${coinLink(c.symbol)}</td><td>${fmtSignedPct(c.entry_premium_pct,3)}</td>
         <td>${c.bn_funding_8h_pct == null ? "—" : fmtSignedPct(c.bn_funding_8h_pct,4)}</td>
         <td>$${Number(c.signal_ticket_usd).toFixed(2)}</td><td>${c.hist_spikes}</td><td>${status(rules.max_entry_premium,"Premium ≤ " + cfg.max_entry_premium_pct + "%")} ${status(rules.min_funding_8h,"Funding ≥ " + cfg.min_funding_8h_pct + "%")}
         ${budget ? status(budget,"History") + (budget.status === "OFF" ? "" : ` ≥ ${fmtSignedPct(budget.threshold,4)}`) : ""}</td>
         <td>${c.all_safeguards_pass ? "Pass" : "Blocked"}</td><td>${c.entry_signal ? "Signal" : "—"}</td></tr>`;
     });
     const positions = a.open_positions.map(p => `<tr>
-      <td><b>${esc(p.symbol)}</b> · ${esc(p.perp_source)}</td><td>${fmtDuration(p.hold_sec)}</td><td>$${p.notional_usd.toFixed(2)}</td>
+      <td>${coinLink(p.symbol)} · ${esc(p.perp_source)}</td><td>${fmtDuration(p.hold_sec)}</td><td>$${p.notional_usd.toFixed(2)}</td>
       <td>${fmtSignedPct(p.entry_premium_pct,3)} → ${fmtSignedPct(p.exit_premium_pct,3)}</td>
       <td>${p.funding_usd.toFixed(4)} · ${p.cur_funding_8h_pct == null ? "—" : fmtSignedPct(p.cur_funding_8h_pct,4)}</td><td>${p.exits ? `${fmtSignedUsd(p.est_net_pnl_usd)} · ${fmtSignedPct(p.est_net_pnl_pct,3)}` : "Stale"}</td>
       <td class="uab-num">${p.exit_size_delta_usd == null ? "—" : `${p.exit_size_delta_usd < 0 ? "−" : "+"}$${Math.abs(p.exit_size_delta_usd).toFixed(4)}`}</td>
       <td>${p.exits ? `${condPillHtml(p.exits.TAKE_PROFIT,tpLabel)} ${condPillHtml(p.exits.FUNDING_BLEED_GUARD,rateLabel)}
         ${key === "basket" ? condPillHtml(p.exits.FUNDING_BUDGET,"Cost " + cfg.funding_budget_pct + "%") : ""}` : "Quote unavailable"}</td></tr>`);
-    const closes = a.closed_trades.map(p=>`<tr><td>${esc(p.symbol)}</td><td>${esc(p.exit_kst)}</td><td>${esc(p.exit_reason)}</td>
+    const closes = a.closed_trades.map(p=>`<tr><td>${coinLink(p.symbol)}</td><td>${esc(p.exit_kst)}</td><td>${esc(p.exit_reason)}</td>
       <td>${fmtDuration(p.hold_sec)}</td><td>${fmtSignedUsd(p.net_pnl_usd)} · ${fmtSignedPct(p.net_pnl_pct,3)}</td></tr>`);
     return `<div class="uab-score-strip">Spot cash $${acct.upbit.cash_usd.toFixed(2)} · Free collateral $${acct.hedge.free_collateral_usd.toFixed(2)} · Equity $${acct.combined.equity_usd.toFixed(2)} · ${key === "four" ? "4 slots · $125 target" : `All qualifying pairs · $${cfg.ticket_usd} base${cfg.weight_spikes ? " · spike weighted" : ""}`}</div>
       <div class="uab-carry-subh">Open pairs · exit checks</div>
@@ -495,6 +499,7 @@
             <details><summary>Trial rules and sizing</summary><div id="uabTrialRules"></div></details>
           </div>
         </section>
+        <section id="korean-premium" class="uab-panel" aria-label="Korean premium by coin"></section>
         <div id="upbitCarryWrap" class="uab-panel uab-carry-panel">
           <div id="upbitCarryControlsWrap"></div>
           <div id="upbitCarryLiveWrap"><p class="uab-sub">Loading dual-account Inventory Carry forward paper tracker…</p></div>
@@ -502,6 +507,9 @@
         <div id="upbitArbLiveWrap"><p class="uab-sub">Loading live Upbit KRW ↔ Binance Spot open-wallet scan…</p></div>
       `;
       host.appendChild(root);
+      const premium = root.querySelector("#korean-premium");
+      if (window.UpbitPremiumChart) this.premium = new window.UpbitPremiumChart(premium);
+      else premium.textContent = "Premium chart unavailable. Reload to retry.";
       this.renderControls();
       this.renderCarryControls();
       root.addEventListener("change", (ev) => this.onControlChange(ev));
@@ -530,7 +538,7 @@
         <div class="uab-head">
           <div>
             <h2>🌶️ Kimchi Squeeze <span class="uab-badge-ro">READ ONLY · NO ORDERS</span></h2>
-            <div class="uab-sub">Empirical Upbit KRW ↔ Binance Spot open-wallet dislocation engine — separates transfer-survivable backwardation squeezes from inventory-only micro-bursts.</div>
+            <div class="uab-sub">Upbit KRW ↔ Binance · <a href="#korean-premium">Korean premium charts</a> · <a href="#carry-comparison">Paper portfolios</a></div>
           </div>
           <div class="uab-meta" id="upbitArbMeta">Connecting…</div>
         </div>
@@ -613,6 +621,10 @@
       if (body.dataset.scan === String(t.last_eval_ms)) return;
       body.dataset.scan = String(t.last_eval_ms);
       host.querySelector("#uabTrialSummary").innerHTML = comparisonSummary(t);
+      if (this.premium && !this.openedPremium && window.location.hash === "#korean-premium") {
+        this.openedPremium = true;
+        this.premium.host.scrollIntoView({block:"center"});
+      }
       for (const key of ["four", "basket"]) {
         const el = host.querySelector(`[data-trial="${key}"]`);
         const offsets = Array.from(el.querySelectorAll(".uab-table-wrap"), n => [n.scrollLeft,n.scrollTop]);
@@ -781,7 +793,7 @@
             const guard = c.all_safeguards_pass;
             const status = signal ? `<span class="uab-pill good">ENTRY SIGNAL</span>` : guard ? `<span class="uab-pill wait">WAITING</span>` : `<span class="uab-pill bad">BLOCKED</span>`;
             return `<tr class="${signal ? "uab-row-hit" : ""}">
-              <td><span class="uab-sym">${esc(c.symbol)}</span> <span class="uab-muted">${esc(c.hedge_venue || "—")}</span></td>
+              <td>${coinLink(c.symbol)} <span class="uab-muted">${esc(c.hedge_venue || "—")}</span></td>
               <td class="uab-num">${Number(c.rank_score || 0).toFixed(1)}</td>
               <td class="uab-num">${fmtSignedPct(c.entry_premium_pct, 3)}</td>
               <td class="uab-num">${c.bn_funding_8h_pct === null || c.bn_funding_8h_pct === undefined ? "—" : fmtSignedPct(c.bn_funding_8h_pct, 3)}</td>
@@ -792,7 +804,7 @@
         : `<tr><td colspan="6" class="uab-muted">No two-way Upbit/perp quotes available yet.</td></tr>`;
       const positionRows = positions.length
         ? positions.map((p) => `<tr>
-            <td><span class="uab-sym">${esc(p.symbol)}</span> <span class="uab-muted">${esc(p.hedge_venue || "—")}</span></td>
+            <td>${coinLink(p.symbol)} <span class="uab-muted">${esc(p.hedge_venue || "—")}</span></td>
             <td>${esc(p.entry_kst || "—")}</td>
             <td class="uab-num">${fmtDuration(p.hold_sec)}</td>
             <td class="uab-num">${fmtSignedPct(p.entry_premium_pct, 3)} → ${fmtSignedPct(p.exit_premium_pct, 3)}</td>
@@ -802,7 +814,7 @@
         : `<tr><td colspan="6" class="uab-muted">No open paper positions. Entry signals are still evaluated independently.</td></tr>`;
       const tradeRows = trades.length
         ? trades.slice(0, 10).map((t) => `<tr>
-            <td><span class="uab-sym">${esc(t.symbol)}</span></td>
+            <td>${coinLink(t.symbol)}</td>
             <td>${esc(t.exit_kst || t.entry_kst || "—")}</td>
             <td>${esc(t.exit_reason || "—")}</td>
             <td class="uab-num ${Number(t.net_pnl_usd) >= 0 ? "uab-pos" : "uab-neg"}">${fmtSignedUsd(t.net_pnl_usd)}</td>
@@ -917,6 +929,13 @@
     onClick(event) {
       const target = event.target;
       if (!target || !target.closest) return;
+      const coin = target.closest("[data-premium-coin]");
+      if (coin && this.premium) {
+        this.premium.input.value = "";
+        this.premium.choose(coin.dataset.premiumCoin);
+        this.premium.host.scrollIntoView({block:"center"});
+        return;
+      }
       const restart = target.closest("[data-action='trial-restart']");
       if (restart) {
         this.restartComparison(restart);
@@ -978,6 +997,7 @@
         return;
       }
       if (target.closest("[data-action='refresh']")) {
+        this.premium?.load();
         this.refresh(true);
         return;
       }
@@ -1133,7 +1153,7 @@
               ? ` <span class="uab-pill info" title="${railSurv} rail-adjusted survivable (≥90s on ≤1m fast rail)">+${railSurv - stdSurv} fast</span>`
               : "";
             return `<tr>
-              <td><span class="uab-sym">${esc(p.symbol)}</span> <span class="uab-muted">${esc((p.rails || []).join("/"))}</span></td>
+              <td>${coinLink(p.symbol)} <span class="uab-muted">${esc((p.rails || []).join("/"))}</span></td>
               <td class="uab-num">${Number(p.count)}</td>
               <td class="uab-num ${stdSurv > 0 || railSurv > 0 ? "uab-pos" : "uab-muted"}">${stdSurv} (${Number(p.survival_pct).toFixed(0)}%)${railNote}</td>
               <td class="uab-num">${esc(fmtDuration(p.max_duration_sec))}</td>
@@ -1246,7 +1266,7 @@
               ? `<span class="uab-pill good">QUALIFIED</span>`
               : `${condPillHtml(conds.min_net_pct?.status, "NET")} ${conds.max_withdraw_fee_usd?.status === "WAITING" ? condPillHtml("WAITING", "GAS") : ""} ${conds.min_vol_krw_b?.status === "WAITING" ? condPillHtml("WAITING", "VOL") : ""} ${conds.require_hedge_venue?.status === "WAITING" ? condPillHtml("WAITING", "HEDGE") : ""} ${pbCond && (pbCond.status === "WAITING" || pbCond.status === "UNAVAILABLE") ? condPillHtml(pbCond.status, "PLAYBOOK") : ""}`;
             return `<tr class="${r.alert_qualified ? "uab-row-hit" : ""}">
-              <td><span class="uab-sym">${esc(r.symbol)}</span><span class="uab-name">${esc(r.upbit_en || r.binance_name || "")}</span></td>
+              <td>${coinLink(r.symbol)}<span class="uab-name">${esc(r.upbit_en || r.binance_name || "")}</span></td>
               <td class="uab-num">${Number(r.vol_24h_krw_b).toFixed(1)}B</td>
               <td class="uab-num">${r.upbit_spread_bps !== null ? `${Number(r.upbit_spread_bps).toFixed(1)} bp` : "—"}</td>
               <td class="uab-num">$${Math.round(Number(r.upbit_l15_depth_usd || 0)).toLocaleString()}</td>
@@ -1266,7 +1286,7 @@
       const spikeRowsHtml = combinedSpikes.length
         ? combinedSpikes.map((s) => `<tr>
             <td><span class="uab-pill ${s.status === "ACTIVE" ? "good" : "muted"}">${esc(s.status)}</span></td>
-            <td><span class="uab-sym">${esc(s.symbol)}</span> <span class="uab-muted">${esc(s.upbit_en || "")}</span></td>
+            <td>${coinLink(s.symbol)} <span class="uab-muted">${esc(s.upbit_en || "")}</span></td>
             <td>${esc(s.started_at_kst || "—")}</td>
             <td class="uab-num">${esc(fmtDuration(s.duration_sec))} (${Number(s.samples) || 1}x)</td>
             <td class="uab-num uab-pos">${fmtSignedPct(s.peak_net_pct)}</td>
@@ -1402,11 +1422,13 @@
 
     start() {
       this.stop();
+      this.premium?.start();
       this.refresh(true);
       this.timer = setInterval(() => this.refresh(false), 10000);
     }
 
     stop() {
+      this.premium?.stop();
       if (this.timer) {
         clearInterval(this.timer);
         this.timer = 0;
