@@ -1609,6 +1609,15 @@ requires terminal authentication and replaces all four histories. Upgrading an
 older checkpoint starts only the missing portfolios on the next scan. Preserve
 the standalone tracker, earlier trades, active spikes and earlier comparisons.
 
+Use the same four comparison ledgers in the Inventory Carry portfolio tracker.
+Selecting a method changes only the local view. Show its start and scan times,
+spot and hedge balances, equity before closing fees, net P&L if closed, positions,
+exits and entry checks. Link each comparison heading to its matching tracker and
+each tracker to its own rules in the shared comparison editor. Keep the original
+standalone tracker with $1,000 reference quotes separate. Its save and reset
+controls apply only to that account pair. Never fall back to the original
+balances when comparison data is unavailable.
+
 Show lifetime metrics with their own start times. For the common chart subtract
 each existing book's net liquidation P&L on the first jointly priced scan. A book
 that starts on that scan uses its pre-fill zero, so entry costs appear immediately.

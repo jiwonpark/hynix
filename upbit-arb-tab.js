@@ -218,6 +218,46 @@
   const trialNames = {four:"Four pairs", basket:"Broad basket", rotation:"Rotation", basket_rotation:"Basket + rotation"};
   const trialColors = {four:"#2563eb", basket:"#0f766e", rotation:"#9333bf", basket_rotation:"#c2500a"};
   const trialKeys = t=>Object.keys(trialNames).filter(k=>t[k]);
+  const trackerNames = {...trialNames, standalone:"Original · $1k quotes"};
+  const trackerStorage = "kimchi.carry.method";
+  function storedMethod() {
+    try {
+      const key = localStorage.getItem(trackerStorage);
+      if (Object.hasOwn(trackerNames, key)) return key;
+    } catch (_) {}
+    return "four";
+  }
+
+  function accountCards(accounts, stale) {
+    const {upbit, hedge, combined} = accounts;
+    const money = n => Number.isFinite(n) ? "$" + n.toFixed(2) : "—";
+    const pnl = n => Number.isFinite(n) ? fmtSignedUsd(n) : "—";
+    const equity = n => stale ? "Stale" : money(n);
+    return `<div class="uab-carry-accts">
+      <div class="uab-carry-acct upbit">
+        <div class="uab-carry-acct-title">Upbit spot <span class="uab-pill info">Long</span></div>
+        <div class="uab-carry-acct-eq">${equity(upbit.equity_usd)}</div>
+        <div class="uab-carry-acct-rows">Cash ${money(upbit.cash_usd)} · Spot ${equity(upbit.spot_value_usd)}<br>
+          P&amp;L ${stale ? "—" : pnl(upbit.pnl_usd)} · Fees ${money(upbit.fees_usd)}</div>
+      </div>
+      <div class="uab-carry-acct hedge">
+        <div class="uab-carry-acct-title">Lighter / Binance perpetual <span class="uab-pill info">Short</span></div>
+        <div class="uab-carry-acct-eq">${equity(hedge.equity_usd)}</div>
+        <div class="uab-carry-acct-rows">Free ${money(hedge.free_collateral_usd)} · Margin ${money(hedge.margin_used_usd)}<br>
+          P&amp;L ${stale ? "—" : pnl(hedge.pnl_usd)} · Funding ${pnl(hedge.funding_usd)} · Min margin ${stale || !Number.isFinite(hedge.min_margin_ratio_pct) ? "—" : hedge.min_margin_ratio_pct.toFixed(1)+"%"}</div>
+      </div>
+      <div class="uab-carry-acct total">
+        <div class="uab-carry-acct-title">Combined equity <span class="uab-pill good">Paper only</span></div>
+        <div class="uab-carry-acct-eq">${equity(combined.equity_usd)}
+          <span class="uab-sub">${stale || !Number.isFinite(combined.pnl_pct) ? "" : fmtSignedPct(combined.pnl_pct, 3)}</span></div>
+        <div class="uab-carry-acct-rows">
+          <strong>Net if closed ${stale ? "—" : pnl(combined.net_if_closed_usd)}</strong> · Est. exit fees ${stale ? "—" : money(combined.est_close_fees_usd)}<br>
+          Realized ${pnl(combined.realized_pnl_usd)} · Unrealized ${stale ? "—" : pnl(combined.unrealized_pnl_usd)}<br>
+          Open ${combined.open_positions_count ?? "—"} · Closed ${combined.closed_trades_count ?? "—"} · Win rate ${Number.isFinite(combined.win_rate_pct) ? combined.win_rate_pct.toFixed(1)+"%" : "—"}
+        </div>
+      </div>
+    </div>`;
+  }
 
   function comparisonPlot(curve) {
     if (!curve || curve.length < 2 || curve[0][0] === curve[curve.length - 1][0]) {
@@ -270,7 +310,7 @@
       ${t.rotation ? ` · Rotation since ${esc(t.rotation.started_at_kst)}` : ""}
       ${t.basket_rotation ? ` · Basket + rotation since ${esc(t.basket_rotation.started_at_kst)}` : ""}</div>
       <div class="uab-trial-grid">
-        <div class="uab-table-wrap"><table class="uab-table" id="uabTrialScore"><thead><tr><th>Since each start</th>${keys.map(k=>`<th class="uab-num" style="color:${colors[k]}">${names[k]}</th>`).join("")}</tr></thead>
+        <div class="uab-table-wrap"><table class="uab-table" id="uabTrialScore"><thead><tr><th>Since each start</th>${keys.map(k=>`<th class="uab-num"><button type="button" class="uab-method-link" style="color:${colors[k]}" data-view-method="${k}" title="Open ${names[k]} in the tracker">${names[k]} ↓</button></th>`).join("")}</tr></thead>
         <tbody>
           ${row("P&amp;L if closed", a => a.stale_symbols.length ? "Stale" : usd(a.net_if_closed_usd))}
           ${row("At $1,000 quotes", a => usd(a.exit_pricing?.fixed_net_usd))}
@@ -311,7 +351,6 @@
     const basket = key.startsWith("basket");
     const rotatingBasket = key === "basket_rotation";
     const table = (labels, rows, empty) => `<div class="uab-table-wrap"><table class="uab-table"><thead><tr>${labels.map(l=>`<th>${l}</th>`).join("")}</tr></thead><tbody>${rows.join("")||`<tr><td colspan="${labels.length}">${empty}</td></tr>`}</tbody></table></div>`;
-    const acct = a.accounts;
     const status = (r, label) => condPillHtml(r ? r.status : "UNAVAILABLE", label);
     const tpLabel = "TP " + cfg.take_profit_spread_pct + "%";
     const rateLabel = "Rate " + cfg.funding_bleed_exit_8h_pct + "%";
@@ -330,22 +369,28 @@
         ${rotatingBasket ? `<td>${status(rules.switch_discount,"Discount ≥ "+cfg.min_discount_pct+" pp")} ${pp(rules.switch_discount?.value)}</td>` : ""}</tr>`;
     });
     const positions = a.open_positions.map(p => `<tr>
-      <td>${coinLink(p.symbol)} · ${esc(p.perp_source)}</td><td>${fmtDuration(p.hold_sec)}</td><td>$${p.notional_usd.toFixed(2)}</td>
-      <td>${fmtSignedPct(p.entry_premium_pct,3)} → ${fmtSignedPct(p.exit_premium_pct,3)}</td>
+      <td>${coinLink(p.symbol)} · ${esc(p.perp_source)}<br><small class="uab-muted">${esc(p.entry_kst)}</small></td><td>${fmtDuration(p.hold_sec)}</td><td>$${p.notional_usd.toFixed(2)}</td>
+      <td>${fmtSignedPct(p.entry_premium_pct,3)} → ${p.exits ? fmtSignedPct(p.exit_premium_pct,3) : "—"}</td>
       <td>${p.funding_usd.toFixed(4)} · ${p.cur_funding_8h_pct == null ? "—" : fmtSignedPct(p.cur_funding_8h_pct,4)}</td><td>${p.exits ? `${fmtSignedUsd(p.est_net_pnl_usd)} · ${fmtSignedPct(p.est_net_pnl_pct,3)}` : "Stale"}</td>
       <td class="uab-num">${p.exit_size_delta_usd == null ? "—" : `${p.exit_size_delta_usd < 0 ? "−" : "+"}$${Math.abs(p.exit_size_delta_usd).toFixed(4)}`}</td>
+      <td>${p.exits && Number.isFinite(p.margin_ratio_pct) ? p.margin_ratio_pct.toFixed(1)+"%" : "—"}</td>
       <td>${p.exits ? `${condPillHtml(p.exits.TAKE_PROFIT,tpLabel)} ${condPillHtml(p.exits.FUNDING_BLEED_GUARD,rateLabel)}
         ${basket ? condPillHtml(p.exits.FUNDING_BUDGET,"Cost " + cfg.funding_budget_pct + "%") : ""}
         ${switchStatus(p.rotation)}` : "Quote unavailable"}</td></tr>`);
     const closes = a.closed_trades.map(p=>`<tr><td>${coinLink(p.symbol)}</td><td>${esc(p.exit_kst)}</td><td>${p.rotation ? switchStatus(p.rotation) : esc(p.exit_reason)}</td>
       <td>${fmtDuration(p.hold_sec)}</td><td>${fmtSignedUsd(p.net_pnl_usd)} · ${fmtSignedPct(p.net_pnl_pct,3)}</td></tr>`);
-    return `<div class="uab-score-strip">Spot cash $${acct.upbit.cash_usd.toFixed(2)} · Free collateral $${acct.hedge.free_collateral_usd.toFixed(2)} · Equity ${a.stale_symbols.length ? "stale" : "$"+acct.combined.equity_usd.toFixed(2)} · ${!basket ? "4 slots · $125 target" : `All qualifying pairs · $${cfg.ticket_usd} base${cfg.weight_spikes ? " · spike weighted" : ""}`}</div>
+    return `<div class="uab-score-strip">
+        <b>${!basket ? "4 slots · $125 target" : `All qualifying pairs · $${cfg.ticket_usd} base${cfg.weight_spikes ? " · spike weighted" : ""}`}</b>
+        · ${a.scans?.toLocaleString() ?? "—"} scans · ${a.signal_count.toLocaleString()} signals · ${a.fills.toLocaleString()} fills
+        · ${a.utilization_pct.toFixed(1)}% deployed · ${a.max_dd_pct.toFixed(3)}% max drawdown
+        <button type="button" class="uab-btn" data-view-rules="${key}">View trial rules</button>
+      </div>
       ${key.endsWith("rotation") ? `<p class="uab-sub">PAPER · ${a.switch_count} switches since ${esc(a.started_at_kst)}. Discount is the market median ${cfg.use_baseline?"plus each coin’s prior "+cfg.baseline_scans+"-scan EMA offset ":""}minus its buy premium.
         ${rotatingBasket ? "Regular entries follow the broad basket rules. The discount applies only to replacements. If cash cannot cover all new targets, compare held pairs with eligible coins outside this basket." : "Candidates rank by discount less round-trip fees. With all slots full, compare each sale with an eligible replacement at funded sizes."}
         Switch at most one pair per scan. The estimate deducts switching fees${cfg.use_funding_adjustment?" and any funding disadvantage over "+cfg.funding_hours+"h":""}. It is never credited to P&amp;L. Unavailable means no eligible priced replacement or no need to switch. A switch can realize a loss.</p>` : ""}
-      <div class="uab-carry-subh">Open pairs · exit checks</div>
-      ${table(["Pair / quote", "Held", "Spot", "Premium", "Paid or received / rate", "Net if closed", "Size impact", "Paper exits"], positions, "No open pairs")}
-      <div class="uab-carry-subh">Latest exits</div>
+      <div class="uab-carry-subh">Open pairs (${positions.length}) · exit checks</div>
+      ${table(["Pair / entered", "Held", "Spot", "Premium", "Paid or received / rate", "Net if closed", "Size impact", "Margin", "Paper exits"], positions, "No open pairs")}
+      <div class="uab-carry-subh">Latest exits · ${closes.length} of ${a.closed}</div>
       ${table(["Coin","Closed","Reason","Held","Net"], closes, "No closed pairs yet")}
       <div class="uab-carry-subh">Entry checks · ${a.entry_signals.length} signals on the latest scan</div>
       ${table(["Coin","Premium","Funding / 8h","Signal size","Spikes","Paper rules","Safeguards","Match",...(rotatingBasket?["Replacement only"]:[])],candidates, "No two-way books")}`;
@@ -360,7 +405,8 @@
         `<input type="checkbox" data-arm="${key}" data-rule="${name}"${cfg[name] ? " checked" : ""}>`;
       const field = (label, name, toggleName, ...range) => `<div class="uab-field"><label>
         ${toggleName ? toggle(toggleName) : ""}${label}${name ? input(name, ...range) : ""}</label></div>`;
-      return `<h4>${key === "rotation" ? "Relative rotation" : trialNames[key]}</h4>
+      return `<h4 id="uabRules-${key}" tabindex="-1">${key === "rotation" ? "Relative rotation" : trialNames[key]}
+          <button type="button" class="uab-btn" data-view-method="${key}">Open tracker ↓</button></h4>
         <div class="uab-controls">
         ${field("Entry premium ≤ %","max_entry_premium_pct","use_max_entry_premium",-5,2,0.001)}
         ${field("Funding ≥ % / 8h","min_funding_8h_pct","use_min_funding_8h",-2,1,0.0001)}
@@ -449,7 +495,23 @@
     .uab-fr.warn { color: #b91c1c; font-weight: 700; }
     .uab-table td.uab-reasons { text-align: left !important; white-space: normal !important; max-width: none !important; min-width: 260px; font-size: 11.5px; color: #991b1b; line-height: 1.4; }
     .uab-footnote { font-size: 11.5px; color: #64748b; line-height: 1.55; margin-top: 8px; }
-    #carry-comparison { scroll-margin-top: 72px; }
+    #carry-comparison, #upbitCarryWrap, #uabTrialRules h4 { scroll-margin-top: 76px; }
+    #uabTrialScore .uab-method-link { font:inherit; background:none; border:0; padding:0; cursor:pointer; width:auto; white-space:nowrap; text-decoration:underline; text-underline-offset:3px; }
+    #uabCarryMethods { display:flex; flex-wrap:wrap; gap:5px; margin:10px 0; }
+    #uabCarryMethods button { border-bottom:3px solid var(--method); }
+    #uabCarryMethods button[aria-pressed="true"] { background:var(--method); color:white; border-color:var(--method); }
+    #uabCarryMethods button:last-child { margin-left:auto; }
+    #upbitCarryWrap .uab-sub { line-height:1.5; }
+    #upbitCarryWrap .uab-score-strip button { margin-left:auto; }
+    #upbitCarryWrap .uab-table-wrap { max-height:365px; overflow:auto; }
+    #upbitCarryWrap .uab-table th { position:sticky; top:0; background:white; }
+    #upbitCarryWrap .uab-split-2 { grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr)); }
+    #upbitCarryWrap .uab-carry-acct-title { flex-wrap:wrap; gap:5px; }
+    @media(max-width:670px) {
+      #uabCarryMethods { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+      #uabCarryMethods button:last-child { grid-column:span 2; margin-left:0; }
+      #uabCarryMethods button { padding:7px 4px !important; white-space:normal; }
+    }
     #carry-comparison details { border-top: 1px solid #e2e8f0; padding: 9px 0 4px; margin-top: 8px; }
     #carry-comparison summary { cursor: pointer; font-weight: 650; color: #334155; }
     #carry-comparison .uab-sub { line-height: 1.5; }
@@ -465,7 +527,7 @@
     .uab-trial-plot strong { font-size:17px; }
     #uabTrialScore td, #uabTrialScore th { padding:6px 5px; font-variant-numeric:tabular-nums; }
     #uabTrialScore tbody tr:first-child { background:#f0fdfa; font-weight:700; }
-    #uabTrialRules h4 { margin:14px 0 4px; }
+    #uabTrialRules h4 { margin:14px 0 4px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
     #uabTrialRules label { flex-wrap:wrap; }
     @media(max-width:1230px) { .uab-trial-grid { grid-template-columns: minmax(0,1fr); gap:10px; } }
     .uab-carry-panel { border-left: 4px solid #0f766e; }
@@ -497,6 +559,7 @@
       this.timer = 0;
       this.mounted = false;
       this.chimeSeenIds = new Set();
+      this.carryMethod = storedMethod();
       this.carryDraft = null;
       this.carryDirty = false;
       this.carrySaving = false;
@@ -530,20 +593,25 @@
           <div id="uabTrialTime" class="uab-sub">Loading paper portfolios…</div>
           <div id="uabTrialBody" hidden>
             <div id="uabTrialSummary"></div>
-            <details><summary>Four pairs · holdings, exits and entry checks</summary><div data-trial="four"></div></details>
-            <details><summary>Broad basket · holdings, exits and entry checks</summary><div data-trial="basket"></div></details>
-            <details><summary>Relative rotation · holdings, switches and entry checks</summary><div data-trial="rotation"></div></details>
-            <details><summary>Basket + rotation · holdings, switches and entry checks</summary><div data-trial="basket_rotation"></div></details>
+            <p class="uab-sub">Select a portfolio name above to inspect both accounts, positions, exits and entry checks.</p>
             <details hidden><summary>First three portfolios · earlier comparison</summary><div id="uabPreviousCurve"></div></details>
             <details><summary>Four pairs and basket · original P&amp;L history</summary><div id="uabOriginalCurve"></div></details>
-            <details><summary>Trial rules and sizing</summary><div id="uabTrialRules"></div></details>
+            <details><summary>Trial rules and sizing</summary>
+              <p class="uab-sub">Edits apply only when you start a new comparison. This replaces all four paper histories after confirmation.</p>
+              <div id="uabTrialRules"></div></details>
           </div>
         </section>
         <section id="korean-premium" class="uab-panel" aria-label="Korean premium by coin"></section>
-        <div id="upbitCarryWrap" class="uab-panel uab-carry-panel">
-          <div id="upbitCarryControlsWrap"></div>
-          <div id="upbitCarryLiveWrap"><p class="uab-sub">Loading dual-account Inventory Carry forward paper tracker…</p></div>
-        </div>
+        <section id="upbitCarryWrap" class="uab-panel uab-carry-panel" aria-label="Inventory Carry tracker">
+          <h3>Inventory Carry · Portfolio tracker <span class="uab-badge-ro">PAPER ONLY · 2 ACCOUNTS</span></h3>
+          <div id="uabCarryMethods" role="group" aria-label="Paper portfolio">
+            ${Object.entries(trackerNames).map(([key,name])=>`<button type="button" class="uab-btn" data-method="${key}"
+              aria-pressed="${this.carryMethod===key}" style="--method:${trialColors[key] || "#475569"}">${name}</button>`).join("")}
+          </div>
+          <div id="upbitCarryControlsWrap" hidden></div>
+          <div id="uabCarryTime" class="uab-sub" role="status">Loading paper accounts…</div>
+          <div id="upbitCarryLiveWrap"></div>
+        </section>
         <div id="upbitArbLiveWrap"><p class="uab-sub">Loading live Upbit KRW ↔ Binance Spot open-wallet scan…</p></div>
       `;
       host.appendChild(root);
@@ -578,7 +646,7 @@
         <div class="uab-head">
           <div>
             <h2>🌶️ Kimchi Squeeze <span class="uab-badge-ro">READ ONLY · NO ORDERS</span></h2>
-            <div class="uab-sub">Upbit KRW ↔ Binance · <a href="#korean-premium">Korean premium charts</a> · <a href="#carry-comparison">Paper portfolios</a></div>
+            <div class="uab-sub">Upbit KRW ↔ Binance · <a href="#korean-premium">Korean premium charts</a> · <a href="#carry-comparison">Compare portfolios</a> · <a href="#upbitCarryWrap">Portfolio tracker</a></div>
           </div>
           <div class="uab-meta" id="upbitArbMeta">Connecting…</div>
         </div>
@@ -672,13 +740,9 @@
         previous.parentElement.hidden = !t.previous_matched;
         if (t.previous_matched) previous.innerHTML = `<div class="uab-sub">Since ${esc(t.previous_matched.started_at_kst)} · Four pairs in blue · Broad basket in teal · Rotation in purple</div>`+comparisonPlot(t.previous_matched.curve);
       }
-      for (const key of trialKeys(t)) {
-        const el = host.querySelector(`[data-trial="${key}"]`);
-        const offsets = Array.from(el.querySelectorAll(".uab-table-wrap"), n => [n.scrollLeft,n.scrollTop]);
-        el.innerHTML = comparisonDetails(t[key],key,t.rules[key]);
-        el.querySelectorAll(".uab-table-wrap").forEach((n,i)=>{
-          if (offsets[i]) [n.scrollLeft, n.scrollTop] = offsets[i];
-        });
+      if (!this.openedTracker && typeof window !== "undefined" && window.location.hash === "#upbitCarryWrap") {
+        this.openedTracker = true;
+        document.getElementById("upbitCarryWrap")?.scrollIntoView({block:"start"});
       }
     }
 
@@ -736,10 +800,14 @@
       return Object.assign({}, defaults, serverCfg, this.carryDraft || {});
     }
 
-    renderCarryControls() {
+    renderCarryControls(keepEdits = false) {
       if (typeof document === "undefined") return;
       const wrap = document.getElementById("upbitCarryControlsWrap");
       if (!wrap) return;
+      const visible = this.carryMethod === "standalone" && this.payload?.inventory_carry?.config;
+      if (visible && keepEdits && this.carryDirty && !wrap.hidden) return;
+      wrap.hidden = !visible;
+      if (wrap.hidden) return;
       const c = this.getCarryConfig();
       const presets = [
         { u: 500, h: 500, label: "$500 + $500" },
@@ -756,9 +824,8 @@
       wrap.innerHTML = `
         <h3>
           <span>
-            Inventory Carry · Standalone tracker
-            <span class="uab-pill ${c.paper_enabled ? "good" : "muted"}">${c.paper_enabled ? "PAPER TRACKER ON" : "PAPER PAUSED"}</span>
-            <span class="uab-pill info">ZERO TRANSFER · 2 ACCOUNTS</span>
+            Original standalone tracker
+            <span class="uab-pill ${this.payload.inventory_carry.config.paper_enabled ? "good" : "muted"}">${this.payload.inventory_carry.config.paper_enabled ? "PAPER TRACKER ON" : "PAPER PAUSED"}</span>
             ${levWarn}
             ${dirtyTag}
           </span>
@@ -768,7 +835,7 @@
             <button type="button" class="uab-btn" data-action="carry-reset"${this.carrySaving ? " disabled" : ""}>Reset Paper Accounts</button>
           </span>
         </h3>
-        <div class="uab-sub" style="margin-top:0;">Original paper accounts · Long Upbit spot and short perp · Settings and resets here apply only to the standalone tracker.</div>
+        <div class="uab-sub">Independent accounts with $1,000 reference quotes. Saving or resetting here affects only the original tracker. The four comparison portfolios keep running.</div>
         <div class="uab-controls">
           <div class="uab-field">
             <label for="uabCarryUpbitCap">Upbit Account ($)</label>
@@ -814,27 +881,65 @@
       `;
     }
 
+    selectCarryMethod(key) {
+      if (!Object.hasOwn(trackerNames, key)) return;
+      this.carryMethod = key;
+      try { localStorage.setItem(trackerStorage,key); } catch (_) {}
+      this.renderCarryControls();
+      this.renderCarryLive();
+    }
+
     renderCarryLive() {
       if (typeof document === "undefined") return;
       const wrap = document.getElementById("upbitCarryLiveWrap");
       if (!wrap) return;
-      const snap = this.payload && this.payload.inventory_carry;
-      if (!snap || typeof snap !== "object") {
-        wrap.innerHTML = `<p class="uab-sub">Waiting for the paper tracker…</p>`;
+      const key = this.carryMethod;
+      const original = key === "standalone";
+      const source = original ? this.payload?.inventory_carry : this.payload?.carry_comparison;
+      const snap = original ? source : source?.[key];
+      const status = document.getElementById("uabCarryTime");
+      const methods = document.getElementById("uabCarryMethods");
+      methods.querySelectorAll("[data-method]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.method===key)));
+      const age = Date.now() - source?.last_eval_ms;
+      const acct = snap?.accounts;
+      const ready = source?.ok && acct?.upbit && acct.hedge && acct.combined &&
+        Array.isArray(snap.open_positions) && Array.isArray(snap.closed_trades) && Array.isArray(snap.candidates) &&
+        (original ? source.config : source.rules?.[key] && Array.isArray(snap.entry_signals) && Array.isArray(snap.stale_symbols));
+      const unavailable = this.streamError || !this.connected || !ready || !Number.isFinite(age) || age > 65000 || age < -10000;
+      const missing = original ? snap?.open_positions?.filter(p=>p.last_seen_ms !== source.last_eval_ms).map(p=>p.symbol) : snap?.stale_symbols;
+      const stamp = source?.last_eval_kst ? " · Last scan " + source.last_eval_kst : "";
+      status.className = unavailable || missing?.length ? "uab-error" : "uab-sub";
+      if (unavailable) {
+        status.textContent = trackerNames[key] + " · " + (this.streamError || source?.error ||
+          (ready ? "Paper data is stale" : "Paper accounts unavailable")) + stamp;
+        wrap.innerHTML = '<button type="button" class="uab-btn" data-action="refresh">Retry scan</button>';
+        delete wrap.dataset.scan;
         return;
       }
+      status.textContent = trackerNames[key] + " · Paper since " + snap.started_at_kst + stamp +
+        (missing.length ? " · Missing quotes for " + missing.join(", ") : "");
+      const same = wrap.dataset.method === key;
+      if (same && !original && wrap.dataset.scan === String(source.last_eval_ms)) return;
+      const offsets = same ? Array.from(wrap.querySelectorAll(".uab-table-wrap"),n=>[n.scrollLeft,n.scrollTop]) : [];
+      wrap.dataset.method = key;
+      wrap.dataset.scan = String(source.last_eval_ms);
+      const cards = accountCards(acct, missing.length > 0);
+      wrap.innerHTML = cards + (original ? this.originalDetails(snap) :
+        `<div data-trial="${key}">${comparisonDetails(snap,key,source.rules[key])}</div>
+         <div class="uab-footnote">Same paper accounts as the forward comparison. Long Upbit spot and short perpetual, priced at funded sizes. Lighter uses Binance proxy quotes and funding. Net if closed includes estimated exit fees. No live orders.</div>`);
+      wrap.querySelectorAll(".uab-table-wrap").forEach((n,i)=>{
+        if (offsets[i]) [n.scrollLeft, n.scrollTop] = offsets[i];
+      });
+    }
 
-      const accounts = snap.accounts || {};
-      const upbit = accounts.upbit || {};
-      const hedge = accounts.hedge || {};
-      const combined = accounts.combined || {};
+    originalDetails(snap) {
       const candidates = Array.isArray(snap.candidates) ? snap.candidates : [];
       const positions = Array.isArray(snap.open_positions) ? snap.open_positions : [];
       const trades = Array.isArray(snap.closed_trades) ? snap.closed_trades : [];
       const signals = Array.isArray(snap.entry_signals) ? snap.entry_signals : [];
       const lastEval = snap.last_eval_kst || "—";
       const candidateRows = candidates.length
-        ? candidates.slice(0, 12).map((c) => {
+        ? candidates.map((c) => {
             const cond = c.conditions || {};
             const signal = c.entry_signal;
             const guard = c.all_safeguards_pass;
@@ -854,13 +959,13 @@
             <td>${coinLink(p.symbol)} <span class="uab-muted">${esc(p.hedge_venue || "—")}</span></td>
             <td>${esc(p.entry_kst || "—")}</td>
             <td class="uab-num">${fmtDuration(p.hold_sec)}</td>
-            <td class="uab-num">${fmtSignedPct(p.entry_premium_pct, 3)} → ${fmtSignedPct(p.exit_premium_pct, 3)}</td>
-            <td class="uab-num ${Number(p.est_net_pnl_usd) >= 0 ? "uab-pos" : "uab-neg"}">${fmtSignedUsd(p.est_net_pnl_usd)}</td>
-            <td class="uab-num">${Number(p.margin_ratio_pct || 0).toFixed(1)}%</td>
+            <td class="uab-num">${fmtSignedPct(p.entry_premium_pct, 3)} → ${p.last_seen_ms === snap.last_eval_ms ? fmtSignedPct(p.exit_premium_pct, 3) : "—"}</td>
+            <td class="uab-num ${Number(p.est_net_pnl_usd) >= 0 ? "uab-pos" : "uab-neg"}">${p.last_seen_ms === snap.last_eval_ms ? fmtSignedUsd(p.est_net_pnl_usd) : "Stale"}</td>
+            <td class="uab-num">${p.last_seen_ms === snap.last_eval_ms ? p.margin_ratio_pct.toFixed(1)+"%" : "—"}</td>
           </tr>`).join("")
         : `<tr><td colspan="6" class="uab-muted">No open paper positions. Entry signals are still evaluated independently.</td></tr>`;
       const tradeRows = trades.length
-        ? trades.slice(0, 10).map((t) => `<tr>
+        ? trades.map((t) => `<tr>
             <td>${coinLink(t.symbol)}</td>
             <td>${esc(t.exit_kst || t.entry_kst || "—")}</td>
             <td>${esc(t.exit_reason || "—")}</td>
@@ -869,12 +974,7 @@
           </tr>`).join("")
         : `<tr><td colspan="5" class="uab-muted">No closed paper trades yet.</td></tr>`;
 
-      wrap.innerHTML = `
-        <div class="uab-carry-accts">
-          <div class="uab-carry-acct upbit"><div class="uab-carry-acct-title"><span>Upbit Spot Account</span><span class="uab-pill info">LONG INVENTORY</span></div><div class="uab-carry-acct-eq">$${Number(upbit.equity_usd || 0).toFixed(2)}</div><div class="uab-carry-acct-rows">Cash $${Number(upbit.cash_usd || 0).toFixed(2)} · Spot $${Number(upbit.spot_value_usd || 0).toFixed(2)}<br>P&amp;L ${fmtSignedUsd(upbit.pnl_usd)} · Fees $${Number(upbit.fees_usd || 0).toFixed(2)}</div></div>
-          <div class="uab-carry-acct hedge"><div class="uab-carry-acct-title"><span>Lighter / Binance Perp Account</span><span class="uab-pill info">SHORT HEDGE</span></div><div class="uab-carry-acct-eq">$${Number(hedge.equity_usd || 0).toFixed(2)}</div><div class="uab-carry-acct-rows">Free $${Number(hedge.free_collateral_usd || 0).toFixed(2)} · Margin $${Number(hedge.margin_used_usd || 0).toFixed(2)}<br>P&amp;L ${fmtSignedUsd(hedge.pnl_usd)} · Funding ${fmtSignedUsd(hedge.funding_usd)} · Min margin ${hedge.min_margin_ratio_pct == null ? "—" : `${Number(hedge.min_margin_ratio_pct).toFixed(1)}%`}</div></div>
-          <div class="uab-carry-acct total"><div class="uab-carry-acct-title"><span>Combined Paper Result</span><span class="uab-pill good">PAPER ONLY · NO ORDERS</span></div><div class="uab-carry-acct-eq">$${Number(combined.equity_usd || 0).toFixed(2)} <span class="uab-sub">${fmtSignedPct(combined.pnl_pct, 3)}</span></div><div class="uab-carry-acct-rows">Net P&amp;L ${fmtSignedUsd(combined.pnl_usd)} · Realized ${fmtSignedUsd(combined.realized_pnl_usd)} · Unrealized ${fmtSignedUsd(combined.unrealized_pnl_usd)}<br>Open ${Number(combined.open_positions_count || 0)} · Closed ${Number(combined.closed_trades_count || 0)} · Win rate ${combined.win_rate_pct == null ? "—" : `${Number(combined.win_rate_pct).toFixed(1)}%`}</div></div>
-        </div>
+      return `
         <div class="uab-panel" style="margin:10px 0 0;">
           <h3><span>Live Candidate Ranker</span><span class="uab-sub" style="margin:0;">Position-independent entry signals · evaluated ${esc(lastEval)} · ${Number(snap.eval_count || 0).toLocaleString()} scans</span></h3>
           <div class="uab-table-wrap"><table class="uab-table"><thead><tr><th>Coin / Hedge</th><th class="uab-num">Score</th><th class="uab-num">Entry Prem</th><th class="uab-num">8h FR</th><th>Strategy Conditions</th><th>Status</th></tr></thead><tbody>${candidateRows}</tbody></table></div>
@@ -888,7 +988,7 @@
     }
 
     async saveCarryConfig(resetAccounts = false) {
-      if (typeof fetch !== "function" || this.carrySaving) return;
+      if (typeof fetch !== "function" || this.carrySaving || this.carryMethod !== "standalone") return;
       const cfg = this.getCarryConfig();
       const headers = { "Content-Type": "application/json", Accept: "application/json" };
       const token = (typeof window !== "undefined" && window.terminalLockManager && window.terminalLockManager.token) || null;
@@ -976,6 +1076,25 @@
     onClick(event) {
       const target = event.target;
       if (!target || !target.closest) return;
+      const method = target.closest("button[data-method], button[data-view-method]");
+      if (method) {
+        this.selectCarryMethod(method.dataset.method || method.dataset.viewMethod);
+        if (method.dataset.viewMethod) {
+          document.getElementById("upbitCarryWrap").scrollIntoView({block:"start"});
+          document.querySelector("#uabCarryMethods [aria-pressed=true]")?.focus({preventScroll:true});
+        }
+        return;
+      }
+      const ruleButton = target.closest("[data-view-rules]");
+      if (ruleButton) {
+        const heading = document.getElementById("uabRules-"+ruleButton.dataset.viewRules);
+        if (heading) {
+          heading.closest("details").open = true;
+          heading.focus({preventScroll:true});
+          heading.scrollIntoView({block:"start"});
+        }
+        return;
+      }
       const coin = target.closest("[data-premium-coin]");
       if (coin && this.premium) {
         this.premium.input.value = "";
@@ -1080,11 +1199,9 @@
       this.streamError = !body.ok && body.error
         ? String(body.error)
         : (!this.connected && this.openCount === 0 ? (body.error || "Scanner warming up…") : "");
-      if (!this.carryDirty && body.inventory_carry && body.inventory_carry.config) {
-        this.renderCarryControls();
-      }
-      this.renderCarryLive();
+      this.renderCarryControls(true);
       this.renderComparison();
+      this.renderCarryLive();
       this.checkChime(this.payload);
     }
 
@@ -1121,7 +1238,10 @@
         }
       }
       if (seq !== this._requestSeq) return;
-      if (this.streamError) this.renderComparison();
+      if (this.streamError) {
+        this.renderComparison();
+        this.renderCarryLive();
+      }
       this.renderLive();
       if (typeof window !== "undefined" && window.updateMainTabLoading) {
         window.updateMainTabLoading("upbitArb");

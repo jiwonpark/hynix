@@ -103,12 +103,12 @@ assert.ok(html.includes("function closeMainNavDrawer()"), "Drawer close handler 
 // compare the two liquidation estimates instead of comparing open equity.
 const trialNodes = {};
 for (const id of ["#uabTrialTime", "#uabTrialSummary", "#uabTrialBody", "#uabTrialRules",
-  '[data-trial="four"]', '[data-trial="basket"]']) {
+  "upbitCarryControlsWrap","uabCarryTime","upbitCarryLiveWrap","uabCarryMethods"]) {
   trialNodes[id] = { dataset: {}, querySelectorAll: () => [], innerHTML: "" };
 }
 global.document = {
   getElementById(id) {
-    return id === "carry-comparison" ? { querySelector: selector => trialNodes[selector] } : null;
+    return id === "carry-comparison" ? { querySelector: selector => trialNodes[selector] } : trialNodes[id];
   },
 };
 const arm = {
@@ -146,7 +146,6 @@ tab.streamError = "timeout";
 tab.renderComparison();
 assert.ok(trialNodes["#uabTrialTime"].textContent.includes("timeout"));
 tab.streamError = "";
-trialNodes['[data-trial="rotation"]'] = {querySelectorAll:()=>[]};
 trialNodes["#uabOriginalCurve"] = {};
 trial.started_at_ms++;
 trial.last_eval_ms++;
@@ -164,9 +163,10 @@ assert.match(trialNodes["#uabTrialSummary"].innerHTML,/Same period from NEW KST/
 assert.equal(trialNodes["#uabTrialSummary"].innerHTML.match(/<polyline/g).length,3);
 assert.equal(trialNodes["#uabOriginalCurve"].innerHTML.match(/<polyline/g).length,2);
 assert.match(trialNodes["#uabTrialRules"].innerHTML,/data-arm="rotation" data-rule="use_rotation" checked/);
-assert.match(trialNodes['[data-trial="rotation"]'].innerHTML,/Discount ≥ 0.05 pp: PASS/);
+const tracker = trialNodes.upbitCarryLiveWrap;
+tab.selectCarryMethod("rotation");
+assert.match(tracker.innerHTML,/Discount ≥ 0.05 pp: PASS/);
 assert.doesNotMatch(trialNodes["#uabTrialSummary"].innerHTML,/NaN|undefined/);
-trialNodes['[data-trial="basket_rotation"]'] = {querySelectorAll:()=>[]};
 trialNodes["#uabPreviousCurve"] = {parentElement:{}};
 trial.started_at_ms++;
 trial.last_eval_ms++;
@@ -185,7 +185,8 @@ assert.match(combined,/Basket \+ rotation vs. broad basket.*\+\$0.40/);
 assert.doesNotMatch(combined,/NaN|undefined/);
 assert.equal(combined.match(/<polyline/g).length,4);
 assert.equal(trialNodes["#uabPreviousCurve"].innerHTML.match(/<polyline/g).length,3);
-const html4 = trialNodes['[data-trial="basket_rotation"]'].innerHTML;
+tab.selectCarryMethod("basket_rotation");
+const html4 = tracker.innerHTML;
 assert.match(html4,/All qualifying pairs · \$10 base/);
 assert.match(html4,/Replacement only/);
 assert.match(html4,/Discount ≥ 0.05 pp: WAITING/);
@@ -193,5 +194,54 @@ assert.match(html4,/>Signal</);
 for(const rule of ["ticket_usd","use_spike_budget","use_funding_budget","min_rotation_pct","use_rotation","use_discount"]){
   assert.ok(trialNodes["#uabTrialRules"].innerHTML.includes('data-arm="basket_rotation" data-rule="'+rule+'"'));
 }
+// The tracker projects the running ledgers. Selecting another method never
+// changes trial rules or mixes an original account into a comparison.
+const controls = trialNodes.upbitCarryControlsWrap;
+global.localStorage = { setItem(k,v){this[k]=v;} };
+const active = trialNodes.uabCarryTime;
+tab.payload.inventory_carry = {
+  ok:true, last_eval_ms:now, last_eval_kst:"LAST KST", started_at_kst:"ORIGINAL KST",
+  ...arm, config:{paper_enabled:true, max_positions:6},
+  accounts:{...arm.accounts,combined:{...arm.accounts.combined,equity_usd:1012.18}},
+};
+tab.selectCarryMethod("standalone");
+assert.equal(controls.hidden,false);
+assert.match(controls.innerHTML,/Save Paper Rules/);
+assert.match(tracker.innerHTML,/1,?012\.18/);
+assert.match(active.textContent,/ORIGINAL KST/);
+tab.carryDraft = {max_positions:7};
+tab.carryDirty = true;
+const beforeRules = trialNodes["#uabTrialRules"].innerHTML;
+for (const [i,key] of ["four","basket","rotation","basket_rotation"].entries()) {
+  assert.ok(combined.includes('data-view-method="'+key+'"'));
+  const a = trial[key];
+  a.accounts = {...a.accounts,combined:{...a.accounts.combined,equity_usd:940+i,net_if_closed_usd:a.net_if_closed_usd}};
+  tab.selectCarryMethod(key);
+  assert.equal(localStorage["kimchi.carry.method"],key);
+  assert.equal(controls.hidden,true);
+  assert.ok(tracker.innerHTML.includes('data-trial="'+key+'"'));
+  assert.ok(tracker.innerHTML.includes("$"+(940+i)+".00"));
+  assert.ok(tracker.innerHTML.includes(tab.fmtSignedUsd(a.net_if_closed_usd)));
+  assert.doesNotMatch(tracker.innerHTML,/1012\.18|NaN|carry-reset/);
+  assert.equal(trialNodes["#uabTrialRules"].innerHTML, beforeRules);
+}
+tab.selectCarryMethod("bogus");
+assert.equal(tab.carryMethod,"basket_rotation");
+trial.basket_rotation.stale_symbols=["SOL"];
+trial.last_eval_ms++;
+tab.renderCarryLive();
+assert.match(active.textContent,/Missing quotes for SOL/);
+assert.doesNotMatch(tracker.innerHTML,/943\.00/);
+trial.last_eval_ms = now-90000;
+tab.renderCarryLive();
+assert.match(active.textContent,/stale/);
+assert.match(tracker.innerHTML,/Retry scan/);
+tab.selectCarryMethod("standalone");
+assert.match(controls.innerHTML,/data-carry-field="max_positions"[^>]+value="7"/);
+delete tab.payload.carry_comparison;
+tab.selectCarryMethod("four");
+assert.match(active.textContent,/unavailable/);
+assert.doesNotMatch(tracker.innerHTML,/1012\.18|0\.00/);
+delete global.localStorage;
 delete global.document;
 console.log("test_upbit_arb_tab.js: ALL PASSED");
