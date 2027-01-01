@@ -928,6 +928,69 @@ def _http_get_json(url: str, timeout: float = 12.0) -> Any:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _upbit_withdrawal_terms(sym):
+    """Authenticated GET only. Do not persist balances, addresses or signed headers."""
+    import hashlib
+    import uuid
+    import jwt
+    from .config import config
+
+    query = urllib.parse.urlencode({"currency":sym, "net_type":sym})
+    token = jwt.encode(dict(access_key=config.UPBIT_ACCESS_KEY, nonce=str(uuid.uuid4()),
+                            query_hash=hashlib.sha512(query.encode()).hexdigest(), query_hash_alg="SHA512"),
+                       config.UPBIT_SECRET_KEY, algorithm="HS512")
+    if isinstance(token, bytes):
+        token = token.decode("ascii")
+    req = urllib.request.Request("https://api.upbit.com/v1/withdraws/chance?"+query,
+                                 headers={"Authorization":"Bearer "+token, "Accept":"application/json"})
+    with urllib.request.urlopen(req, timeout=2.0) as response:
+        info = json.load(response)
+    limit = info["withdraw_limit"]
+    fee = _finite(info["currency"].get("withdraw_fee"))
+    minimum = _finite(limit.get("minimum"))
+    if limit.get("can_withdraw") is True and fee is not None and fee >= 0 and minimum is not None and minimum >= 0:
+        return dict(fee=fee, minimum=minimum)
+    return None
+
+
+def transfer_market(rows, depth, wallets, coins, terms, premiums):
+    """Only explicitly matching networks qualify. Public fallback names are insufficient."""
+    result = {}
+    for row in rows:
+        sym = row["symbol"]
+        checks = row["safeguards"]
+        safe = all(checks[k]["status"] == PASS for k in
+                   ("identity_match", "binance_trading", "upbit_no_warning"))
+        fx = row["usdt_mid_krw"]
+        if not fx or not row["used_orderbook"] or sym not in depth.spot:
+            continue
+        quote = dict(safe=safe, bn=depth.proxy.get(sym,{}), up=depth.spot[sym],
+                     future=depth.futures.get(sym,{}), fx=fx, funding=row["bn_funding_8h_pct"],
+                     next=int(_finite(premiums.get(sym,{}).get("nextFundingTime"),0)))
+        quote["receiving"] = {"in": [], "out": []}
+        result[sym] = quote
+        networks = {_canonical_net(w["net_type"]) for w in wallets.get(sym,[])
+                    if w.get("net_type") and w.get("wallet_state")=="working"
+                    and w.get("block_state","normal") in ("normal","active","")}
+        for net in coins.get(sym, {}).get("networkList",[]):
+            name = net.get("network")
+            if not name or _canonical_net(name) not in networks:
+                continue
+            # Existing transfers only require the destination network to
+            # receive. Their original fee and ETA stay fixed in the ledger.
+            quote["receiving"]["in"].append(name)
+            if net.get("depositEnable"):
+                quote["receiving"]["out"].append(name)
+            eta = max(0., _finite(net.get("estimatedArrivalTime"),0.))
+            fee, minimum = _finite(net.get("withdrawFee")), _finite(net.get("withdrawMin"))
+            if (net.get("withdrawEnable") and fee is not None and fee >= 0 and minimum is not None
+                    and minimum >= 0 and ("in" not in quote or fee < quote["in"]["fee"])):
+                quote["in"] = dict(network=name, fee=fee, minimum=minimum, eta=eta)
+            if (sym in terms and net.get("depositEnable") and _canonical_net(name)==sym):
+                quote["out"] = dict(network=name, eta=eta, **terms[sym])
+    return result
+
+
 class UpbitArbScanner:
     """24/7 read-only background scanner for Upbit KRW <-> Binance open-wallet arbs."""
 
@@ -958,8 +1021,10 @@ class UpbitArbScanner:
         self.inventory_carry = InventoryCarryTracker(storage_path=resolved_carry_path)
         self.carry_comparison = CarryComparison(
             resolved_carry_path.with_name(resolved_carry_path.stem + "_comparison.json")
-            if resolved_carry_path else None
+            if resolved_carry_path else None, with_transfer=True
         )
+        self._transfer_terms = {}
+        self._transfer_terms_at = 0.0
         self._cached_insights: Optional[Dict[str, Any]] = None
         self._cached_insights_count: int = -1
         self._cached_insights_at: float = 0.0
@@ -1111,6 +1176,19 @@ class UpbitArbScanner:
         """Run one full two-stage poll synchronously (safe for thread or CLI smoke test)."""
         t0 = time.monotonic()
         self._refresh_upbit_metadata(t0)
+        # Only native return rails with authenticated fee/minimum quotes. Expire
+        # the old quote even if the refresh fails. Never log signed request data.
+        if self._wallet_source.startswith("api.upbit.com") and (
+                not self._transfer_terms_at or t0 - self._transfer_terms_at >= 300):
+            self._transfer_terms = {}
+            for sym in ("XLM", "ALGO", "TRX", "HBAR"):
+                try:
+                    terms = _upbit_withdrawal_terms(sym)
+                    if terms:
+                        self._transfer_terms[sym] = terms
+                except Exception:
+                    logger.warning("Paper transfer withdrawal terms unavailable for %s", sym)
+            self._transfer_terms_at = t0
 
         # Stage 1: Fast global quotes across all overlapping Upbit KRW x Binance Spot markets
         bn_spot_rows = _http_get_json("https://api.binance.com/api/v3/ticker/bookTicker")
@@ -1140,10 +1218,12 @@ class UpbitArbScanner:
                 for r in (bn_prem_rows or [])
                 if str(r.get("symbol") or "").endswith("USDT") and str(r["symbol"])[:-4] in overlap_set
             }
+            next_times = {r["symbol"][:-4]: {"nextFundingTime":r.get("nextFundingTime")}
+                          for r in bn_prem_rows or [] if str(r.get("symbol") or "").endswith("USDT")}
             del bn_prem_rows
         except Exception as exc:
             logger.warning("UpbitArbScanner Binance futures enrichment failed: %s", exc)
-            bn_fut, bn_prem = {}, {}
+            bn_fut, bn_prem, next_times = {}, {}, {}
 
         up_markets_query = ["KRW-USDT"] + [f"KRW-{sym}" for sym in overlap_syms]
         up_tickers: Dict[str, Dict[str, Any]] = {}
@@ -1318,8 +1398,15 @@ class UpbitArbScanner:
                 return None
 
         depth = CarryDepth({**up_books, **extra_books}, bn_fut, bn_spot, hedge_depth)
+        market = {}
+        if self._wallet_source.startswith("api.upbit.com"):
+            try:
+                market = transfer_market(trial_rows, depth, self._upbit_wallets, self._binance_coins,
+                                         self._transfer_terms, next_times)
+            except Exception:
+                logger.exception("Paper transfer market unavailable")
         self.carry_comparison.update(trial_rows, insights_now, now_ms, history=history,
-                                     expected_books=len(trial_symbols), depth=depth)
+                                     expected_books=len(trial_symbols), depth=depth, transfer_market=market)
         if self.premium_history:
             self.premium_history.record(canonical_rows + extra_rows, self.carry_comparison.snapshot(), now_ms)
 

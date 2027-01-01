@@ -1,6 +1,7 @@
 """Forward-only Inventory Carry paper portfolios. No exchange clients."""
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
@@ -15,6 +16,7 @@ from .upbit_inventory_carry import (
     InventoryCarryConfig, InventoryCarryTracker, PASS, WAITING, OFF,
     _extract_two_way_quotes, _format_kst, evaluate_carry_candidates,
 )
+from .upbit_transfer_loop import TransferLoop
 from .upbit_relative_rotation import DEFAULTS as ROTATION_DEFAULTS, RotationScan
 
 log = logging.getLogger("skhynix-daemon")
@@ -114,9 +116,10 @@ def _metrics():
 
 
 class CarryComparison:
-    """Four synchronized portfolios, stored together, independent of the standalone tracker."""
+    """Synchronized portfolios, stored together, independent of the standalone tracker."""
 
-    def __init__(self, path: Optional[Path] = None):
+    def __init__(self, path: Optional[Path] = None, *, with_transfer=False):
+        self.with_transfer = with_transfer
         self.path = path
         self.lock = threading.RLock()
         self.error = None
@@ -139,6 +142,10 @@ class CarryComparison:
                     self.previous_matched = data["previous_matched"]
                     self.basket_offsets = data["basket_offsets"]
                     self.basket_spike_start = data["basket_spike_start"]
+                if data.get("transfer") is not None:
+                    self.with_transfer = True
+                    self.transfer = TransferLoop(data["transfer"]["rules"], data["transfer"]["state"])
+                    self.five_matched = data["five_matched"]
                 self.active = data["active"]
                 self.spikes = data["spikes"]
                 self.curve = data["curve"]
@@ -162,6 +169,8 @@ class CarryComparison:
         inherited = dict(rules["basket"])
         inherited.update({k: rules["rotation"][k] for k in ROTATION_DEFAULTS if k not in RULE_KEYS})
         rules["basket_rotation"] = trial_rules("basket_rotation", {**inherited, **settings.get("basket_rotation", {})})
+        self.transfer = TransferLoop(settings.get("transfer")) if self.with_transfer else None
+        self.five_matched = None
         self.rules = rules
         self.books = {k: InventoryCarryTracker(storage_path=None) for k in ARMS}
         self.stats = {k: _metrics() for k in ARMS}
@@ -186,7 +195,8 @@ class CarryComparison:
                      offsets=self.offsets, matched=self.matched, rotation_spike_start=self.rotation_spike_start,
                      basket_offsets=self.basket_offsets, previous_matched=self.previous_matched,
                      basket_spike_start=self.basket_spike_start,
-                     curve=self.curve, last_ms=self.last_ms,
+                     curve=self.curve, last_ms=self.last_ms, five_matched=self.five_matched,
+                     transfer=dict(rules=self.transfer.rules, state=self.transfer.s) if self.transfer else None,
                      ledgers={k: b.export_state() for k, b in self.books.items()})
         temp = self.path.with_suffix(".tmp")
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -197,18 +207,21 @@ class CarryComparison:
         with self.lock:
             if self.error or not self.current or self.current["started_at_ms"] != expected_start_ms:
                 raise ValueError("Refresh the comparison before starting a new run")
-            if not isinstance(settings, dict) or set(settings) != set(ARMS):
-                raise ValueError("All four paper portfolios are required")
+            if not isinstance(settings, dict) or set(settings) != set(self.current["rules"]):
+                raise ValueError("All paper portfolios are required")
             # Commit the replacement before retiring the current comparison in memory.
-            fresh = CarryComparison()
+            fresh = CarryComparison(with_transfer=self.with_transfer)
             fresh._new(settings)
             fresh.path = self.path
             fresh._save()
-            self._new(fresh.rules)
+            self._new(settings)
 
     def held_symbols(self):
         with self.lock:
-            return set().union(*(book.open_positions for book in self.books.values()))
+            held = set().union(*(book.open_positions for book in self.books.values()))
+            if self.transfer:
+                held.update(self.transfer.s["positions"])
+            return held
 
     def snapshot(self):
         # Only complete snapshots are published. Serve the last one while
@@ -218,18 +231,18 @@ class CarryComparison:
             return {"ok": False, "error": self.error}
         return latest or {"ok": False, "error": "Waiting for a synchronized scan"}
 
-    def update(self, rows, insights, now_ms, active_spikes=None, extra_rows=(), history=(), expected_books=None, depth=None):
+    def update(self, rows, insights, now_ms, active_spikes=None, extra_rows=(), history=(), expected_books=None, depth=None, transfer_market=None):
         with self.lock:
             if self.error or now_ms <= self.last_ms:
                 return
             try:
-                self._advance(rows, insights or {}, now_ms, active_spikes, extra_rows, history, expected_books, depth)
+                self._advance(rows, insights or {}, now_ms, active_spikes, extra_rows, history, expected_books, depth, transfer_market)
                 self._save()
             except Exception:
                 self.error = "Comparison paused after a processing or checkpoint error."
                 log.exception("Carry comparison failed")
 
-    def _advance(self, rows, insights, now_ms, active_spikes, extra_rows, history, expected_books, depth):
+    def _advance(self, rows, insights, now_ms, active_spikes, extra_rows, history, expected_books, depth, transfer_market):
         # A fallback ticker is never an executable quote. Fetch extra books for exits only.
         def quoted(row):
             return row.get("used_orderbook") and row.get("upbit_buy_vwap_krw") and _extract_two_way_quotes(row)
@@ -315,10 +328,30 @@ class CarryComparison:
         matched = self._matched_result(results, now_ms, ARMS, self.matched)
         previous = (self._matched_result(results, now_ms, ARMS[:3], self.previous_matched)
                     if self.previous_matched is not None else None)
+        public_rules = dict(self.rules)
+        four_matched, transfer_error = None, None
+        if self.transfer:
+            public_rules["transfer"] = self.transfer.rules
+            four_matched, matched = matched, None
+            try:
+                # A bad route or book must not interrupt the original portfolios
+                # or mutate their last published snapshot.
+                trial = TransferLoop(self.transfer.rules, copy.deepcopy(self.transfer.s))
+                ready = all(not results[k]["stale_symbols"] for k in ARMS)
+                market = transfer_market or {}
+                results["transfer"] = trial.advance(market, history, now_ms,
+                                                     allow_stock=ready or self.five_matched is not None)
+                matched = self._matched_result(results, now_ms, ARMS+("transfer",), self.five_matched)
+                self.transfer = trial
+            except Exception:
+                results.pop("transfer", None)
+                transfer_error = "Transfer loop unavailable on this scan. Retrying."
+                log.exception("Paper transfer simulation failed")
         self.current = dict(
             ok=True, paper_only=True, started_at_ms=start, started_at_kst=_format_kst(start),
             last_eval_ms=now_ms, last_eval_kst=_format_kst(now_ms), scans=self.books["four"].eval_count,
-            rules=self.rules, spike_count=self.spikes, spike_starts=spike_starts, curve=curve, matched=matched,
+            rules=public_rules, four_matched=four_matched, transfer_error=transfer_error,
+            spike_count=self.spikes, spike_starts=spike_starts, curve=curve, matched=matched,
             previous_matched=previous,
             spike_premium_pct=SPIKE_PREMIUM_PCT, quoted_books=len(quotes), expected_books=expected_books,
             eligible_books=sum(c["all_safeguards_pass"] for c in control),
@@ -327,13 +360,17 @@ class CarryComparison:
 
     def _matched_result(self, results, now_ms, keys, state):
         """Keep earlier comparison windows separate from the new common clock."""
-        priced = all(not results[k]["stale_symbols"] for k in keys)
+        priced = all(not results[k]["stale_symbols"] and results[k]["net_if_closed_usd"] is not None for k in keys)
         values = [results[k]["net_if_closed_usd"] for k in keys]
         if state is None:
             if not priced:
                 return None
-            base = [0 if self.books[k].eval_count == 1 else v for k, v in zip(keys, values)]
-            self.matched = state = dict(start=now_ms, base=base, curve=[[now_ms] + [0]*len(keys)])
+            base = [0 if results[k]["scans"] == 1 or k == "transfer" else v for k, v in zip(keys, values)]
+            state = dict(start=now_ms, base=base, curve=[[now_ms] + [0]*len(keys)])
+            if "transfer" in keys:
+                self.five_matched = state
+            else:
+                self.matched = state
         curve = state["curve"]
         changes = [round(v-b, 6) for v, b in zip(values, state["base"])] if priced else [None]*len(keys)
         point = [now_ms, *changes]

@@ -1604,12 +1604,13 @@ python3 -m research.stream_rl.replay_encoders "$work" "$work/cache" "$work/nativ
 
 Four pairs, Broad basket, Relative rotation and Basket + rotation use the same spot and hedge
 scans with independent $500 spot and $500 hedge wallets. The comparison is
-paper-only. It has no exchange order or account access. Starting a new comparison
-requires terminal authentication and replaces all four histories. Upgrading an
+paper-only. The scanner reads wallet metadata and withdrawal terms. It must never
+place orders or send funds. Starting a new comparison requires terminal
+authentication and replaces all five histories. Upgrading an
 older checkpoint starts only the missing portfolios on the next scan. Preserve
 the standalone tracker, earlier trades, active spikes and earlier comparisons.
 
-Use the same four comparison ledgers in the Inventory Carry portfolio tracker.
+Use the same five comparison ledgers in the Inventory Carry portfolio tracker.
 Selecting a method changes only the local view. Show its start and scan times,
 spot and hedge balances, equity before closing fees, net P&L if closed, positions,
 exits and entry checks. Link each comparison heading to its matching tracker and
@@ -1651,3 +1652,31 @@ The 24-hour premium archive uses $1,000 reference quotes. The API keeps the
 original sell points and provides a parallel `buys` array of [hedge, spot] values
 at the same scan times. Missing sides and scans before the upgrade remain null.
 These snapshots do not reconstruct full depth or the portfolio's actual fills.
+
+
+### Transfer loop
+
+The fifth paper ledger starts with $400 Upbit spot cash, $100 Binance spot cash
+and $500 Binance futures collateral. At most eight $48 lots on Upbit and two on
+Binance are matched by equal coin quantities short from the stocking scan onward.
+Stock by previous completed spikes on Upbit and low network cost on Binance.
+Apply adjustable initial funding and basis checks. Keep the four-way comparison
+window and start the new five-way window at the first jointly priced scan.
+
+On every scan, evaluate ordered pairs of different coins before inspecting
+holdings. Sell the low-premium coin on Binance and the high-premium coin on
+Upbit. Simultaneously buy replacements on the opposite venues, including extra
+units for both withdrawal fees. Binance proceeds net of fees must fund the
+Binance purchase including fees. The difference in local cash, in USDT terms,
+is the net cycle amount. A signal is a quoted route, a fill is one dispatch,
+and a closed trade is one delivered cycle. Display these counts separately.
+Stocked routes are a subset limited by available quantities. Show both lists.
+
+Use the larger of the configured delay and network estimate per leg. Release
+each lot on a scan with the matching working route after its due time. Never
+reduce its short while units are travelling. Credit realized cycle profit once
+both arrive. Pending equity is indicative at destination bids. Withhold the
+liquidation ranking while in transit or missing marks. Track stocking, exit
+fees, basis drift, and estimated funding at announced times separately from
+cycle profit. The 35% margin stop halts dispatch and waits for safe paired
+unwinds. Preserve pending transfers and funding across restarts.

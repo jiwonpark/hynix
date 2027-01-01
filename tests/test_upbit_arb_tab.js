@@ -238,6 +238,42 @@ assert.match(active.textContent,/stale/);
 assert.match(tracker.innerHTML,/Retry scan/);
 tab.selectCarryMethod("standalone");
 assert.match(controls.innerHTML,/data-carry-field="max_positions"[^>]+value="7"/);
+trial.started_at_ms++;
+trial.last_eval_ms = now;
+trial.basket_rotation.stale_symbols=[];
+trialNodes["#uabFourCurve"]={parentElement:{}};
+trial.four_matched = trial.matched;
+trial.matched = {started_at_kst:"FIFTH KST",changes:{...trial.matched.changes,transfer:.12},
+  curve:[[now-100,0,0,0,0,0],[now,-.7,-.52,-.32,-.12,.12]]};
+trial.rules.transfer = {ticket_usd:35,use_edge:true,min_edge_pct:.05,use_max_seed_basis:true,max_seed_basis_pct:.25,
+  use_min_funding:true,min_funding_pct:0,upbit_bps:5,binance_bps:10,perp_bps:5,in_minutes:10,out_minutes:10};
+const leg = {symbol:"ALGO",network:"ALGO",qty:22,fee_usd:.01,trade_fees:.04,premium_pct:.1,minutes:10,due_ms:now+600000};
+const pair = {out:leg,in:{...leg,symbol:"B"},edge_check:"WAITING",net_usd:-.04,net_pct:-.12};
+trial.transfer={...arm,accounts:{spot:{cash_usd:20},hedge:arm.accounts.hedge,combined:arm.accounts.combined},
+  started_at_kst:"FIFTH KST",net_if_closed_usd:.12, active:[],settled_usd:0,cash:{Upbit:17,Binance:3},scans:2,
+  trade_usd:.05,network_usd:0,stocked:[pair],route_count:1,stocked_count:1,candidates:[pair],seeds:[]};
+tab.renderComparison();
+const fifth=trialNodes["#uabTrialSummary"].innerHTML;
+assert.match(fifth,/Transfer loop leads by \$0.24/);
+assert.equal(fifth.match(/<polyline/g).length,5);
+assert.equal(trialNodes["#uabFourCurve"].innerHTML.match(/<polyline/g).length,4);
+assert.equal(Number(trialNodes["#uabTrialRules"].dataset.start),trial.started_at_ms);
+for (const rule of Object.keys(trial.rules.transfer)) {
+  assert.ok(trialNodes["#uabTrialRules"].innerHTML.includes('data-arm="transfer" data-rule="'+rule+'"'));
+}
+tab.selectCarryMethod("transfer");
+assert.match(tracker.innerHTML,/Upbit \+ Binance spot/);
+assert.match(tracker.innerHTML,/Net ≥ 0.05%: WAITING/);
+assert.doesNotMatch(tracker.innerHTML+fifth,/NaN|undefined/);
+trial.transfer.active=[{...pair,entry_kst:"NOW KST"}];
+trial.transfer.net_if_closed_usd=null;
+trial.last_eval_ms++;
+trial.matched.changes.transfer=null;
+tab.renderComparison();
+tab.renderCarryLive();
+assert.match(trialNodes["#uabTrialSummary"].innerHTML,/In transit · ranking paused/);
+assert.match(tracker.innerHTML,/Earliest/);
+assert.doesNotMatch(tracker.innerHTML,/NaN|undefined/);
 delete tab.payload.carry_comparison;
 tab.selectCarryMethod("four");
 assert.match(active.textContent,/unavailable/);
