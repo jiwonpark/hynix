@@ -9,7 +9,7 @@
   const esc = s => String(s).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
   const kst = t => new Date(t + 32400000).toISOString().slice(5,19).replace("T"," ");
   const sourceName = s => ({
-    BINANCE_FUT_BOOK:"Binance perpetual", "LIGHTER_0BP (BN fut proxy)":"Binance perpetual · Lighter proxy",
+    LIGHTER_BOOK:"Lighter perpetual", BINANCE_FUT_BOOK:"Binance perpetual", "LIGHTER_0BP (BN fut proxy)":"Binance perpetual · Lighter proxy",
     LIGHTER_SPOT_PROXY:"Binance spot · Lighter proxy", SPOT_ONLY:"Binance spot only"
   })[s] || "No current quote";
 

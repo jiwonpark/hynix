@@ -117,7 +117,7 @@ class RotationScan:
             for c in eligible:
                 funding_cost = 0.0
                 if r["use_funding_adjustment"]:
-                    old, new = quote["bn_funding_8h_pct"], c["bn_funding_8h_pct"]
+                    old, new = quote["funding_8h_pct"], c["funding_8h_pct"]
                     if old is None or new is None:
                         continue
                     funding_cost = max(0, old - new) * r["funding_hours"] / 8

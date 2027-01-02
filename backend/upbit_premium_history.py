@@ -19,7 +19,7 @@ DAY_MS = 86_400_000
 # A zero-filled slot is a missing observation, not 0% premium.
 CELL = struct.Struct("<ffB")
 BUY = struct.Struct("<ff")
-SOURCES = ("", "BINANCE_FUT_BOOK", "LIGHTER_0BP (BN fut proxy)", "LIGHTER_SPOT_PROXY", "SPOT_ONLY")
+SOURCES = ("", "BINANCE_FUT_BOOK", "LIGHTER_0BP (BN fut proxy)", "LIGHTER_SPOT_PROXY", "SPOT_ONLY", "LIGHTER_BOOK")
 START = 8
 # Allow one 8 KiB page per 20-second scan plus indexes and listing growth.
 MAX_BYTES = 48 * 1024 * 1024

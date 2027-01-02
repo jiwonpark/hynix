@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 from concurrent.futures import ThreadPoolExecutor
 
+from .upbit_lighter_market import SOURCE
+
 
 MAX_EXTRA_BOOKS = 12
 
@@ -38,7 +40,7 @@ def _sweep(levels, *, cash=None, quantity=None):
 class CarryDepth:
     """All strategies share the same raw levels. No account state in signal pricing."""
 
-    def __init__(self, upbit, futures, spot, load_depth=None):
+    def __init__(self, upbit, futures, spot, load_depth=None, *, lighter=None, payments=None):
         self.spot = {}
         for sym, units in upbit.items():
             self.spot[sym] = {
@@ -48,6 +50,8 @@ class CarryDepth:
             }
         self.futures = futures
         self.proxy = spot
+        self.lighter = lighter or {}
+        self.payments = payments or {}
         self.load_depth = load_depth
         self.supplemental = {}
 
@@ -59,6 +63,11 @@ class CarryDepth:
             budget = ticket(sym)
             buy = _sweep(self.spot.get(sym, {}).get("ask", ()), cash=budget * row["usdt_mid_krw"])
             if buy:
+                if row.get("hedge_venue") == "LIGHTER_0BP":
+                    prices = self.lighter_prices(sym, buy[1])
+                    if not prices:
+                        continue
+                    row = dict(row, lighter=dict(row["lighter"], **prices))
                 if paired:
                     sell = _sweep(self.spot[sym]["bid"], quantity=buy[1])
                     if not sell:
@@ -75,6 +84,13 @@ class CarryDepth:
             return None
         return (sale[0] / qty / candidate["usdt_mid_krw"] / candidate["perp_ask_usd"] - 1) * 100
 
+    def lighter_prices(self, sym, qty):
+        book = self.lighter.get(sym, {})
+        bid = _sweep(book.get("bid", ()), quantity=qty)
+        ask = _sweep(book.get("ask", ()), quantity=qty)
+        if bid and ask:
+            return dict(bid_usd=bid[0]/qty, ask_usd=ask[0]/qty)
+
     def prepare(self, positions, entries):
         """Reserve scarce depth requests for held quantities before prospective switches."""
         if self.load_depth is None:
@@ -82,20 +98,22 @@ class CarryDepth:
         needed = {}
         for pos in positions:
             sym = pos["symbol"]
-            proxy = pos["perp_source"] == "LIGHTER_SPOT_PROXY"
-            top = (self.proxy if proxy else self.futures).get(sym)
+            if pos["perp_source"] != "BINANCE_FUT_BOOK":
+                continue
+            top = self.futures.get(sym)
             if top and pos["qty"] > _number(top.get("askQty")):
-                needed[sym, proxy] = None
+                needed[sym, False] = None
         held_count = len(needed)
         for c in entries:
             sym = c["symbol"]
             if not c["entry_signal"]:
                 continue
-            proxy = c["perp_source"] == "LIGHTER_SPOT_PROXY"
-            top = (self.proxy if proxy else self.futures).get(sym)
+            if c["perp_source"] != "BINANCE_FUT_BOOK":
+                continue
+            top = self.futures.get(sym)
             qty = c["signal_ticket_usd"] / c["up_buy_usd"]
             if top and any(qty > _number(top.get(side + "Qty")) for side in ("bid", "ask")):
-                needed[sym, proxy] = None
+                needed[sym, False] = None
         # Leave capacity for ordinary fills. The scanner enforces one shared
         # deadline and request cap across both the parallel and on-demand calls.
         keys = list(needed)[:min(MAX_EXTRA_BOOKS, max(held_count, MAX_EXTRA_BOOKS - 2))]
@@ -106,13 +124,16 @@ class CarryDepth:
                     self.supplemental[key] = job.result()
 
     def _hedge(self, sym, quote, qty, *, opening=False):
-        proxy = quote["perp_source"] == "LIGHTER_SPOT_PROXY"
-        key = (sym, proxy)
-        top = (self.proxy if proxy else self.futures).get(sym, {})
+        if quote["perp_source"] == SOURCE:
+            return self.lighter.get(sym, {"bid": [], "ask": []})
+        if quote["perp_source"] != "BINANCE_FUT_BOOK":
+            return {"bid": [], "ask": []}
+        key = (sym, False)
+        top = self.futures.get(sym, {})
         sides = ("bid", "ask") if opening else ("ask",)
         if key not in self.supplemental and any(qty > _number(top.get(s+"Qty")) for s in sides):
             # A larger fill needs a whole fresh book, never a mixture of ticker and depth levels.
-            self.supplemental[key] = self.load_depth(sym, proxy) if self.load_depth else None
+            self.supplemental[key] = self.load_depth(sym, False) if self.load_depth else None
         raw = self.supplemental.get(key)
         if isinstance(raw, dict) and raw:
             books = {}

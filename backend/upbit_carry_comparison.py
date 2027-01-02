@@ -98,7 +98,7 @@ def basket_candidates(rows, insights, config, rules, history, depth=None):
         # Cap each historical opportunity at the intended harvest. Ignore negative room.
         room = max(0, c["hist_avg_peak_pct"] - max(0, c["entry_premium_pct"]) - c["rt_fee_pct"])
         credit = (min(config.take_profit_spread_pct, room) if config.use_take_profit else room) * count * 8 / hours
-        rate = c["bn_funding_8h_pct"]
+        rate = c["funding_8h_pct"]
         status = OFF
         if rules["use_spike_budget"]:
             status = "UNAVAILABLE" if rate is None else PASS if rate >= -credit else WAITING
@@ -517,6 +517,7 @@ class CarryComparison:
             entry_signals=[dict(symbol=s, ts_ms=now_ms) for s in signals], fills=m["fills"],
             utilization_pct=round(utilization, 2), mean_utilization_pct=round(m["deployed_sum"]/book.eval_count, 2),
             candidates=[{k: c[k] for k in ("symbol", "conditions", "entry_signal", "all_safeguards_pass",
-                                          "entry_premium_pct", "bn_funding_8h_pct", "hist_spikes", "signal_ticket_usd")}
+                                          "entry_premium_pct", "funding_8h_pct", "hist_spikes", "signal_ticket_usd",
+                                          "perp_source", "funding_source", "book_ms", "funding_ms", "funding_1h_pct")}
                         for c in candidates],
         )

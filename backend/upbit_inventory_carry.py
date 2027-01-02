@@ -1,12 +1,11 @@
 """Dual-account Inventory Carry (Long Upbit Spot + Short Perp) ranker & forward paper tracker.
 
 Strictly read-only / paper-only:
-- Evaluates executable two-way quotes from UpbitArbScanner's existing 15s scan loop
-  (zero extra exchange API calls, zero live order paths).
+- Evaluates executable two-way quotes from UpbitArbScanner's 20s scan loop.
 - Models two distinct paper accounts with user-configurable balances:
     1. Upbit Spot Account (KRW spot long, unlevered 1x, Upbit spot taker fee).
-    2. Hedge Perp Account (Lighter 0bp or Binance Futures short perp, real 8h UTC
-       funding settlement accrual, margin-ratio liquidation safeguard).
+    2. Hedge Perp Account (Lighter 0bp or Binance Futures short perp, venue-specific
+       funding accrual, margin-ratio liquidation safeguard).
 - Preserves the paper/backtest entry-signal invariant: every candidate's entry
   conditions are evaluated on every scan WITHOUT consulting open positions or
   account capacity and exposed as a distinct ``entry_signals`` stream.
@@ -23,6 +22,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+from .upbit_lighter_market import HOUR, LEGACY, SOURCE
 
 KST = timezone(timedelta(hours=9))
 EIGHT_HOURS_MS = 8 * 3600 * 1000
@@ -136,21 +137,26 @@ def _extract_two_way_quotes(row: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     if not usdt_mid or usdt_mid <= 0 or not up_sell_krw or up_sell_krw <= 0 or not up_buy_krw or up_buy_krw <= 0:
         return None
 
-    # Use Binance Futures book when available; fall back to Binance spot book only if Lighter-listed without BN fut
-    perp_bid = _finite(row.get("bn_fut_bid_usd"))
-    perp_ask = _finite(row.get("bn_fut_ask_usd"))
-    perp_source = "BINANCE_FUT_BOOK"
-    if not perp_bid or perp_bid <= 0 or not perp_ask or perp_ask <= 0:
-        if venue == "LIGHTER_0BP":
-            perp_bid = _finite(row.get("binance_bid_usd"))
-            perp_ask = _finite(row.get("binance_ask_usd"))
-            perp_source = "LIGHTER_SPOT_PROXY"
-        else:
+    native = venue == "LIGHTER_0BP"
+    if native:
+        book = row.get("lighter") or {}
+        perp_bid = _finite(book.get("bid_usd"))
+        perp_ask = _finite(book.get("ask_usd"))
+        fr = _finite(book.get("funding_1h_pct"))
+        if (fr is None or not book.get("book_ms") or not book.get("funding_ms")
+                or book.get("market_id") is None or not (_finite(book.get("usdc_usdt")) or 0) > 0):
             return None
-    if not perp_bid or perp_bid <= 0 or not perp_ask or perp_ask <= 0:
+        rate = round(8 * fr, 8)
+        next_ms = (book["funding_ms"] // HOUR + 1) * HOUR
+        perp_source = SOURCE
+    else:
+        perp_bid = _finite(row.get("bn_fut_bid_usd"))
+        perp_ask = _finite(row.get("bn_fut_ask_usd"))
+        rate = _finite(row.get("bn_funding_8h_pct"))
+        next_ms = _finite(row.get("bn_next_funding_ms"))
+        perp_source = "BINANCE_FUT_BOOK"
+    if not perp_bid or perp_bid <= 0 or not perp_ask or perp_ask < perp_bid:
         return None
-    if venue == "LIGHTER_0BP" and perp_source == "BINANCE_FUT_BOOK":
-        perp_source = "LIGHTER_0BP (BN fut proxy)"
 
     up_buy_usd = up_buy_krw / usdt_mid
     up_sell_usd = up_sell_krw / usdt_mid
@@ -169,9 +175,15 @@ def _extract_two_way_quotes(row: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         "perp_ask_usd": perp_ask,
         "entry_premium_pct": entry_premium_pct,
         "exit_premium_pct": exit_premium_pct,
-        "bn_funding_8h_pct": _finite(row.get("bn_funding_8h_pct")),
-        "bn_fut_basis_pct": _finite(row.get("bn_fut_basis_pct")),
-        "bn_next_funding_ms": int(row["bn_next_funding_ms"]) if _finite(row.get("bn_next_funding_ms")) else None,
+        "funding_8h_pct": rate,
+        "funding_source": "LIGHTER" if native else "BINANCE_FUT",
+        "funding_1h_pct": fr if native else None,
+        "book_ms": book["book_ms"] if native else None,
+        "funding_ms": book["funding_ms"] if native else None,
+        "usdc_usdt": book["usdc_usdt"] if native else None,
+        "market_id": book["market_id"] if native else None,
+        "bn_fut_basis_pct": None if native else _finite(row.get("bn_fut_basis_pct")),
+        "next_funding_ms": int(next_ms) if next_ms else None,
         "upbit_l15_depth_usd": _finite(row.get("upbit_l15_depth_usd"), 0.0) or 0.0,
         "used_orderbook": bool(row.get("used_orderbook")),
     }
@@ -222,7 +234,7 @@ def evaluate_carry_candidates(
         }
         hard_ok = all(st == PASS for st in safeguards.values())
 
-        fr_8h = quotes["bn_funding_8h_pct"]
+        fr_8h = quotes["funding_8h_pct"]
         entry_prem = quotes["entry_premium_pct"]
         exit_prem = quotes["exit_premium_pct"]
         venue = quotes["hedge_venue"]
@@ -289,8 +301,12 @@ def evaluate_carry_candidates(
             "market": f"KRW-{sym}",
             "hedge_venue": venue,
             "perp_source": quotes["perp_source"],
+            "funding_source": quotes["funding_source"],
+            "funding_1h_pct": quotes["funding_1h_pct"],
+            "book_ms": quotes["book_ms"],
+            "funding_ms": quotes["funding_ms"],
             "rt_fee_pct": round(rt_fee_pct, 3),
-            "bn_funding_8h_pct": None if fr_8h is None else round(fr_8h, 4),
+            "funding_8h_pct": None if fr_8h is None else round(fr_8h, 4),
             "daily_funding_carry_pct": None if fr_8h is None else round(fr_8h * 3.0, 3),
             "bn_fut_basis_pct": quotes["bn_fut_basis_pct"],
             "entry_premium_pct": round(entry_prem, 3),
@@ -302,7 +318,7 @@ def evaluate_carry_candidates(
             "perp_bid_usd": round(quotes["perp_bid_usd"], 6),
             "perp_ask_usd": round(quotes["perp_ask_usd"], 6),
             "usdt_mid_krw": round(quotes["usdt_mid_krw"], 2),
-            "bn_next_funding_ms": quotes["bn_next_funding_ms"],
+            "next_funding_ms": quotes["next_funding_ms"],
             "upbit_l15_depth_usd": round(quotes["upbit_l15_depth_usd"], 1),
             "vol_24h_krw_b": _finite(row.get("vol_24h_krw_b"), 0.0) or 0.0,
             "hist_spikes": hist_spikes,
@@ -315,7 +331,7 @@ def evaluate_carry_candidates(
             "signal_ticket_usd": row.get("signal_ticket_usd", target_slot_usd),
             "rank_score": round(score, 2),
             # The paired trial must preserve full precision for fractional-dollar assets.
-            **(quotes if "signal_ticket_usd" in row else {}),
+            **(quotes if "signal_ticket_usd" in row or quotes["perp_source"] == SOURCE else {}),
         })
 
     candidates.sort(
@@ -506,11 +522,18 @@ class InventoryCarryTracker:
         cur_up_sell = float(cand["up_sell_usd"]) if cand else float(pos.get("last_upbit_sell_usd") or up_entry_usd)
         cur_perp_ask = float(cand["perp_ask_usd"]) if cand else float(pos.get("last_perp_ask_usd") or perp_entry_usd)
         cur_usdt_mid = float(cand["usdt_mid_krw"]) if cand else float(pos.get("last_usdt_mid_krw") or pos["entry_usdt_mid_krw"])
-        cur_fr = cand.get("bn_funding_8h_pct") if cand else pos.get("last_funding_8h_pct")
+        cur_fr = cand.get("funding_8h_pct") if cand else pos.get("last_funding_8h_pct")
 
         spot_val = qty * cur_up_sell
         spot_upnl = spot_val - entry_notional
-        hedge_upnl = qty * (perp_entry_usd - cur_perp_ask)
+        if pos.get("perp_source") == SOURCE:
+            # The contract settles its price difference in USDC. Convert the
+            # difference once, so a changing USDC/USDT basis cannot invent P&L.
+            fx = cand["usdc_usdt"] if cand else pos["last_usdc_usdt"]
+            hedge_upnl = (pos.get("legacy_hedge_usd", 0.0)
+                          + qty * (pos["entry_perp_usdc"] * fx - cur_perp_ask))
+        else:
+            hedge_upnl = qty * (perp_entry_usd - cur_perp_ask)
         cover_notional = qty * cur_perp_ask
         est_exit_fees = spot_val * (upbit_fee_bps / 10_000.0) + cover_notional * (perp_fee_bps / 10_000.0)
         est_net_pnl_usd = spot_upnl + hedge_upnl + funding_usd - entry_fees_usd - est_exit_fees
@@ -575,6 +598,10 @@ class InventoryCarryTracker:
             "id": f"{sym}:{pos['entry_ms']}",
             "symbol": sym,
             "hedge_venue": pos["hedge_venue"],
+            "perp_source": pos.get("perp_source"),
+            "migrated_ms": pos.get("migrated_ms"),
+            "legacy_hedge_usd": pos.get("legacy_hedge_usd"),
+            "legacy_funding_usd": pos.get("legacy_funding_usd"),
             "entry_ms": int(pos["entry_ms"]),
             "entry_kst": pos["entry_kst"],
             "exit_ms": now_ms,
@@ -603,8 +630,9 @@ class InventoryCarryTracker:
     def exit_conditions(self, pos, cand, mtm, now_ms, funding_budget_pct=None):
         """Expose the very same exit verdicts to the trial dashboard and paper ledger."""
         cfg = self.config
-        fr = cand.get("bn_funding_8h_pct")
-        ms_left = _ms_to_next_funding(now_ms, cand.get("bn_next_funding_ms"))
+        fr = cand.get("funding_8h_pct")
+        ms_left = (HOUR - now_ms % HOUR if cand.get("perp_source") == SOURCE
+                   else _ms_to_next_funding(now_ms, cand.get("next_funding_ms")))
         paid_pct = -100 * float(pos["funding_usd"]) / float(pos["notional_usd"])
         return {
             "TAKE_PROFIT": OFF if not cfg.use_take_profit else (
@@ -625,12 +653,58 @@ class InventoryCarryTracker:
         rows: Sequence[Mapping[str, Any]],
         insights: Optional[Mapping[str, Any]],
         now_ms: int,
+        *, depth=None,
     ) -> None:
-        """Process one live scan tick: rank candidates, log independent signals, accrue funding, manage paper slots."""
+        """Retain standalone $1,000 Upbit reference quotes and size the Lighter hedge."""
         candidates = evaluate_carry_candidates(rows, insights, self.config)
-        self.process_candidates(candidates, now_ms)
+        self.process_candidates(candidates, now_ms, standalone_depth=depth)
 
-    def _plan_entry(self, cand, now_ms, depth, target, minimum, spot_cash, hedge_cash):
+    def lighter_due(self):
+        with self._lock:
+            return {s: pos["next_lighter_ms"] for s, pos in self.open_positions.items()
+                    if pos.get("perp_source") == SOURCE}
+
+    @staticmethod
+    def _start_lighter(pos, quote, bid, now):
+        pos.update(perp_source=SOURCE, market_id=quote["market_id"],
+                   entry_perp_bid_usd=bid, entry_perp_usdc=bid / quote["usdc_usdt"],
+                   last_usdc_usdt=quote["usdc_usdt"], book_ms=quote["book_ms"],
+                   funding_ms=quote["funding_ms"], next_lighter_ms=(now // HOUR + 1) * HOUR)
+
+    def _mark_lighter(self, pos, quote, depth, now):
+        """Return (settlements complete, checkpoint changed). Never skip a missing hour."""
+        sym, qty = pos["symbol"], pos["qty"]
+        if pos["perp_source"] in LEGACY:
+            prices = depth.lighter_prices(sym, qty)
+            if not prices or not pos.get("last_perp_ask_usd"):
+                return False, False
+            # Freeze the proxy leg at its last saved cover, then sell the
+            # same coins at executable Lighter bids. Retain spot basis and margin.
+            pos.update(migrated_ms=now, legacy_source=pos["perp_source"],
+                       legacy_entry_bid_usd=pos["entry_perp_bid_usd"],
+                       legacy_cover_usd=pos["last_perp_ask_usd"],
+                       legacy_hedge_usd=qty*(pos["entry_perp_bid_usd"]-pos["last_perp_ask_usd"]),
+                       legacy_funding_usd=pos["funding_usd"])
+            self._start_lighter(pos, quote, prices["bid_usd"], now)
+            return True, True
+        if pos["market_id"] != quote["market_id"]:
+            return False, False
+        changed = False
+        while pos["next_lighter_ms"] <= now:
+            hour = pos["next_lighter_ms"]
+            amount = depth.payments.get(sym, {}).get(hour)
+            if amount is None:
+                return False, changed
+            delta = qty * amount * quote["usdc_usdt"]
+            pos["funding_usd"] += delta
+            pos["funding_events"] += 1
+            pos["last_settlement_ms"] = hour
+            pos["next_lighter_ms"] += HOUR
+            self.hedge_funding_usd += delta
+            changed = True
+        return True, changed
+
+    def _plan_entry(self, cand, now_ms, depth, target, minimum, spot_cash, hedge_cash, standalone_depth=None):
         """Price both legs before changing either wallet, including a possible replacement."""
         cur_bucket = _funding_bucket(now_ms)
         sym = cand["symbol"]
@@ -664,6 +738,15 @@ class InventoryCarryTracker:
             if slot_notional < minimum:
                 return None
             qty = slot_notional / float(cand["up_buy_usd"])
+            if venue == "LIGHTER_0BP":
+                prices = standalone_depth.lighter_prices(sym, qty) if standalone_depth else None
+                if not prices:
+                    return None
+                premium = (cand["up_buy_usd"] / prices["bid_usd"] - 1) * 100
+                if self.config.use_max_entry_premium and premium > self.config.max_entry_premium_pct:
+                    return None
+                cand = dict(cand, perp_bid_usd=prices["bid_usd"], perp_ask_usd=prices["ask_usd"],
+                            entry_premium_pct=premium)
         short_entry_notional = qty * float(cand["perp_bid_usd"])
         margin_locked = short_entry_notional / lev
         upbit_entry_fee = slot_notional * up_fee_rate
@@ -686,7 +769,7 @@ class InventoryCarryTracker:
             "entry_perp_bid_usd": float(cand["perp_bid_usd"]),
             "entry_usdt_mid_krw": float(cand["usdt_mid_krw"]),
             "entry_premium_pct": float(cand["entry_premium_pct"]),
-            "entry_funding_8h_pct": cand["bn_funding_8h_pct"],
+            "entry_funding_8h_pct": cand["funding_8h_pct"],
             "upbit_fee_bps": self.config.upbit_spot_fee_bps,
             "perp_fee_bps": perp_fee_bps,
             "upbit_entry_fee_usd": upbit_entry_fee,
@@ -698,9 +781,11 @@ class InventoryCarryTracker:
             "last_upbit_sell_usd": float(cand["up_sell_usd"]),
             "last_perp_ask_usd": float(cand["perp_ask_usd"]),
             "last_usdt_mid_krw": float(cand["usdt_mid_krw"]),
-            "last_funding_8h_pct": cand["bn_funding_8h_pct"],
+            "last_funding_8h_pct": cand["funding_8h_pct"],
             "last_seen_ms": now_ms,
         }
+        if cand["perp_source"] == SOURCE:
+            self._start_lighter(position, cand, cand["perp_bid_usd"], now_ms)
         # Wallet debits retain full precision even though the saved position rounds notionals.
         return cand, position, slot_notional, margin_locked
 
@@ -726,6 +811,7 @@ class InventoryCarryTracker:
         basket_ticket_usd: Optional[float] = None,
         funding_budget_pct: Optional[float] = None,
         depth=None,
+        standalone_depth=None,
         rotation=None,
     ) -> None:
         """Apply execution limits only after evaluating every entry signal.
@@ -755,8 +841,9 @@ class InventoryCarryTracker:
                         "kst": _format_kst(now_ms),
                         "symbol": sym,
                         "hedge_venue": cand["hedge_venue"],
+                        "perp_source": cand["perp_source"],
                         "entry_premium_pct": cand["entry_premium_pct"],
-                        "bn_funding_8h_pct": cand["bn_funding_8h_pct"],
+                        "funding_8h_pct": cand["funding_8h_pct"],
                         "rank_score": cand["rank_score"],
                         "hist_spikes": cand["hist_spikes"],
                     })
@@ -765,38 +852,55 @@ class InventoryCarryTracker:
                     dirty = True
 
             if not self.config.paper_enabled:
+                # Unprocessed positions retain their last saved marks until resumed.
+                self.last_marks = {}
                 if dirty:
                     self._persist_locked()
                 return
 
-            # 2. Update open positions: accrue 8h UTC funding & check exit rules / safety guard
+            # 2. Update open positions: accrue venue funding & check exit rules / safety guard
             cur_bucket = _funding_bucket(now_ms)
             to_close: List[tuple[str, Dict[str, Any], str]] = []
             for sym, pos in list(self.open_positions.items()):
                 cand = cand_by_sym.get(sym)
+                native = pos["hedge_venue"] == "LIGHTER_0BP"
+                source = SOURCE if native else pos["perp_source"]
+                if not cand or cand["perp_source"] != source or (native and not cand.get("used_orderbook", True)):
+                    cand_by_sym.pop(sym, None)
+                    continue
                 if depth is not None:
-                    # A missing book must never close a stale position, even via a safety exit.
-                    if cand is None or cand["perp_source"] != pos["perp_source"]:
-                        cand_by_sym.pop(sym, None)
-                        continue
                     cand = depth.exit_quote(sym, cand, float(pos["qty"]))
                     if cand is None:
                         cand_by_sym.pop(sym, None)
                         continue
                     cand_by_sym[sym] = cand
-                if cand is not None:
-                    pos["last_upbit_sell_usd"] = cand["up_sell_usd"]
-                    pos["last_perp_ask_usd"] = cand["perp_ask_usd"]
-                    pos["last_usdt_mid_krw"] = cand["usdt_mid_krw"]
-                    pos["last_funding_8h_pct"] = cand["bn_funding_8h_pct"]
-                    pos["last_seen_ms"] = now_ms
-
-                    # Real 8h UTC funding settlement (exactly once per 8h bucket)
+                if native:
+                    if depth is None:
+                        prices = standalone_depth.lighter_prices(sym, pos["qty"]) if standalone_depth else None
+                        if not prices:
+                            cand_by_sym.pop(sym, None)
+                            continue
+                        cand = dict(cand, perp_ask_usd=prices["ask_usd"])
+                        cand_by_sym[sym] = cand
+                    complete, changed = self._mark_lighter(pos, cand, depth or standalone_depth, now_ms)
+                    dirty |= changed
+                    if not complete:
+                        cand_by_sym.pop(sym, None)
+                        continue
+                    pos.update(last_usdc_usdt=cand["usdc_usdt"], book_ms=cand["book_ms"],
+                               funding_ms=cand["funding_ms"])
+                pos["last_upbit_sell_usd"] = cand["up_sell_usd"]
+                pos["last_perp_ask_usd"] = cand["perp_ask_usd"]
+                pos["last_usdt_mid_krw"] = cand["usdt_mid_krw"]
+                pos["last_funding_8h_pct"] = cand["funding_8h_pct"]
+                pos["last_seen_ms"] = now_ms
+                if not native:
+                    # Existing Binance eight-hour paper model.
                     last_b = int(pos.get("last_funding_bucket") or cur_bucket)
-                    if cur_bucket > last_b and cand["bn_funding_8h_pct"] is not None:
+                    if cur_bucket > last_b and cand["funding_8h_pct"] is not None:
                         buckets_crossed = min(3, cur_bucket - last_b)
                         mark_notional = float(pos["qty"]) * float(cand.get("top_ask_usd", cand["perp_ask_usd"]))
-                        fr_delta = mark_notional * (float(cand["bn_funding_8h_pct"]) / 100.0) * buckets_crossed
+                        fr_delta = mark_notional * (float(cand["funding_8h_pct"]) / 100.0) * buckets_crossed
                         pos["funding_usd"] = float(pos.get("funding_usd") or 0.0) + fr_delta
                         pos["funding_events"] = int(pos.get("funding_events") or 0) + buckets_crossed
                         pos["last_funding_bucket"] = cur_bucket
@@ -810,12 +914,11 @@ class InventoryCarryTracker:
                     to_close.append((sym, mtm, "MARGIN_SAFETY_GUARD"))
                     continue
 
-                if cand is not None:
-                    rules = self.exit_conditions(pos, cand, mtm, now_ms, funding_budget_pct)
-                    for reason, status in rules.items():
-                        if status == PASS:
-                            to_close.append((sym, mtm, reason))
-                            break
+                rules = self.exit_conditions(pos, cand, mtm, now_ms, funding_budget_pct)
+                for reason, status in rules.items():
+                    if status == PASS:
+                        to_close.append((sym, mtm, reason))
+                        break
 
             for sym, mtm, reason in to_close:
                 self._close_position_locked(sym, mtm, reason, now_ms)
@@ -857,7 +960,7 @@ class InventoryCarryTracker:
 
                     target = target_slot_usd if allocations is None else allocations.get(sym, 0.0)
                     plan = self._plan_entry(cand, now_ms, depth, target, 25.0 if allocations is None else 0.01,
-                                            self.upbit_cash_usd, self.hedge_cash_usd)
+                                            self.upbit_cash_usd, self.hedge_cash_usd, standalone_depth)
                     if plan is None:
                         continue
                     self._open_planned(plan)
@@ -999,6 +1102,17 @@ class InventoryCarryTracker:
                 "symbol": sym,
                 "hedge_venue": pos["hedge_venue"],
                 "perp_source": pos.get("perp_source"),
+                "migrated_ms": pos.get("migrated_ms"),
+                "legacy_hedge_usd": pos.get("legacy_hedge_usd"),
+                "legacy_funding_usd": pos.get("legacy_funding_usd"),
+                "book_ms": pos.get("book_ms"),
+                "funding_ms": pos.get("funding_ms"),
+                "last_settlement_ms": pos.get("last_settlement_ms"),
+                "next_lighter_ms": pos.get("next_lighter_ms"),
+                "usdc_usdt": pos.get("last_usdc_usdt"),
+                "stale": sym not in cand_by_sym,
+                "funding_source": (None if sym not in cand_by_sym else cand_by_sym[sym].get("funding_source")),
+                "exit_perp_usd": mtm["cur_perp_ask_usd"] if sym in cand_by_sym else None,
                 "entry_ms": int(pos["entry_ms"]),
                 "entry_kst": pos["entry_kst"],
                 "last_seen_ms": pos.get("last_seen_ms"),
@@ -1034,11 +1148,12 @@ class InventoryCarryTracker:
             "safeguards": [
                 f"Margin Safety Auto-Flatten < {self.config.margin_safety_floor_pct:.0f}%",
                 "Executable Upbit L15 Ask + Perp Bid Entry / Upbit L15 Bid + Perp Ask Exit",
-                "Real 8h UTC Funding Settlement (09:00 / 17:00 / 01:00 KST)",
+                "Lighter hourly settlements · Binance 8h paper accrual",
                 "Paper Only · Zero Live Exchange Orders",
             ],
             "accounts": acct,
             "open_positions": open_list,
+            "stale_symbols": [p["symbol"] for p in open_list if p["stale"]],
             "candidates": self._last_candidates[:15],
             "closed_trades": list(reversed(self.closed_trades[-40:])),
             "entry_signals": list(reversed(self.entry_signals[-30:])),

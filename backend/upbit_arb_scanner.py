@@ -49,6 +49,7 @@ from .upbit_arb_insights import (
 from .upbit_carry_comparison import CarryComparison
 from .upbit_carry_depth import CarryDepth, MAX_EXTRA_BOOKS
 from .upbit_premium_history import PremiumHistory
+from .upbit_lighter_market import LighterBooks, fetch_market
 from .upbit_inventory_carry import (
     DEFAULT_CARRY_STATE_PATH,
     InventoryCarryTracker,
@@ -1137,6 +1138,8 @@ class UpbitArbScanner:
         self._binance_trading_syms: set[str] = set()
         self._binance_coins: Dict[str, Dict[str, Any]] = {}
         self._lighter_active_syms: set[str] = set()
+        self._lighter_ids = {}
+        self._lighter_books = LighterBooks(self._stop)
 
         self._upbit_meta_at = 0.0
         self._binance_net_at = 0.0
@@ -1256,14 +1259,16 @@ class UpbitArbScanner:
             try:
                 obd = _http_get_json("https://mainnet.zklighter.elliot.ai/api/v1/orderBookDetails", timeout=12.0)
                 active_lt = {
-                    str(d.get("symbol") or "").upper()
+                    str(d["symbol"]).upper(): int(d["market_id"])
                     for d in (obd.get("order_book_details") or [])
-                    if str(d.get("status") or "") == "active"
+                    if d.get("status") == "active" and not d.get("is_frozen")
+                    and d.get("market_type", "perp") == "perp"
                 }
                 del obd
                 if active_lt:
-                    self._lighter_active_syms = active_lt
-                self._lighter_meta_at = now_mono
+                    self._lighter_active_syms = set(active_lt)
+                    self._lighter_ids = active_lt
+                    self._lighter_meta_at = now_mono
             except Exception as exc:
                 logger.warning("UpbitArbScanner Lighter metadata refresh skipped: %s", exc)
 
@@ -1296,11 +1301,14 @@ class UpbitArbScanner:
             for r in (bn_spot_rows or [])
             if str(r.get("symbol") or "").endswith("USDT") and str(r["symbol"])[:-4] in upbit_syms
         }
+        usdc = next((r for r in bn_spot_rows or [] if r.get("symbol") == "USDCUSDT"), {})
         del bn_spot_rows
 
         overlap_syms = sorted(sym for sym in upbit_syms if sym != "USDT" and sym in bn_spot)
         overlap_set = set(overlap_syms)
         self._refresh_external_metadata(t0, overlap_syms)
+        ids = {s: mid for s, mid in self._lighter_ids.items() if s in overlap_set}
+        self._lighter_books.subscribe(ids)
 
         try:
             bn_fut_rows = _http_get_json("https://fapi.binance.com/fapi/v1/ticker/bookTicker")
@@ -1434,6 +1442,17 @@ class UpbitArbScanner:
         usdt_bid_krw = _finite(usdt_units[0].get("bid_price"), usdt_ref) or usdt_ref
         usdt_ask_krw = _finite(usdt_units[0].get("ask_price"), usdt_ref) or usdt_ref
 
+        lighter, payments = {}, {}
+        if ids and t0 - self._lighter_meta_at < 2 * LIGHTER_META_TTL_SECONDS:
+            due = {}
+            for ledger in [self.inventory_carry, *self.carry_comparison.books.values()]:
+                for sym, first in ledger.lighter_due().items():
+                    due[sym] = min(first, due.get(sym, first))
+            try:
+                self._lighter_books.ready.wait(timeout=1.5)
+                lighter, payments = asyncio.run(fetch_market(self._lighter_books, ids, usdc, due))
+            except Exception:
+                logger.exception("Lighter paper feed unavailable")
         now_ms = int(time.time() * 1000)
         elapsed_ms = int(round((time.monotonic() - t0) * 1000))
 
@@ -1468,10 +1487,20 @@ class UpbitArbScanner:
             insights_now = self._refresh_insights_locked(now_ms, maybe_journal=True)
             history = list(self.recorder.history)
 
-        self.inventory_carry.update(canonical_rows, insights_now, now_ms)
         extra_rows = self._evaluate_raw(
             dict(raw_state, overlap_syms=extra, upbit_books=extra_books), ArbStrategyConfig()
         ) if extra_books else []
+        # Keep Binance transfer and squeeze inputs intact. Add native hedge data
+        # only to the paper rows, without publishing the entire depth snapshot.
+        for row in canonical_rows + extra_rows:
+            book = lighter.get(row["symbol"])
+            if book:
+                row["lighter"] = dict(bid_usd=book["bid"][0][0], ask_usd=book["ask"][0][0],
+                                      **{k: book[k] for k in ("usdc_usdt", "market_id", "book_ms",
+                                                              "funding_ms", "funding_1h_pct")})
+            elif not self._lighter_ids:
+                # Until listings are known, do not silently route Lighter symbols to Binance.
+                row["hedge_venue"] = "NONE"
         trial_rows = [r for r in canonical_rows if r["used_orderbook"]]
         trial_rows.extend(r for r in extra_rows if r["symbol"] in trial_symbols)
         # Most positions fit the displayed hedge quote. Fetch deeper levels once
@@ -1495,7 +1524,9 @@ class UpbitArbScanner:
                 logger.warning("Carry hedge depth unavailable for %s: %s", sym, exc)
                 return None
 
-        depth = CarryDepth({**up_books, **extra_books}, bn_fut, bn_spot, hedge_depth)
+        depth = CarryDepth({**up_books, **extra_books}, bn_fut, bn_spot, hedge_depth,
+                           lighter=lighter, payments=payments)
+        self.inventory_carry.update(canonical_rows, insights_now, now_ms, depth=depth)
         market = {}
         if self._wallet_source.startswith("api.upbit.com"):
             try:

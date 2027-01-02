@@ -140,7 +140,7 @@ trial.last_eval_ms++;
 trial.basket.stale_symbols = ["ETH"];
 trial.net_difference_usd = null;
 tab.renderComparison();
-assert.ok(trialNodes["#uabTrialSummary"].innerHTML.includes("Missing books · ETH"));
+assert.ok(trialNodes["#uabTrialSummary"].innerHTML.includes("Missing books or settlements · ETH"));
 assert.strictEqual(trialNodes["#uabTrialRules"].innerHTML,"editing");
 tab.streamError = "timeout";
 tab.renderComparison();
@@ -173,7 +173,7 @@ trial.last_eval_ms++;
 trial.previous_matched = trial.matched;
 trial.basket_rotation = {...arm, started_at_kst:"FOURTH KST", net_if_closed_usd:-.12,
   scans:2, switch_count:1, spike_count:1, median_pct:.14, candidates:[
-    {symbol:"NEW", entry_premium_pct:.05, signal_ticket_usd:10, entry_signal:true, all_safeguards_pass:true,
+    {symbol:"NEW", perp_source:"LIGHTER_BOOK", funding_8h_pct:-.0096, book_ms:now, funding_ms:now, entry_premium_pct:.05, signal_ticket_usd:10, entry_signal:true, all_safeguards_pass:true,
       conditions:{switch_discount:{value:.01,status:"WAITING",threshold:.05}}}]};
 trial.rules.basket_rotation = {...trial.rules.rotation,ticket_usd:10,weight_spikes:true};
 trial.matched = {started_at_kst:"FOURTH KST", changes:{four:-.7,basket:-.52,rotation:-.32,basket_rotation:-.12},
@@ -189,6 +189,11 @@ tab.selectCarryMethod("basket_rotation");
 const html4 = tracker.innerHTML;
 assert.match(html4,/All qualifying pairs · \$10 base/);
 assert.match(html4,/Replacement only/);
+assert.match(html4,/Lighter bids and asks/);
+assert.match(html4,/Rate fetched .*KST/);
+assert.match(html4,/-0.0096%/);
+assert.ok(html4.includes("-0.0012% / 1h"));
+assert.doesNotMatch(html4,/Lighter uses Binance proxy/);
 assert.match(html4,/Discount ≥ 0.05 pp: WAITING/);
 assert.match(html4,/>Signal</);
 for(const rule of ["ticket_usd","use_spike_budget","use_funding_budget","min_rotation_pct","use_rotation","use_discount"]){
@@ -230,7 +235,7 @@ assert.equal(tab.carryMethod,"basket_rotation");
 trial.basket_rotation.stale_symbols=["SOL"];
 trial.last_eval_ms++;
 tab.renderCarryLive();
-assert.match(active.textContent,/Missing quotes for SOL/);
+assert.match(active.textContent,/Missing quotes or settlements for SOL/);
 assert.doesNotMatch(tracker.innerHTML,/943\.00/);
 trial.last_eval_ms = now-90000;
 tab.renderCarryLive();

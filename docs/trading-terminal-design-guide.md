@@ -1654,6 +1654,29 @@ at the same scan times. Missing sides and scans before the upgrade remain null.
 These snapshots do not reconstruct full depth or the portfolio's actual fills.
 
 
+### Lighter inventory hedges
+
+The standalone tracker and the four inventory methods share a sequence-checked
+Lighter perpetual book per listed coin. Short at bids and cover at asks. Sweep
+the held quantity for marks and the funded quantity for fills. Keep standalone
+Upbit reference pricing. Convert USDC prices at Binance spot USDC/USDT midpoint.
+Value changes in the short in USDC before converting the difference to USDT.
+
+Use the Lighter row of the public funding feed, matched on symbol and market ID.
+The rule thresholds and rotation cost comparisons use an eight-hour equivalent.
+Credit or debit the short using the hourly settlement value per coin from
+Lighter's funding history. Convert at the scan midpoint when posted. Save the
+next unpaid hour with the ledger, retry gaps in order and withhold affected
+marks and exits while a settlement is missing. Never price Lighter inventory
+with Binance spot or perpetual quotes if the native feed fails.
+
+Keep the original archive source codes and label earlier proxy trades.
+On the first valid native scan, lock the old short's P&L at its saved cover,
+retain prior funding, and start the same quantity at native bids. Retain the
+spot leg, original entry premium, margin and start time. Label migrated lots
+and reset their quote-dependent rotation baseline. Binance inventory shorts
+and both Binance transfer methods retain their own pricing and funding models.
+
 ### Transfer loop
 
 The fifth paper ledger starts with $400 Upbit spot cash, $100 Binance spot cash

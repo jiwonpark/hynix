@@ -58,7 +58,16 @@ def test_symbols_are_stable_and_disconnected_quotes_are_never_fabricated(history
     a = history.read("AAA", now_ms=NOW+20_000)["points"]
     assert a[0][1:3] == [None, None]
     assert a[1][1] is None and a[1][2] == pytest.approx(100*(200/101-1))
-    assert history.read("LIGHT", now_ms=NOW+20_000)["points"][-1][1:4] == [0, 0, "LIGHTER_SPOT_PROXY"]
+    assert history.read("LIGHT", now_ms=NOW+20_000)["points"][-1][1:4] == [None, 0, "SPOT_ONLY"]
+    native = dict(fallback, lighter=dict(bid_usd=100, ask_usd=100.5, market_id=0,
+                                        book_ms=NOW, funding_ms=NOW, funding_1h_pct=.001, usdc_usdt=1))
+    history.record([native], {}, NOW+40_000)
+    data = history.read("LIGHT", now_ms=NOW+40_000)
+    assert data["points"][-1][3] == "LIGHTER_BOOK"
+    assert data["points"][-1][1] == pytest.approx((101/100.5-1)*100, abs=1e-6)
+    assert data["buys"][-1][0] == pytest.approx(1.01)
+    from backend.upbit_premium_history import decode, CELL
+    assert decode(CELL.pack(1, 2, 3))[2] == "LIGHTER_SPOT_PROXY"
 
 
 def test_retention_window_and_low_disk_recovery(history, monkeypatch):

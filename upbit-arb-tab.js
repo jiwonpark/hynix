@@ -178,7 +178,7 @@
         basisHtml = ` <span class="uab-pill wait" title="Moderate futures basis vs Spot (${b.toFixed(2)}%)">${signed} basis</span>`;
       }
     }
-    return `<span class="${cls}">${label}</span>${frHtml}${basisHtml}`;
+    return `<span class="${cls}">${label}</span>${venue==="LIGHTER_0BP" && (frHtml || basisHtml)?" · Binance":""}${frHtml}${basisHtml}`;
   }
 
   function condPillHtml(status, label) {
@@ -293,7 +293,7 @@
     const stale = [...new Set(keys.flatMap(k=>t[k].stale_symbols))];
     const pending = !!(t.transfer?.active.length || t.sequential?.active.length);
     const warning = t.transfer_error || t.sequential_error;
-    const diff = warning ? esc(warning) : pending && !t.sequential ? "In transit · ranking paused" : stale.length ? `Missing books · ${esc(stale.join(", "))}` :
+    const diff = warning ? esc(warning) : pending && !t.sequential ? "In transit · ranking paused" : stale.length ? `Missing books or settlements · ${esc(stale.join(", "))}` :
       t.rotation ? (!ranked.length ? "Awaiting matched quotes" : changes[ranked[0]]-changes[ranked[1]] < .005 ?
         "Leaders within one cent" : `${names[ranked[0]]} leads by $${(changes[ranked[0]]-changes[ranked[1]]).toFixed(2)}`) :
       Math.abs(delta) < .005 ? "Level to the nearest cent" :
@@ -347,7 +347,7 @@
         </div>
       </div>
       <div class="uab-sub">For the original methods, signals count matching coins on every scan. A covered spike starts while the coin is held. A capture requires that pair to take profit during the spike. Counted once when the quoted Upbit sell premium over the perp ask reaches ${Number(t.spike_premium_pct).toFixed(2)}%, even when transfers are paused.</div>
-      <div class="uab-sub">New entries use the funded amount. Open P&amp;L includes both spreads and estimated closing fees. Historical entries retain their recorded fills. Lighter uses Binance proxy quotes and funding. The original methods simulate eight-hour settlement. Transfer methods use announced funding times. Exchange minimums and actual fills are not modeled.</div>`;
+      <div class="uab-sub">New entries use the funded amount. Open P&amp;L includes both spreads and estimated closing fees. Historical entries retain their recorded fills. ${nativeFundingNote} Binance inventory shorts accrue every eight hours. Transfer methods use announced funding times. Exchange minimums and actual fills are not modeled.</div>`;
   }
 
   function coinLink(symbol) {
@@ -445,6 +445,25 @@
       <div class="uab-footnote">Paper only · ${cfg.upbit_bps} bp Upbit spot · ${cfg.binance_bps} bp Binance spot · ${cfg.perp_bps} bp Binance futures per fill. Funding uses the last observed rate at each announced settlement. Scans assume simultaneous fills, fractional units and USDT-equivalent cash. Delays use network estimates with ${cfg.out_minutes} / ${cfg.in_minutes} min floors. Actual transfer times, exchange compliance checks, rounding and liquidations are not simulated. No orders or withdrawals.</div>`;
   }
 
+  const nativeFundingNote = "Lighter shorts use Lighter bids and asks converted at the USDC/USDT midpoint. Rules use the hourly rate × 8. P&amp;L uses each hourly settlement. Migrated pairs retain prior proxy P&amp;L through the switch.";
+  function carryRate(p, rate) {
+    if (!Number.isFinite(rate)) return "—";
+    const hourly = p.perp_source === "LIGHTER_BOOK" ? `<br><small class="uab-muted">${fmtSignedPct(rate/8,4)} / 1h</small>` : "";
+    return fmtSignedPct(rate,4) + hourly;
+  }
+
+  function carrySource(p) {
+    const kst = ms=>new Date(ms+32400000).toISOString().slice(5,19).replace("T"," ")+" KST";
+    if (p.perp_source === "LIGHTER_BOOK") {
+      const times = p.book_ms && p.funding_ms ? "Book " + kst(p.book_ms) + " · Rate fetched " + kst(p.funding_ms) : "";
+      const paid = p.last_settlement_ms ? " · Last settlement " + kst(p.last_settlement_ms) : "";
+      const migrated = p.migrated_ms ? " · Migrated " + kst(p.migrated_ms) : "";
+      return `<small class="uab-muted" title="${esc(times+paid+migrated)}">Lighter${p.migrated_ms?" · migrated":""}</small>`;
+    }
+    if (p.hedge_venue === "LIGHTER_0BP") return '<small class="uab-muted">Binance proxy · legacy</small>';
+    return '<small class="uab-muted">'+esc(p.perp_source==="BINANCE_FUT_BOOK" || p.hedge_venue==="BINANCE_FUT" ? "Binance Futures" : p.perp_source)+"</small>";
+  }
+
   function comparisonDetails(a, key, cfg) {
     const basket = key.startsWith("basket");
     const rotatingBasket = key === "basket_rotation";
@@ -460,8 +479,8 @@
     const candidates = a.candidates.map(c => {
       const rules = c.conditions;
       const budget = rules.spike_budget;
-      return `<tr><td>${coinLink(c.symbol)}</td><td>${fmtSignedPct(c.entry_premium_pct,3)}</td>
-        <td>${c.bn_funding_8h_pct == null ? "—" : fmtSignedPct(c.bn_funding_8h_pct,4)}</td>
+      return `<tr><td>${coinLink(c.symbol)} ${carrySource(c)}</td><td>${fmtSignedPct(c.entry_premium_pct,3)}</td>
+        <td>${carryRate(c,c.funding_8h_pct)}</td>
         <td>$${Number(c.signal_ticket_usd).toFixed(2)}</td><td>${c.hist_spikes}</td><td>${status(rules.max_entry_premium,"Premium ≤ " + cfg.max_entry_premium_pct + "%")} ${status(rules.min_funding_8h,"Funding ≥ " + cfg.min_funding_8h_pct + "%")}
         ${rules.discount ? status(rules.discount,"Discount ≥ "+rules.discount.threshold+" pp")+" "+pp(rules.discount.value) : ""}
         ${budget ? status(budget,"History") + (budget.status === "OFF" ? "" : ` ≥ ${fmtSignedPct(budget.threshold,4)}`) : ""}</td>
@@ -469,15 +488,15 @@
         ${rotatingBasket ? `<td>${status(rules.switch_discount,"Discount ≥ "+cfg.min_discount_pct+" pp")} ${pp(rules.switch_discount?.value)}</td>` : ""}</tr>`;
     });
     const positions = a.open_positions.map(p => `<tr>
-      <td>${coinLink(p.symbol)} · ${esc(p.perp_source)}<br><small class="uab-muted">${esc(p.entry_kst)}</small></td><td>${fmtDuration(p.hold_sec)}</td><td>$${p.notional_usd.toFixed(2)}</td>
+      <td>${coinLink(p.symbol)} · ${carrySource(p)}<br><small class="uab-muted">${esc(p.entry_kst)}</small></td><td>${fmtDuration(p.hold_sec)}</td><td>$${p.notional_usd.toFixed(2)}</td>
       <td>${fmtSignedPct(p.entry_premium_pct,3)} → ${p.exits ? fmtSignedPct(p.exit_premium_pct,3) : "—"}</td>
-      <td>${p.funding_usd.toFixed(4)} · ${p.cur_funding_8h_pct == null ? "—" : fmtSignedPct(p.cur_funding_8h_pct,4)}</td><td>${p.exits ? `${fmtSignedUsd(p.est_net_pnl_usd)} · ${fmtSignedPct(p.est_net_pnl_pct,3)}` : "Stale"}</td>
+      <td>${p.funding_usd.toFixed(4)} · ${p.exits ? carryRate(p,p.cur_funding_8h_pct) : "—"}</td><td>${p.exits ? `${fmtSignedUsd(p.est_net_pnl_usd)} · ${fmtSignedPct(p.est_net_pnl_pct,3)}` : "Stale"}</td>
       <td class="uab-num">${p.exit_size_delta_usd == null ? "—" : `${p.exit_size_delta_usd < 0 ? "−" : "+"}$${Math.abs(p.exit_size_delta_usd).toFixed(4)}`}</td>
       <td>${p.exits && Number.isFinite(p.margin_ratio_pct) ? p.margin_ratio_pct.toFixed(1)+"%" : "—"}</td>
       <td>${p.exits ? `${condPillHtml(p.exits.TAKE_PROFIT,tpLabel)} ${condPillHtml(p.exits.FUNDING_BLEED_GUARD,rateLabel)}
         ${basket ? condPillHtml(p.exits.FUNDING_BUDGET,"Cost " + cfg.funding_budget_pct + "%") : ""}
-        ${switchStatus(p.rotation)}` : "Quote unavailable"}</td></tr>`);
-    const closes = a.closed_trades.map(p=>`<tr><td>${coinLink(p.symbol)}</td><td>${esc(p.exit_kst)}</td><td>${p.rotation ? switchStatus(p.rotation) : esc(p.exit_reason)}</td>
+        ${switchStatus(p.rotation)}` : "Quote or settlement unavailable"}</td></tr>`);
+    const closes = a.closed_trades.map(p=>`<tr><td>${coinLink(p.symbol)} ${carrySource(p)}</td><td>${esc(p.exit_kst)}</td><td>${p.rotation ? switchStatus(p.rotation) : esc(p.exit_reason)}</td>
       <td>${fmtDuration(p.hold_sec)}</td><td>${fmtSignedUsd(p.net_pnl_usd)} · ${fmtSignedPct(p.net_pnl_pct,3)}</td></tr>`);
     return `<div class="uab-score-strip">
         <b>${!basket ? "4 slots · $125 target" : `All qualifying pairs · $${cfg.ticket_usd} base${cfg.weight_spikes ? " · spike weighted" : ""}`}</b>
@@ -489,11 +508,11 @@
         ${rotatingBasket ? "Regular entries follow the broad basket rules. The discount applies only to replacements. If cash cannot cover all new targets, compare held pairs with eligible coins outside this basket." : "Candidates rank by discount less round-trip fees. With all slots full, compare each sale with an eligible replacement at funded sizes."}
         Switch at most one pair per scan. The estimate deducts switching fees${cfg.use_funding_adjustment?" and any funding disadvantage over "+cfg.funding_hours+"h":""}. It is never credited to P&amp;L. Unavailable means no eligible priced replacement or no need to switch. A switch can realize a loss.</p>` : ""}
       <div class="uab-carry-subh">Open pairs (${positions.length}) · exit checks</div>
-      ${table(["Pair / entered", "Held", "Spot", "Premium", "Paid or received / rate", "Net if closed", "Size impact", "Margin", "Paper exits"], positions, "No open pairs")}
+      ${table(["Pair / entered", "Held", "Spot", "Premium", "Funding $ / 8h equiv.", "Net if closed", "Size impact", "Margin", "Paper exits"], positions, "No open pairs")}
       <div class="uab-carry-subh">Latest exits · ${closes.length} of ${a.closed}</div>
       ${table(["Coin","Closed","Reason","Held","Net"], closes, "No closed pairs yet")}
       <div class="uab-carry-subh">Entry checks · ${a.entry_signals.length} signals on the latest scan</div>
-      ${table(["Coin","Premium","Funding / 8h","Signal size","Spikes","Paper rules","Safeguards","Match",...(rotatingBasket?["Replacement only"]:[])],candidates, "No two-way books")}`;
+      ${table(["Coin","Premium","Funding / 8h equiv.","Signal size","Spikes","Paper rules","Safeguards","Match",...(rotatingBasket?["Replacement only"]:[])],candidates, "No two-way books")}`;
   }
 
   function comparisonRules(t) {
@@ -1063,7 +1082,7 @@
         return;
       }
       status.textContent = trackerNames[key] + " · Paper since " + snap.started_at_kst + stamp +
-        (missing.length ? " · Missing quotes for " + missing.join(", ") : "");
+        (missing.length ? " · Missing quotes or settlements for " + missing.join(", ") : "");
       const same = wrap.dataset.method === key;
       if (same && !original && wrap.dataset.scan === String(source.last_eval_ms)) return;
       const offsets = same ? Array.from(wrap.querySelectorAll(".uab-table-wrap"),n=>[n.scrollLeft,n.scrollTop]) : [];
@@ -1073,7 +1092,7 @@
       wrap.innerHTML = cards + (original ? this.originalDetails(snap) :
         ["transfer","sequential"].includes(key) ? `<div data-trial="${key}">${comparisonDetails(snap,key,source.rules[key])}</div>` :
         `<div data-trial="${key}">${comparisonDetails(snap,key,source.rules[key])}</div>
-         <div class="uab-footnote">Same paper accounts as the forward comparison. Long Upbit spot and short perpetual, priced at funded sizes. Lighter uses Binance proxy quotes and funding. Net if closed includes estimated exit fees. No live orders.</div>`);
+         <div class="uab-footnote">Same paper accounts as the forward comparison. Long Upbit spot and short perpetual, priced at funded sizes. ${nativeFundingNote} Net if closed includes estimated exit fees. No live orders.</div>`);
       wrap.querySelectorAll(".uab-table-wrap").forEach((n,i)=>{
         if (offsets[i]) [n.scrollLeft, n.scrollTop] = offsets[i];
       });
@@ -1092,10 +1111,10 @@
             const guard = c.all_safeguards_pass;
             const status = signal ? `<span class="uab-pill good">ENTRY SIGNAL</span>` : guard ? `<span class="uab-pill wait">WAITING</span>` : `<span class="uab-pill bad">BLOCKED</span>`;
             return `<tr class="${signal ? "uab-row-hit" : ""}">
-              <td>${coinLink(c.symbol)} <span class="uab-muted">${esc(c.hedge_venue || "—")}</span></td>
+              <td>${coinLink(c.symbol)} ${carrySource(c)}</td>
               <td class="uab-num">${Number(c.rank_score || 0).toFixed(1)}</td>
               <td class="uab-num">${fmtSignedPct(c.entry_premium_pct, 3)}</td>
-              <td class="uab-num">${c.bn_funding_8h_pct === null || c.bn_funding_8h_pct === undefined ? "—" : fmtSignedPct(c.bn_funding_8h_pct, 3)}</td>
+              <td class="uab-num">${carryRate(c,c.funding_8h_pct)}</td>
               <td>${condPillHtml(cond.max_entry_premium && cond.max_entry_premium.status, "PREM")} ${condPillHtml(cond.min_funding_8h && cond.min_funding_8h.status, "FR")} ${condPillHtml(cond.empirical_history && cond.empirical_history.status, "HIST")}</td>
               <td>${status}</td>
             </tr>`;
@@ -1103,7 +1122,7 @@
         : `<tr><td colspan="6" class="uab-muted">No two-way Upbit/perp quotes available yet.</td></tr>`;
       const positionRows = positions.length
         ? positions.map((p) => `<tr>
-            <td>${coinLink(p.symbol)} <span class="uab-muted">${esc(p.hedge_venue || "—")}</span></td>
+            <td>${coinLink(p.symbol)} ${carrySource(p)}</td>
             <td>${esc(p.entry_kst || "—")}</td>
             <td class="uab-num">${fmtDuration(p.hold_sec)}</td>
             <td class="uab-num">${fmtSignedPct(p.entry_premium_pct, 3)} → ${p.last_seen_ms === snap.last_eval_ms ? fmtSignedPct(p.exit_premium_pct, 3) : "—"}</td>
@@ -1113,7 +1132,7 @@
         : `<tr><td colspan="6" class="uab-muted">No open paper positions. Entry signals are still evaluated independently.</td></tr>`;
       const tradeRows = trades.length
         ? trades.map((t) => `<tr>
-            <td>${coinLink(t.symbol)}</td>
+            <td>${coinLink(t.symbol)} ${carrySource(t)}</td>
             <td>${esc(t.exit_kst || t.entry_kst || "—")}</td>
             <td>${esc(t.exit_reason || "—")}</td>
             <td class="uab-num ${Number(t.net_pnl_usd) >= 0 ? "uab-pos" : "uab-neg"}">${fmtSignedUsd(t.net_pnl_usd)}</td>
@@ -1124,13 +1143,13 @@
       return `
         <div class="uab-panel" style="margin:10px 0 0;">
           <h3><span>Live Candidate Ranker</span><span class="uab-sub" style="margin:0;">Position-independent entry signals · evaluated ${esc(lastEval)} · ${Number(snap.eval_count || 0).toLocaleString()} scans</span></h3>
-          <div class="uab-table-wrap"><table class="uab-table"><thead><tr><th>Coin / Hedge</th><th class="uab-num">Score</th><th class="uab-num">Entry Prem</th><th class="uab-num">8h FR</th><th>Strategy Conditions</th><th>Status</th></tr></thead><tbody>${candidateRows}</tbody></table></div>
+          <div class="uab-table-wrap"><table class="uab-table"><thead><tr><th>Coin / Hedge</th><th class="uab-num">Score</th><th class="uab-num">Entry Prem</th><th class="uab-num">8h equiv.</th><th>Strategy Conditions</th><th>Status</th></tr></thead><tbody>${candidateRows}</tbody></table></div>
         </div>
         <div class="uab-split-2" style="margin-top:10px;">
           <div class="uab-panel"><h3><span>Open Carry Positions (${positions.length})</span><span class="uab-sub" style="margin:0;">Long Upbit ask + short perp bid · live MTM</span></h3><div class="uab-table-wrap"><table class="uab-table"><thead><tr><th>Coin / Hedge</th><th>Entered</th><th>Hold</th><th>Premium</th><th class="uab-num">Net P&amp;L</th><th class="uab-num">Margin</th></tr></thead><tbody>${positionRows}</tbody></table></div></div>
           <div class="uab-panel"><h3><span>Recent Harvests</span><span class="uab-sub" style="margin:0;">${signals.length} entry signals logged · ${trades.length} closed shown</span></h3><div class="uab-table-wrap"><table class="uab-table"><thead><tr><th>Coin</th><th>Closed</th><th>Reason</th><th class="uab-num">Net P&amp;L</th><th class="uab-num">Return</th></tr></thead><tbody>${tradeRows}</tbody></table></div></div>
         </div>
-        <div class="uab-footnote">Paper source · <code>/api/upbit/open-wallet-arb/inventory-carry</code> snapshot · strict defaults are entry premium ≤ 0.0% and 8h funding ≥ 0.0%. Replay/paper state cannot model exchange fills, order reconciliation, transfer latency, or account liquidation; those remain execution safeguards. Last tracker evaluation: ${esc(lastEval)}.</div>
+        <div class="uab-footnote">Paper source · <code>/api/upbit/open-wallet-arb/inventory-carry</code> snapshot · ${nativeFundingNote} Strict defaults are entry premium ≤ 0.0% and 8h funding ≥ 0.0%. Replay/paper state cannot model exchange fills, order reconciliation, transfer latency, or account liquidation; those remain execution safeguards. Last tracker evaluation: ${esc(lastEval)}.</div>
       `;
     }
 
