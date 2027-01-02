@@ -150,7 +150,7 @@ def test_verified_network_fee_expiry_does_not_expand_fifth_ledger(monkeypatch):
         m = market()
         del m["A"]["out"]
         m["A"]["out_networks"] = {"ETH":dict(network="ETH",eta=16)}
-        _sequential_markets(m,cache,ts,None)
+        _sequential_markets(m,cache,ts)
         assert "out" not in m["A"] and m["A"]["sequential_out"]["fee"] == .03
         assert SequentialTransfer().advance(m,NOW)["active"][0]["network"] == "ETH"
     assert seen == [("A","ETH")]*2
@@ -170,3 +170,19 @@ def test_deeper_mark_cannot_change_rank_and_hedge_quantities_survive_restart():
     before["active"]["short_qty"] -= 1
     with pytest.raises(ValueError):
         SequentialTransfer(saved=before)
+
+
+def test_missing_cut_defers_funding_and_delivery_until_both_legs_are_priced():
+    t = SequentialTransfer()
+    m = market()
+    m["A"].update(next=NOW+MIN, quote_times={"cutoff_ms": NOW})
+    first = t.advance(m, NOW)["active"][0]
+    assert first["entry_quotes"] == {"cutoff_ms": NOW}
+    d = t.advance({}, NOW+11*MIN)
+    assert d["active"][0]["funding"] == 0 and d["active"][0]["quote_times"] is None
+    assert d["closed"] == 0 and d["stale_symbols"] == ["A"]
+    m["A"].update(next=NOW+60*MIN, quote_times={"cutoff_ms": NOW+12*MIN})
+    m["A"]["future"]["askPrice"] = 11
+    d = t.advance(m, NOW+12*MIN)
+    assert d["accounts"]["combined"]["total_funding_usd"] == pytest.approx(11*first["qty"]*.0001)
+    assert d["closed_trades"][0]["quote_times"]["cutoff_ms"] == NOW+12*MIN

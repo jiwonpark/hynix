@@ -86,6 +86,7 @@ def _route(sym, q, side, r):
     # Coin fees are bought in the same sweep and consumed at dispatch. The
     # delivered quantity exactly replaces the sale, so the short stays unchanged.
     return dict(symbol=sym, network=rail["network"], qty=qty, fee_coin=fee,
+                quote_times=q.get("quote_times"),
                 fee_usd=fee * (up_px if out else bn_px),
                 trade_fees=spot*u + bn_px*bn_qty*b, usd=usd,
                 buy_px=up_px if out else bn_px, sell_px=bn_px if out else up_px,
@@ -115,6 +116,7 @@ def _seeds(sym, q, home, r):
     basis_check = _condition(r["use_max_seed_basis"], basis <= r["max_seed_basis_pct"])
     rate_check = _condition(r["use_min_funding"], rate >= r["min_funding_pct"])
     return dict(symbol=sym, home=home, qty=qty, cost=cost, margin=short,
+                entry_quotes=q.get("quote_times"),
                 seed_basis=basis, seed_funding=rate, basis_check=basis_check,
                 rate_check=rate_check, qualified=WAITING not in (basis_check, rate_check))
 
@@ -292,9 +294,10 @@ class TransferLoop:
                 cover = _sweep(hedge["ask"], quantity=p["qty"])
                 if sell and cover:
                     mark = sell, cover[0]
+            p["quote_times"] = q.get("quote_times") if mark else None
             if mark:
                 p["sale"], p["cover"] = mark
-            if p["next"] and p["next"] <= now:
+            if mark and p["next"] and p["next"] <= now:
                 # Last known pre-settlement rate, once per announced settlement.
                 payment = p["cover"] * p["rate"]/100
                 p["funding"] += payment
@@ -305,7 +308,7 @@ class TransferLoop:
             else:
                 p.update(next=q["next"], rate=q["funding"])
             p["margin_ratio_pct"] = 100*(2*p["margin"]-p["cover"]+p["funding"])/p["cover"]
-            if p["margin_ratio_pct"] < 35:
+            if mark and p["margin_ratio_pct"] < 35:
                 s["stopped"] = True
 
         # The safety stop is latched. Never cover a short against missing or

@@ -382,6 +382,7 @@ class CarryComparison:
                 sequential_error = "All-in transfer unavailable on this scan. Retrying."
                 log.exception("Sequential paper transfer failed")
         self.current = dict(
+            quote_sync=getattr(depth, "sync", None),
             ok=True, paper_only=True, started_at_ms=start, started_at_kst=_format_kst(start),
             last_eval_ms=now_ms, last_eval_kst=_format_kst(now_ms), scans=self.books["four"].eval_count,
             five_matched=five_matched, sequential_error=sequential_error,

@@ -1610,6 +1610,25 @@ authentication and replaces all six histories. Upgrading an
 older checkpoint starts only the missing portfolios on the next scan. Preserve
 the standalone tracker, earlier trades, active spikes and earlier comparisons.
 
+Use one exchange-time cutoff per scan for all six methods, the standalone
+tracker and premium history. Read Upbit, Binance spot and perpetual depth,
+Lighter and both currency conversions from continuous public subscriptions.
+Match Binance spot depth to the timestamped update with the same symbol and
+update ID. Include in-flight events through the cutoff and exclude later
+events. Never fetch replacement depth after ranking a signal. Missing depth
+blocks the affected fill or mark. Inventory can mark an Upbit/perp pair
+without a Binance spot quote. Transfers require all their legs.
+
+Allow 350 ms for in-flight packets. All four streams must progress through
+the cutoff within one second. Reset on disconnect and wait for at least 85%
+book coverage per feed before resuming. These are feed integrity checks.
+An unchanged book on a healthy stream keeps its last change time, with
+maximum ages of 300 s on Upbit, 180 s on Binance spot, 90 s on Binance
+Futures and 30 s on Lighter. Show the shared cutoff in KST, buffer duration
+and venue coverage. Expose source times for auditing. Never apply funding
+against a stale transfer cover or present a stale liquidation value as fresh.
+Keep prior fills and original timestamps intact across upgrades.
+
 Use the same six comparison ledgers in the Inventory Carry portfolio tracker.
 Selecting a method changes only the local view. Show its start and scan times,
 spot and hedge balances, equity before closing fees, net P&L if closed, positions,

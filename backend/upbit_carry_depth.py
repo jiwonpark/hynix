@@ -40,7 +40,8 @@ def _sweep(levels, *, cash=None, quantity=None):
 class CarryDepth:
     """All strategies share the same raw levels. No account state in signal pricing."""
 
-    def __init__(self, upbit, futures, spot, load_depth=None, *, lighter=None, payments=None):
+    def __init__(self, upbit, futures, spot, load_depth=None, *, lighter=None, payments=None, sync=None):
+        self.sync = sync
         self.spot = {}
         for sym, units in upbit.items():
             self.spot[sym] = {
@@ -130,6 +131,8 @@ class CarryDepth:
             return {"bid": [], "ask": []}
         key = (sym, False)
         top = self.futures.get(sym, {})
+        if "levels" in top:
+            return top["levels"]
         sides = ("bid", "ask") if opening else ("ask",)
         if key not in self.supplemental and any(qty > _number(top.get(s+"Qty")) for s in sides):
             # A larger fill needs a whole fresh book, never a mixture of ticker and depth levels.

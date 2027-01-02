@@ -47,9 +47,10 @@ from .upbit_arb_insights import (
     extract_spike_insights,
 )
 from .upbit_carry_comparison import CarryComparison
-from .upbit_carry_depth import CarryDepth, MAX_EXTRA_BOOKS
+from .upbit_carry_depth import CarryDepth
 from .upbit_premium_history import PremiumHistory
-from .upbit_lighter_market import LighterBooks, fetch_market
+from .upbit_lighter_market import LighterBooks, fetch_funding
+from .upbit_quote_sync import PaperFeeds, binance_books, upbit_books, clock_ms
 from .upbit_inventory_carry import (
     DEFAULT_CARRY_STATE_PATH,
     InventoryCarryTracker,
@@ -954,6 +955,47 @@ def _upbit_withdrawal_terms(sym, network=None):
     return None
 
 
+def paper_row(sym, units, raw, lighter, versions):
+    """Price inventory without requiring an unused Binance spot leg to have ticked."""
+    fx = (raw["usdt_bid_krw"] + raw["usdt_ask_krw"]) / 2
+    target = ArbStrategyConfig().trade_size_usd * raw["usdt_ask_krw"]
+    sell = sweep_orderbook_vwap(units, "sell", target)
+    buy = sweep_orderbook_vwap(units, "buy", target)
+    meta = raw["upbit_markets"][sym]
+    identity, _ = verify_token_identity(sym, meta.get("english_name") or "",
+                                        raw["binance_coins"].get(sym, {}).get("name") or "")
+    guards = dict(binance_trading=sym in raw["binance_trading_syms"], identity_match=identity,
+                  upbit_no_warning=not (meta.get("market_event") or {}).get("warning"))
+    spot = raw["binance_spot"].get(sym, {})
+    fut = raw["binance_fut"].get(sym, {})
+    funding = raw["binance_prem"].get(sym, {})
+    rate = _finite(funding.get("lastFundingRate"))
+    venue = "NONE"
+    native = lighter.get(sym)
+    if sym in raw["lighter_active_syms"]:
+        venue = "LIGHTER_0BP"
+    elif fut and rate is not None:
+        venue = "BINANCE_FUT"
+    times = dict(cutoff_ms=raw["timestamp_ms"], upbit_ms=versions["upbit"][sym][0],
+                 krw_usdt_ms=versions["upbit"]["USDT"][0], spot_ms=spot.get("book_ms"),
+                 usdc_usdt_ms=raw["binance_spot"]["USDC"]["book_ms"],
+                 futures_ms=fut.get("book_ms"), lighter_ms=native["book_ms"] if native else None)
+    row = dict(symbol=sym, used_orderbook=True, usdt_mid_krw=fx, quote_times=times,
+               safeguards={k: {"status": PASS if v else BLOCKED} for k, v in guards.items()},
+               upbit_vwap_krw=sell["vwap_krw"], upbit_buy_vwap_krw=buy["vwap_krw"],
+               upbit_buy_sufficient=buy["sufficient"], upbit_l15_depth_usd=sell["available_krw"]/fx,
+               binance_bid_usd=spot.get("bidPrice"), binance_ask_usd=spot.get("askPrice"),
+               bn_fut_bid_usd=fut.get("bidPrice"), bn_fut_ask_usd=fut.get("askPrice"),
+               bn_fut_basis_pct=(fut["bidPrice"]/spot["askPrice"]-1)*100 if fut and spot else None,
+               bn_funding_8h_pct=rate*100 if rate is not None else None,
+               bn_next_funding_ms=funding.get("nextFundingTime"), hedge_venue=venue)
+    if native:
+        row["lighter"] = dict(bid_usd=native["bid"][0][0], ask_usd=native["ask"][0][0],
+                              **{k: native[k] for k in ("usdc_usdt", "market_id", "book_ms",
+                                                       "funding_ms", "funding_1h_pct")})
+    return row
+
+
 def transfer_market(rows, depth, wallets, coins, terms, premiums):
     """Only explicitly matching networks qualify. Public fallback names are insufficient."""
     result = {}
@@ -968,6 +1010,9 @@ def transfer_market(rows, depth, wallets, coins, terms, premiums):
         quote = dict(safe=safe, bn=depth.proxy.get(sym,{}), up=depth.spot[sym],
                      future=depth.futures.get(sym,{}), fx=fx, funding=row["bn_funding_8h_pct"],
                      next=int(_finite(premiums.get(sym,{}).get("nextFundingTime"),0)))
+        quote["quote_times"] = row.get("quote_times")
+        quote["books"] = {venue: book["levels"] for venue, book in
+                          (("Binance", quote["bn"]), ("perp", quote["future"])) if "levels" in book}
         quote["receiving"] = {"in": [], "out": []}
         result[sym] = quote
         quote["out_networks"] = {}
@@ -995,24 +1040,19 @@ def transfer_market(rows, depth, wallets, coins, terms, premiums):
     return result
 
 
-def _sequential_markets(market, cache, now, shipment):
-    """Refresh verified Upbit fees and prioritized depth without changing the fifth arm."""
+def _sequential_markets(market, cache, now, *, refresh_fees=True):
+    """Apply verified Upbit fees without changing the fifth arm."""
     from concurrent.futures import ThreadPoolExecutor
 
-    ranked = {"out": [], "in": []}
+    ranked = []
     for sym, q in market.items():
-        if not q["safe"] or not q["future"] or q["funding"] is None:
+        if not q["safe"] or not q["future"] or q["funding"] is None or not q.get("out_networks"):
             continue
-        for side, up, bn in (("out","ask","bid"), ("in","bid","ask")):
-            if not (q.get("out_networks") if side == "out" else q.get("in")):
-                continue
-            ref = _finite(q["bn"].get(bn+"Price"))
-            levels = q["up"][up]
-            if ref and ref > 0 and levels and levels[0][0]:
-                ratio = levels[0][0]/q["fx"]/ref
-                ranked[side].append((ratio if side == "out" else -ratio, sym))
-    for rows in ranked.values():
-        rows.sort()
+        ref = _finite(q["bn"].get("bidPrice"))
+        levels = q["up"]["ask"]
+        if ref and ref > 0 and levels and levels[0][0]:
+            ranked.append((levels[0][0]/q["fx"]/ref, sym))
+    ranked.sort()
 
     # Query the lowest prospective buys first, expanding coverage on every scan.
     # Each quote applies exclusively to its verified Upbit currency/network pair.
@@ -1020,7 +1060,7 @@ def _sequential_markets(market, cache, now, shipment):
         if expiry <= now:
             del cache[key]
     pending, extra = [], []
-    for _, sym in ranked["out"]:
+    for _, sym in ranked:
         q = market[sym]
         seen = bool(q.get("out")) or any((sym,k) in cache and cache[sym,k][1] for k in q["out_networks"])
         for network, rail in q["out_networks"].items():
@@ -1037,56 +1077,19 @@ def _sequential_markets(market, cache, now, shipment):
         except Exception:
             return None
 
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="paper-route") as pool:
-        for key, value in zip(pending[:4],pool.map(refresh, pending[:4])):
-            cache[key] = (now+(900 if value else 120), value)
-        for _, sym in ranked["out"]:
-            q = market[sym]
-            choices = [q["out"]] if q.get("out") else []
-            for network, rail in q["out_networks"].items():
-                terms = cache.get((sym,network), (0,None))[1]
-                if terms:
-                    choices.append(dict(rail, **terms))
-            if choices:
-                q["sequential_out"] = min(choices, key=lambda c: (c["fee"], c["eta"]))
-
-        # Top-of-book is enough for many symbols. Request a complete book for
-        # thin leaders on both sides, independent of what this account holds.
-        requests = set()
-        def plan(sym, size):
-            for venue, book in (("Binance",market[sym]["bn"]), ("perp",market[sym]["future"])):
-                if any((_finite(book.get(k+"Price"),0) * _finite(book.get(k+"Qty"),0)) < size
-                       for k in ("bid","ask")):
-                    requests.add((sym,venue))
-
-        for side, rows in ranked.items():
-            available = [sym for _,sym in rows if side == "in" or market[sym].get("sequential_out")]
-            for sym in available[:3]:
-                plan(sym, 520.)
-
-        def fetch(key):
-            sym, venue = key
-            base = "https://api.binance.com/api/v3" if venue == "Binance" else "https://fapi.binance.com/fapi/v1"
-            query = urllib.parse.urlencode({"symbol":sym+"USDT","limit":20})
-            try:
-                raw = _http_get_json(base+"/depth?"+query, timeout=1.2)
-                levels = {k:[(float(x[0]),float(x[1])) for x in raw[k+"s"]]
-                          for k in ("bid","ask")}
-                if all(levels.values()) and all(math.isfinite(n) and n > 0
-                        for book in levels.values() for level in book for n in level):
-                    return levels
-            except Exception:
-                return None
-
-        # Requests specific to an active shipment are for its mark only.
-        signal_requests = requests.copy()
-        if shipment and shipment["symbol"] in market:
-            plan(shipment["symbol"], float("inf"))
-        keys = sorted(requests)
-        for (sym,venue), levels in zip(keys, pool.map(fetch, keys)):
-            if levels:
-                target = "books" if (sym,venue) in signal_requests else "mark_books"
-                market[sym].setdefault(target,{})[venue] = levels
+    if refresh_fees and pending:
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="paper-route") as pool:
+            for key, value in zip(pending[:4],pool.map(refresh, pending[:4])):
+                cache[key] = (now+(900 if value else 120), value)
+    for _, sym in ranked:
+        q = market[sym]
+        choices = [q["out"]] if q.get("out") else []
+        for network, rail in q["out_networks"].items():
+            terms = cache.get((sym,network), (0,None))[1]
+            if terms:
+                choices.append(dict(rail, **terms))
+        if choices:
+            q["sequential_out"] = min(choices, key=lambda c: (c["fee"], c["eta"]))
 
 
 class UpbitArbScanner:
@@ -1139,7 +1142,8 @@ class UpbitArbScanner:
         self._binance_coins: Dict[str, Dict[str, Any]] = {}
         self._lighter_active_syms: set[str] = set()
         self._lighter_ids = {}
-        self._lighter_books = LighterBooks(self._stop)
+        self._feeds = PaperFeeds(self._stop)
+        self._lighter_books = LighterBooks(self._stop, self._feeds.window)
 
         self._upbit_meta_at = 0.0
         self._binance_net_at = 0.0
@@ -1293,43 +1297,23 @@ class UpbitArbScanner:
                     logger.warning("Paper transfer withdrawal terms unavailable for %s", sym)
             self._transfer_terms_at = t0
 
-        # Stage 1: Fast global quotes across all overlapping Upbit KRW x Binance Spot markets
-        bn_spot_rows = _http_get_json("https://api.binance.com/api/v3/ticker/bookTicker")
-        upbit_syms = self._upbit_markets
-        bn_spot = {
-            str(r["symbol"])[:-4]: {k: r.get(k) for k in ("bidPrice", "askPrice", "bidQty", "askQty")}
-            for r in (bn_spot_rows or [])
-            if str(r.get("symbol") or "").endswith("USDT") and str(r["symbol"])[:-4] in upbit_syms
-        }
-        usdc = next((r for r in bn_spot_rows or [] if r.get("symbol") == "USDCUSDT"), {})
-        del bn_spot_rows
+        # REST is for instrument discovery, volumes, eligibility and funding only.
+        # In particular, never treat the bulk bookTicker response time as a quote time.
+        def listed(rows):
+            return {r["symbol"][:-4] for r in rows if r["symbol"].endswith("USDT")
+                    and r["symbol"][:-4] in self._upbit_markets and r["symbol"] != "USDTUSDT"}
 
-        overlap_syms = sorted(sym for sym in upbit_syms if sym != "USDT" and sym in bn_spot)
-        overlap_set = set(overlap_syms)
+        overlap_set = listed(_http_get_json("https://api.binance.com/api/v3/ticker/bookTicker"))
+        overlap_syms = sorted(overlap_set)
+        # A quiet symbol can disappear from bulk futures tickers between scans.
+        # Keep the stream membership stable across those gaps.
+        self._feeds.subscribe(overlap_set)
         self._refresh_external_metadata(t0, overlap_syms)
         ids = {s: mid for s, mid in self._lighter_ids.items() if s in overlap_set}
         self._lighter_books.subscribe(ids)
 
-        try:
-            bn_fut_rows = _http_get_json("https://fapi.binance.com/fapi/v1/ticker/bookTicker")
-            bn_fut = {
-                str(r["symbol"])[:-4]: {k: r.get(k) for k in ("bidPrice", "askPrice", "bidQty", "askQty")}
-                for r in (bn_fut_rows or [])
-                if str(r.get("symbol") or "").endswith("USDT") and str(r["symbol"])[:-4] in overlap_set
-            }
-            del bn_fut_rows
-            bn_prem_rows = _http_get_json("https://fapi.binance.com/fapi/v1/premiumIndex")
-            bn_prem = {
-                str(r["symbol"])[:-4]: {"lastFundingRate": r.get("lastFundingRate")}
-                for r in (bn_prem_rows or [])
-                if str(r.get("symbol") or "").endswith("USDT") and str(r["symbol"])[:-4] in overlap_set
-            }
-            next_times = {r["symbol"][:-4]: {"nextFundingTime":r.get("nextFundingTime")}
-                          for r in bn_prem_rows or [] if str(r.get("symbol") or "").endswith("USDT")}
-            del bn_prem_rows
-        except Exception as exc:
-            logger.warning("UpbitArbScanner Binance futures enrichment failed: %s", exc)
-            bn_fut, bn_prem, next_times = {}, {}, {}
+        if not ids or t0 - self._lighter_meta_at >= 2 * LIGHTER_META_TTL_SECONDS:
+            raise RuntimeError("Lighter listings unavailable for paper hedges")
 
         up_markets_query = ["KRW-USDT"] + [f"KRW-{sym}" for sym in overlap_syms]
         up_tickers: Dict[str, Dict[str, Any]] = {}
@@ -1343,10 +1327,38 @@ class UpbitArbScanner:
             if idx + 80 < len(up_markets_query):
                 time.sleep(0.12)
 
-        usdt_tk = up_tickers.get("USDT") or {}
-        usdt_ref = _finite(usdt_tk.get("trade_price"), 0.0) or 0.0
-        if usdt_ref <= 0:
-            raise RuntimeError("KRW-USDT price unavailable from Upbit")
+        due = {}
+        for ledger in [self.inventory_carry, *self.carry_comparison.books.values()]:
+            for sym, first in ledger.lighter_due().items():
+                due[sym] = min(first, due.get(sym, first))
+        self._lighter_books.ready.wait(timeout=1.5)
+        rates, payments = asyncio.run(fetch_funding(ids, due))
+        premium = _http_get_json("https://fapi.binance.com/fapi/v1/premiumIndex")
+        futures = listed(premium) & overlap_set
+        now_ms, versions = self._feeds.window.capture(("upbit", "spot", "futures", "lighter"))
+        sync = dict(cutoff_ms=now_ms, wait_ms=clock_ms()-now_ms,
+                    confirmed_ms=self._feeds.window.confirmed_ms)
+        up_books = upbit_books(versions["upbit"])
+        bn_spot = binance_books(versions["spot"])
+        bn_fut = binance_books(versions["futures"])
+        if not up_books.get("USDT") or "USDC" not in bn_spot:
+            raise RuntimeError("Waiting for synchronized KRW-USDT and USDC-USDT books")
+        usdt_bid_krw = float(up_books["USDT"][0]["bid_price"])
+        usdt_ask_krw = float(up_books["USDT"][0]["ask_price"])
+        usdt_ref = (usdt_bid_krw + usdt_ask_krw) / 2
+        usdc = bn_spot["USDC"]
+        fx = (usdc["bidPrice"] + usdc["askPrice"]) / 2
+        lighter = self._lighter_books.snapshot(ids, rates, fx, now_ms, versions["lighter"])
+        bn_prem = {r["symbol"][:-4]: r for r in premium if r["symbol"].endswith("USDT")
+                   and r["symbol"][:-4] in futures and 0 <= now_ms-int(r.get("time") or 0) <= 15000}
+        sync["books"] = dict(upbit=len(up_books), spot=len(bn_spot),
+                             futures=len(bn_fut), lighter=len(lighter))
+        # Don't rotate through a small subset while subscriptions warm up.
+        if not futures or any(len(books) < .85 * len(names) for books, names in
+               ((up_books, overlap_set), (bn_spot, overlap_set), (bn_fut.keys() & bn_prem.keys(), futures), (lighter, ids))):
+            raise RuntimeError(f"Waiting for paper book coverage {sync['books']}")
+        trial_symbols = futures | set(ids)
+        overlap_syms = sorted(overlap_set.intersection(up_books, bn_spot))
 
         # Rank candidates for L1-L15 order-book sweep: always include active spikes,
         # top positive open-wallet raw spreads, plus top raw blocked spreads for transparent audit.
@@ -1357,7 +1369,7 @@ class UpbitArbScanner:
             bs = bn_spot.get(sym)
             if not tk or not bs:
                 continue
-            up_px = _finite(tk.get("trade_price"), 0.0) or 0.0
+            up_px = float(up_books[sym][0]["bid_price"])
             bn_ask = _finite(bs.get("askPrice"), 0.0) or 0.0
             if up_px <= 0 or bn_ask <= 0:
                 continue
@@ -1414,46 +1426,8 @@ class UpbitArbScanner:
             if bench in overlap_syms and bench not in book_syms and len(book_syms) < 60:
                 book_syms.append(bench)
 
-        # Trial coverage is independent of wallet availability, premium rank and inventory.
-        # Keep supplemental books out of both the transfer scanner and standalone tracker.
-        trial_symbols = (set(bn_fut) | self._lighter_active_syms) & overlap_set
-        # Keep hedgeable coins first. Use the remaining books only for the spot graph.
-        extra = sorted(trial_symbols - set(book_syms))
-        extra += sorted(overlap_set - trial_symbols - set(book_syms))
-        url = "https://api.upbit.com/v1/orderbook?markets="
-        ob_rows = _http_get_json(url + ",".join(f"KRW-{s}" for s in book_syms)) or []
-        for i in range(0, len(extra), 80):
-            try:
-                batch = ",".join(f"KRW-{s}" for s in extra[i:i+80])
-                ob_rows.extend(_http_get_json(url + batch, timeout=3.0) or [])
-            except Exception as exc:
-                logger.warning("Incomplete comparison order books: %s", exc)
-                break
-        up_books: Dict[str, List[Dict[str, Any]]] = {}
-        for ob in ob_rows or []:
-            m = str(ob.get("market") or "")
-            if m.startswith("KRW-"):
-                up_books[m[4:]] = list(ob.get("orderbook_units") or [])
-
-        extra_books = {s: up_books.pop(s) for s in extra if s in up_books}
-        usdt_units = up_books.get("USDT") or []
-        if not usdt_units:
-            raise RuntimeError("KRW-USDT orderbook unavailable from Upbit")
-        usdt_bid_krw = _finite(usdt_units[0].get("bid_price"), usdt_ref) or usdt_ref
-        usdt_ask_krw = _finite(usdt_units[0].get("ask_price"), usdt_ref) or usdt_ref
-
-        lighter, payments = {}, {}
-        if ids and t0 - self._lighter_meta_at < 2 * LIGHTER_META_TTL_SECONDS:
-            due = {}
-            for ledger in [self.inventory_carry, *self.carry_comparison.books.values()]:
-                for sym, first in ledger.lighter_due().items():
-                    due[sym] = min(first, due.get(sym, first))
-            try:
-                self._lighter_books.ready.wait(timeout=1.5)
-                lighter, payments = asyncio.run(fetch_market(self._lighter_books, ids, usdc, due))
-            except Exception:
-                logger.exception("Lighter paper feed unavailable")
-        now_ms = int(time.time() * 1000)
+        # Keep the historical discovery universe of the standalone tracker and spike recorder.
+        standalone = set(book_syms) | set(self.inventory_carry.open_positions)
         elapsed_ms = int(round((time.monotonic() - t0) * 1000))
 
         raw_state = {
@@ -1465,7 +1439,7 @@ class UpbitArbScanner:
             "upbit_markets": dict(self._upbit_markets),
             "upbit_wallets": dict(self._upbit_wallets),
             "upbit_tickers": up_tickers,
-            "upbit_books": up_books,
+            "upbit_books": {s: up_books[s] for s in book_syms if s in up_books},
             "binance_spot": bn_spot,
             "binance_trading_syms": set(self._binance_trading_syms),
             "binance_coins": dict(self._binance_coins),
@@ -1487,65 +1461,29 @@ class UpbitArbScanner:
             insights_now = self._refresh_insights_locked(now_ms, maybe_journal=True)
             history = list(self.recorder.history)
 
-        extra_rows = self._evaluate_raw(
-            dict(raw_state, overlap_syms=extra, upbit_books=extra_books), ArbStrategyConfig()
-        ) if extra_books else []
-        # Keep Binance transfer and squeeze inputs intact. Add native hedge data
-        # only to the paper rows, without publishing the entire depth snapshot.
-        for row in canonical_rows + extra_rows:
-            book = lighter.get(row["symbol"])
-            if book:
-                row["lighter"] = dict(bid_usd=book["bid"][0][0], ask_usd=book["ask"][0][0],
-                                      **{k: book[k] for k in ("usdc_usdt", "market_id", "book_ms",
-                                                              "funding_ms", "funding_1h_pct")})
-            elif not self._lighter_ids:
-                # Until listings are known, do not silently route Lighter symbols to Binance.
-                row["hedge_venue"] = "NONE"
-        trial_rows = [r for r in canonical_rows if r["used_orderbook"]]
-        trial_rows.extend(r for r in extra_rows if r["symbol"] in trial_symbols)
-        # Most positions fit the displayed hedge quote. Fetch deeper levels once
-        # per symbol only when a fill needs them. Bound latency on thin markets.
-        depth_deadline = 0.
-        depth_calls = 0
-        depth_lock = threading.Lock()
-
-        def hedge_depth(sym, spot_proxy):
-            nonlocal depth_calls
-            with depth_lock:
-                remaining = depth_deadline - time.monotonic()
-                if remaining < 0.2 or depth_calls >= MAX_EXTRA_BOOKS:
-                    return None
-                depth_calls += 1
-            base = "https://api.binance.com/api/v3" if spot_proxy else "https://fapi.binance.com/fapi/v1"
-            query = urllib.parse.urlencode({"symbol": sym + "USDT", "limit": 20})
-            try:
-                return _http_get_json(f"{base}/depth?{query}", timeout=min(1.5, remaining))
-            except Exception as exc:
-                logger.warning("Carry hedge depth unavailable for %s: %s", sym, exc)
-                return None
-
-        depth = CarryDepth({**up_books, **extra_books}, bn_fut, bn_spot, hedge_depth,
-                           lighter=lighter, payments=payments)
-        self.inventory_carry.update(canonical_rows, insights_now, now_ms, depth=depth)
+        paper = [paper_row(sym, up_books[sym], raw_state, lighter, versions)
+                 for sym in sorted(overlap_set.intersection(up_books))]
+        trial_rows = [r for r in paper if r["symbol"] in trial_symbols]
+        depth = CarryDepth(up_books, bn_fut, bn_spot, lighter=lighter, payments=payments, sync=sync)
+        self.inventory_carry.update([r for r in paper if r["symbol"] in standalone],
+                                    insights_now, now_ms, depth=depth)
         market = {}
         if self._wallet_source.startswith("api.upbit.com"):
             try:
-                market = transfer_market(trial_rows, depth, self._upbit_wallets, self._binance_coins,
-                                         self._transfer_terms, next_times)
+                complete = [r for r in trial_rows if r["symbol"] in bn_spot and r["symbol"] in bn_fut
+                            and r["bn_funding_8h_pct"] is not None and (r["bn_next_funding_ms"] or 0) > now_ms]
+                market = transfer_market(complete, depth, self._upbit_wallets, self._binance_coins,
+                                         self._transfer_terms, bn_prem)
             except Exception:
                 logger.exception("Paper transfer market unavailable")
-        try:
-            if market:
-                _sequential_markets(market, self._sequential_terms, t0,
-                                    self.carry_comparison.sequential.s["active"])
-        except Exception:
-            logger.exception("Sequential paper quotes unavailable")
-        depth_deadline = time.monotonic() + 3.0
+        _sequential_markets(market, self._sequential_terms, time.monotonic(), refresh_fees=False)
         self.carry_comparison.update(trial_rows, insights_now, now_ms, history=history,
                                      expected_books=len(trial_symbols), depth=depth, transfer_market=market)
         if self.premium_history:
-            self.premium_history.record(canonical_rows + extra_rows, self.carry_comparison.snapshot(), now_ms)
+            self.premium_history.record(paper, self.carry_comparison.snapshot(), now_ms)
 
+        # Populate fee terms for the next cut only, never fetch depth during execution.
+        _sequential_markets(market, self._sequential_terms, time.monotonic())
         return self.snapshot(ArbStrategyConfig(), now_ms=now_ms)
 
     def _refresh_insights_locked(self, now_ms: int, *, maybe_journal: bool = False, force: bool = False) -> Dict[str, Any]:
@@ -1824,11 +1762,11 @@ class UpbitArbScanner:
             "inventory_carry": self.inventory_carry.snapshot(now_ms=ts_now),
             "carry_comparison": self.carry_comparison.snapshot(),
             "sources": {
-                "upbit_books": "api.upbit.com/v1/orderbook (L1-L15)",
+                "upbit_books": "api.upbit.com/websocket/v1 (L1-L15)",
                 "upbit_wallets": self._wallet_source,
-                "binance_spot": "api.binance.com/api/v3/ticker/bookTicker + exchangeInfo",
+                "binance_spot": "stream.binance.com (depth20 + depth update ID) + exchangeInfo",
                 "binance_networks": "binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll",
-                "hedge_venues": "mainnet.zklighter.elliot.ai (0bp) + fapi.binance.com",
+                "hedge_venues": "mainnet.zklighter.elliot.ai (0bp) + fstream.binance.com",
             },
         }
 

@@ -185,3 +185,20 @@ def test_hedge_depth_and_last_priced_curve_across_missing_quotes():
     assert missing["transfer"]["stale_symbols"] == ["B"]
     assert missing["matched"]["changes"]["transfer"] is None
     assert missing["matched"]["curve"] == d["matched"]["curve"]
+
+
+def test_missing_cut_does_not_charge_funding_against_a_stale_cover():
+    t = TransferLoop()
+    m = market()
+    m["A"].update(next=START+MIN, quote_times={"cutoff_ms": START})
+    t.advance(m, [], START)
+    d = t.advance({}, [], START+2*MIN)
+    assert d["accounts"]["combined"]["total_funding_usd"] == 0
+    assert "A" in d["stale_symbols"]
+    m["A"].update(next=START+60*MIN, quote_times={"cutoff_ms": START+3*MIN})
+    m["A"]["future"]["askPrice"] = 11
+    d = t.advance(m, [], START+3*MIN)
+    a = next(p for p in d["open_positions"] if p["symbol"] == "A")
+    assert a["entry_quotes"]["cutoff_ms"] == START
+    assert a["quote_times"]["cutoff_ms"] == START+3*MIN
+    assert a["funding"] == pytest.approx(11*a["qty"]*.0001)

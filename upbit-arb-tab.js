@@ -452,16 +452,27 @@
     return fmtSignedPct(rate,4) + hourly;
   }
 
+  function syncStatus(source) {
+    const sync = source?.quote_sync;
+    if (!sync || sync.cutoff_ms !== source.last_eval_ms) return "";
+    const b = sync.books;
+    const time = new Date(sync.cutoff_ms + 32400000).toISOString().slice(11,23);
+    return ` · Shared cutoff ${time} KST · ${sync.wait_ms} ms buffer · Books: Upbit ${b.upbit}, Binance spot ${b.spot}, futures ${b.futures}, Lighter ${b.lighter}`;
+  }
+
   function carrySource(p) {
     const kst = ms=>new Date(ms+32400000).toISOString().slice(5,19).replace("T"," ")+" KST";
+    const q = p.quote_times || p.exit_quotes;
+    const venueMs = p.perp_source === "LIGHTER_BOOK" ? q?.lighter_ms : q?.futures_ms;
+    const audit = q && venueMs ? `Last changes before cutoff · Upbit ${q.cutoff_ms-q.upbit_ms} ms · Hedge ${q.cutoff_ms-venueMs} ms · USDT/KRW ${q.cutoff_ms-q.krw_usdt_ms} ms` : "";
     if (p.perp_source === "LIGHTER_BOOK") {
       const times = p.book_ms && p.funding_ms ? "Book " + kst(p.book_ms) + " · Rate fetched " + kst(p.funding_ms) : "";
       const paid = p.last_settlement_ms ? " · Last settlement " + kst(p.last_settlement_ms) : "";
       const migrated = p.migrated_ms ? " · Migrated " + kst(p.migrated_ms) : "";
-      return `<small class="uab-muted" title="${esc(times+paid+migrated)}">Lighter${p.migrated_ms?" · migrated":""}</small>`;
+      return `<small class="uab-muted" title="${esc([audit,times+paid+migrated].filter(Boolean).join(" · "))}">Lighter${p.migrated_ms?" · migrated":""}</small>`;
     }
     if (p.hedge_venue === "LIGHTER_0BP") return '<small class="uab-muted">Binance proxy · legacy</small>';
-    return '<small class="uab-muted">'+esc(p.perp_source==="BINANCE_FUT_BOOK" || p.hedge_venue==="BINANCE_FUT" ? "Binance Futures" : p.perp_source)+"</small>";
+    return '<small class="uab-muted" title="'+esc(audit)+'">'+esc(p.perp_source==="BINANCE_FUT_BOOK" || p.hedge_venue==="BINANCE_FUT" ? "Binance Futures" : p.perp_source)+"</small>";
   }
 
   function comparisonDetails(a, key, cfg) {
@@ -867,7 +878,7 @@
       const stale = this.streamError || !this.connected || !t?.ok || lag > 65000 || lag < -10000;
       warn.className = stale ? "uab-error" : "uab-sub";
       warn.textContent = stale ? `${this.streamError || t?.error || "Comparison data is stale or unavailable"}${t?.last_eval_kst ? " · Last scan " + t.last_eval_kst : ""}` :
-        `PAPER · ${t.last_eval_kst} · Upbit and Binance`;
+        `PAPER · ${t.last_eval_kst}${syncStatus(t)}`;
       body.hidden = !t?.ok;
       if (!t?.ok) return;
       const rules = host.querySelector("#uabTrialRules");
@@ -1081,7 +1092,7 @@
         delete wrap.dataset.scan;
         return;
       }
-      status.textContent = trackerNames[key] + " · Paper since " + snap.started_at_kst + stamp +
+      status.textContent = trackerNames[key] + " · Paper since " + snap.started_at_kst + stamp + syncStatus(source) +
         (missing.length ? " · Missing quotes or settlements for " + missing.join(", ") : "");
       const same = wrap.dataset.method === key;
       if (same && !original && wrap.dataset.scan === String(source.last_eval_ms)) return;

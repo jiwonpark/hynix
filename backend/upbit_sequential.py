@@ -89,6 +89,7 @@ def _quote(sym, q, side, now, rules, cash, collateral):
     opening = spot*buy_fee + margin*perp_fee
     closing = sale*_fee(rules, DEST[side]) + cover*perp_fee
     return dict(symbol=sym, side=side, network=rail["network"], qty=qty, short_qty=qty,
+                entry_quotes=q.get("quote_times"), quote_times=q.get("quote_times"),
                 minutes=max(rules[side+"_minutes"], rail["eta"]), premium_pct=premium,
                 fee_coin=coin_fee, fee_usd=coin_fee*buy_px, buy_px=buy_px, cost=spot,
                 margin=margin, sale=sale, cover=cover, spot_fee=spot*buy_fee, hedge_fee=margin*perp_fee,
@@ -202,18 +203,19 @@ class SequentialTransfer:
             if q and q.get("mark_books"):
                 q = dict(q, books={**q.get("books",{}), **q["mark_books"]})
             mark = _exit(q, p["side"], p["qty"]) if q else None
+            p["quote_times"] = q.get("quote_times") if mark else None
             if mark:
                 p["sale"], p["cover"] = mark
-            if p["next"] and p["next"] <= now:
+            if mark and p["next"] and p["next"] <= now:
                 payment = p["cover"]*p["rate"]/100
                 p["funding"] += payment
                 s["funding"] += payment
                 p["next"] = 0
-            if q and q["next"] > now and q["funding"] is not None:
+            if mark and q["next"] > now and q["funding"] is not None:
                 p.update(next=q["next"], rate=q["funding"])
             if not mark or not q["safe"] or q["next"] <= now or q["funding"] is None:
                 stale.append(p["symbol"])
-            if _margin(p) < 35:
+            if mark and _margin(p) < 35:
                 s["stopped"] = True
             if q and not p["delivered_ms"] and now >= p["due_ms"]:
                 rail = q.get("sequential_out", q.get("out")) if p["side"] == "out" else q.get("in")

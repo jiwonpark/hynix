@@ -133,7 +133,7 @@ def _extract_two_way_quotes(row: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
 
     usdt_mid = _finite(row.get("usdt_mid_krw"))
     up_sell_krw = _finite(row.get("upbit_vwap_krw"))
-    up_buy_krw = _finite(row.get("upbit_buy_vwap_krw")) or up_sell_krw
+    up_buy_krw = _finite(row.get("upbit_buy_vwap_krw"))
     if not usdt_mid or usdt_mid <= 0 or not up_sell_krw or up_sell_krw <= 0 or not up_buy_krw or up_buy_krw <= 0:
         return None
 
@@ -166,6 +166,7 @@ def _extract_two_way_quotes(row: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     return {
         "hedge_venue": venue,
         "perp_source": perp_source,
+        "quote_times": row.get("quote_times"),
         "usdt_mid_krw": usdt_mid,
         "up_buy_krw": up_buy_krw,
         "up_sell_krw": up_sell_krw,
@@ -301,6 +302,7 @@ def evaluate_carry_candidates(
             "market": f"KRW-{sym}",
             "hedge_venue": venue,
             "perp_source": quotes["perp_source"],
+            "quote_times": quotes["quote_times"],
             "funding_source": quotes["funding_source"],
             "funding_1h_pct": quotes["funding_1h_pct"],
             "book_ms": quotes["book_ms"],
@@ -375,6 +377,7 @@ class InventoryCarryTracker:
         self._cooldown_until_ms: Dict[str, int] = {}
         self._signal_dedup: Dict[str, int] = {}
         self._last_candidates: List[Dict[str, Any]] = []
+        self.quote_sync = None
         self.last_marks: Dict[str, Mapping[str, Any]] = {}
         self._last_curve_ms: int = 0
         self._load()
@@ -602,6 +605,8 @@ class InventoryCarryTracker:
             "migrated_ms": pos.get("migrated_ms"),
             "legacy_hedge_usd": pos.get("legacy_hedge_usd"),
             "legacy_funding_usd": pos.get("legacy_funding_usd"),
+            "entry_quotes": pos.get("entry_quotes"),
+            "exit_quotes": self.last_marks[sym].get("quote_times"),
             "entry_ms": int(pos["entry_ms"]),
             "entry_kst": pos["entry_kst"],
             "exit_ms": now_ms,
@@ -759,6 +764,7 @@ class InventoryCarryTracker:
             "hedge_venue": venue,
             "perp_source": cand["perp_source"],
             "entry_ms": now_ms,
+            "entry_quotes": cand.get("quote_times"),
             "entry_kst": _format_kst(now_ms),
             "notional_usd": round(slot_notional, 6),
             "qty": qty,
@@ -823,6 +829,7 @@ class InventoryCarryTracker:
         dirty = False
 
         with self._lock:
+            self.quote_sync = getattr(depth or standalone_depth, "sync", None)
             self._last_candidates = candidates
             self.last_marks = cand_by_sym
             self.last_eval_ms = int(now_ms)
@@ -1110,6 +1117,8 @@ class InventoryCarryTracker:
                 "last_settlement_ms": pos.get("last_settlement_ms"),
                 "next_lighter_ms": pos.get("next_lighter_ms"),
                 "usdc_usdt": pos.get("last_usdc_usdt"),
+                "entry_quotes": pos.get("entry_quotes"),
+                "quote_times": cand_by_sym.get(sym, {}).get("quote_times"),
                 "stale": sym not in cand_by_sym,
                 "funding_source": (None if sym not in cand_by_sym else cand_by_sym[sym].get("funding_source")),
                 "exit_perp_usd": mtm["cur_perp_ask_usd"] if sym in cand_by_sym else None,
@@ -1142,6 +1151,7 @@ class InventoryCarryTracker:
             "started_at_ms": self.started_at_ms,
             "started_at_kst": _format_kst(self.started_at_ms),
             "last_eval_ms": self.last_eval_ms,
+            "quote_sync": self.quote_sync,
             "last_eval_kst": _format_kst(self.last_eval_ms) if self.last_eval_ms else None,
             "eval_count": self.eval_count,
             "config": asdict(self.config),

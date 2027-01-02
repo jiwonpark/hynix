@@ -58,7 +58,8 @@ def update_book(previous, msg):
 class LighterBooks:
     """One read-only public stream shared by all inventory accounts."""
 
-    def __init__(self, stop):
+    def __init__(self, stop, window=None):
+        self.window = window
         self.stop = stop
         self.lock = threading.Lock()
         self.ready = threading.Event()
@@ -72,6 +73,8 @@ class LighterBooks:
                 self.markets = markets.copy()
                 self.books.clear()
                 self.ready.clear()
+                if self.window:
+                    self.window.reset("lighter")
             if markets and (self.thread is None or not self.thread.is_alive()):
                 self.thread = threading.Thread(target=self._run, name="lighter-paper", daemon=True)
                 self.thread.start()
@@ -90,6 +93,8 @@ class LighterBooks:
                 with self.lock:
                     self.books.clear()
                     self.ready.clear()
+                    if self.window:
+                        self.window.reset("lighter")
             if not self.markets or self.stop.wait(delay):
                 return
 
@@ -108,7 +113,14 @@ class LighterBooks:
                     mid = int(msg["channel"].split(":")[-1])
                     with self.lock:
                         try:
-                            self.books[mid] = update_book(self.books.get(mid), msg)
+                            if markets is not self.markets:
+                                return
+                            raw = self.books[mid] = update_book(self.books.get(mid), msg)
+                            if self.window:
+                                # Deltas mutate both sides in place. Freeze them before the next one.
+                                frozen = dict(raw, bid=raw["bid"].copy(), ask=raw["ask"].copy())
+                                self.window.put("lighter", mid, raw["book_ms"], frozen,
+                                                int(time.time()*1000), initial=kind == "subscribed/order_book")
                         except Exception:
                             self.books.pop(mid, None)
                             raise
@@ -119,15 +131,15 @@ class LighterBooks:
                 if not self.ready.is_set() and time.monotonic() - start > 10:
                     raise ValueError("incomplete subscription")
 
-    def snapshot(self, markets, rates, fx, now):
+    def snapshot(self, markets, rates, fx, now, versions=None):
         result = {}
         with self.lock:
             for sym, mid in markets.items():
-                raw = self.books.get(mid)
+                raw = self.books.get(mid) if versions is None else versions.get(mid, (0, None))[1]
                 if not raw or sym not in rates:
                     continue
                 rate, stamp = rates[sym]
-                if not (-2000 <= now-raw["book_ms"] <= 30_000 and -2000 <= now-stamp <= 10_000):
+                if not (0 <= now-raw["book_ms"] <= 30_000 and 0 <= now-stamp <= 10_000):
                     continue
                 levels = {s: [(p * fx, q) for p, q in sorted(raw[s].items(), reverse=s=="bid")[:50]]
                           for s in ("bid", "ask")}
@@ -182,15 +194,11 @@ async def _history(session, sym, mid, first, last, result):
         result[sym] = short_payments(payload["fundings"], first, end)
 
 
-async def fetch_market(stream, markets, fx_quote, due):
+async def fetch_funding(markets, due):
     """No exchange credentials. Share each symbol's funding query across all books."""
     import aiohttp
 
-    bid, ask = (_number(fx_quote.get(side + "Price")) for side in ("bid", "ask"))
     rates, payments = {}, {}
-    if not markets or not bid or not ask or not 0 < bid <= ask:
-        return {}, {}
-    fx = (bid + ask) / 2
     hour = int(time.time() * 1000) // HOUR * HOUR
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=8)) as session:
         jobs = [_rates(session, markets, rates)]
@@ -203,4 +211,4 @@ async def fetch_market(stream, markets, fx_quote, due):
                 LOG.warning("Lighter paper feed: %d batches failed (%s)", len(errors), type(errors[0]).__name__)
         except asyncio.TimeoutError:
             LOG.warning("Lighter paper snapshot deadline reached")
-    return stream.snapshot(markets, rates, fx, int(time.time()*1000)), payments
+    return rates, payments

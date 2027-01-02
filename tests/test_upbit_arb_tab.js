@@ -178,7 +178,10 @@ trial.basket_rotation = {...arm, started_at_kst:"FOURTH KST", net_if_closed_usd:
 trial.rules.basket_rotation = {...trial.rules.rotation,ticket_usd:10,weight_spikes:true};
 trial.matched = {started_at_kst:"FOURTH KST", changes:{four:-.7,basket:-.52,rotation:-.32,basket_rotation:-.12},
   curve:[[now-100,0,0,0,0],[now,-.7,-.52,-.32,-.12]]};
+trial.quote_sync = {cutoff_ms:trial.last_eval_ms, wait_ms:367,
+  books:{upbit:215,spot:212,futures:190,lighter:70}};
 tab.renderComparison();
+assert.match(trialNodes["#uabTrialTime"].textContent,/Shared cutoff .*KST · 367 ms buffer .*Lighter 70/);
 const combined = trialNodes["#uabTrialSummary"].innerHTML;
 assert.match(combined,/Basket \+ rotation leads by \$0.20/);
 assert.match(combined,/Basket \+ rotation vs. broad basket.*\+\$0.40/);
