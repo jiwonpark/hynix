@@ -1623,7 +1623,10 @@ without a Binance spot quote. Transfers require all their legs.
 
 Allow 350 ms for in-flight packets. All four streams must progress through
 the cutoff within one second. Reset on disconnect and wait for at least 85%
-book coverage per feed before resuming. These are feed integrity checks.
+book coverage per feed before resuming. Collect public depth in a dedicated
+worker. A failed cut can be retried up to three times, each from scratch.
+After that, report the missed scan and retry in five seconds. Preserve normal
+backoff for HTTP errors. These are feed integrity checks.
 An unchanged book on a healthy stream keeps its last change time, with
 maximum ages of 300 s on Upbit, 180 s on Binance spot, 90 s on Binance
 Futures and 30 s on Lighter. Show the shared cutoff in KST, buffer duration

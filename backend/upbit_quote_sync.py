@@ -26,6 +26,10 @@ def clock_ms():
     return time.time_ns() // 1_000_000
 
 
+class SyncUnavailable(RuntimeError):
+    """A fresh cut failed. The connections can still be healthy on the next attempt."""
+
+
 class QuoteWindow:
     """Keep the latest immutable books and one copy-on-write scan in progress."""
 
@@ -89,12 +93,12 @@ class QuoteWindow:
         with self.lock:
             books, self.frozen = self.frozen, None
             if books is None:
-                raise RuntimeError("Paper stream reset during synchronization")
+                raise SyncUnavailable("Paper stream reset during synchronization")
             if not 0 <= clock_ms() - self.cutoff <= MAX_DELAY_MS:
-                raise RuntimeError("Paper quote synchronization deadline exceeded")
+                raise SyncUnavailable("Paper quote synchronization deadline exceeded")
             behind = [v for v in required if self.progress[v] < self.cutoff]
             if behind:
-                raise RuntimeError("Waiting for synchronized " + ", ".join(behind) + " quotes")
+                raise SyncUnavailable("Waiting for synchronized " + ", ".join(behind) + " quotes")
             self.confirmed_ms = {v: self.progress[v] for v in required}
             return {v: {sym: point for sym, point in books[v].items()
                         if 0 <= self.cutoff - point[0] <= QUIET_MS[v]} for v in required}
@@ -243,7 +247,7 @@ class PaperFeeds:
                       futures=set(symbols))
         for venue, names in wanted.items():
             if not names:
-                raise RuntimeError("Empty paper subscription for " + venue)
+                raise SyncUnavailable("Empty paper subscription for " + venue)
             if names != self.symbols.get(venue):
                 self.symbols[venue] = names
                 self.window.reset(venue)
@@ -300,3 +304,102 @@ class PaperFeeds:
             retry = 1 if time.monotonic()-start > 30 else min(30, 2*retry)
             if names is self.symbols[venue]:
                 await asyncio.sleep(retry)
+
+
+def capture_ready(window, symbols, markets, attempts=4):
+    """Try new cuts on the existing connections. Never merge partial attempts."""
+    for attempt in range(attempts):
+        try:
+            cutoff, versions = window.capture(tuple(QUIET_MS))
+            if "USDT" not in versions["upbit"] or "USDC" not in versions["spot"]:
+                raise SyncUnavailable("Waiting for both FX books")
+            if any(len(versions[v]) < .85 * len(expected) for v, expected in
+                   (("upbit", symbols), ("spot", symbols), ("lighter", markets))):
+                raise SyncUnavailable("Waiting for paper book coverage")
+            return cutoff, versions, dict(cutoff_ms=cutoff, wait_ms=clock_ms()-cutoff,
+                                         confirmed_ms=window.confirmed_ms, attempts=attempt+1)
+        except SyncUnavailable:
+            if attempt+1 == attempts:
+                raise
+
+
+def serve_books(channel):
+    """Private parent/child pipe. Only public book subscriptions run in this process."""
+    from .upbit_lighter_market import LighterBooks
+    stop = threading.Event()
+    feeds = PaperFeeds(stop)
+    native = LighterBooks(stop, feeds.window)
+    try:
+        while True:
+            symbols, markets = channel.recv()
+            feeds.subscribe(symbols)
+            native.subscribe(markets)
+            try:
+                channel.send(capture_ready(feeds.window, symbols, markets))
+            except SyncUnavailable as exc:
+                channel.send(str(exc))
+    except (EOFError, BrokenPipeError):
+        pass
+    finally:
+        stop.set()
+        channel.close()
+
+
+class BookWorker:
+    """Isolate continuous message processing from the daemon's GIL and GC pauses."""
+
+    def __init__(self):
+        self.process = None
+        self.channel = None
+
+    def _start(self):
+        import multiprocessing
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        # Both ends belong to this scanner. No public listener or exchange credentials.
+        self.channel, child = multiprocessing.Pipe()
+        try:
+            self.process = subprocess.Popen(
+                [sys.executable, "-B", "-m", "backend.upbit_quote_sync", str(child.fileno())],
+                pass_fds=(child.fileno(),), cwd=Path(__file__).resolve().parents[1],
+                stdin=subprocess.DEVNULL, env={k: os.environ[k] for k in
+                    ("HOME", "PATH", "LANG", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR") if k in os.environ})
+        finally:
+            child.close()
+
+    def capture(self, symbols, markets):
+        try:
+            if self.process is None:
+                self._start()
+            self.channel.send((symbols, markets))
+            if not self.channel.poll(10):
+                raise TimeoutError("Paper book worker timed out")
+            result = self.channel.recv()
+        except Exception:
+            self.close()
+            raise
+        if isinstance(result, str):
+            raise SyncUnavailable(result)
+        return result
+
+    def close(self):
+        import subprocess
+        if self.channel:
+            self.channel.close()
+            self.channel = None
+        if self.process:
+            try:
+                self.process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self.process.terminate()
+                self.process.wait(timeout=3)
+            self.process = None
+
+
+if __name__ == "__main__":
+    import sys
+    from multiprocessing.connection import Connection
+    serve_books(Connection(int(sys.argv[1])))

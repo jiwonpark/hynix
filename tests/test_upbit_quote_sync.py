@@ -143,3 +143,24 @@ def test_book_subscriptions_match_cadences_and_lazy_upbit_decode():
         sym, stamp, initial, raw = sync.upbit_header(msg)
         assert initial and stamp == NOW and sym == "ETH"
         assert sync.upbit_books({sym: (stamp, raw)}) == {sym: levels}
+
+
+def test_retry_starts_a_new_cut_without_carrying_over_partial_books(monkeypatch, window):
+    partial = dict(upbit={"USDT": "old", "A": "old"}, spot={}, futures={}, lighter={})
+    ready = dict(upbit={"USDT": "fresh"}, spot={"USDC": "fresh"}, futures={}, lighter={0: "fresh"})
+    calls = iter([(NOW-200, partial), (NOW, ready)])
+    monkeypatch.setattr(window, "capture", lambda v: next(calls))
+    cutoff, books, status = sync.capture_ready(window, {"A"}, {"A": 0})
+    assert status["attempts"] == 2 and cutoff == NOW and books == ready
+    monkeypatch.setattr(window, "capture", lambda v: (NOW, partial))
+    with pytest.raises(sync.SyncUnavailable):
+        sync.capture_ready(window, {"A"}, {"A": 0}, attempts=2)
+
+
+def test_private_book_worker_start_and_cleanup_without_subscriptions():
+    worker = sync.BookWorker()
+    worker._start()
+    process = worker.process
+    worker.close()
+    assert process.returncode == 0
+    assert worker.channel is worker.process is None

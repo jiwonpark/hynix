@@ -50,7 +50,7 @@ from .upbit_carry_comparison import CarryComparison
 from .upbit_carry_depth import CarryDepth
 from .upbit_premium_history import PremiumHistory
 from .upbit_lighter_market import LighterBooks, fetch_funding
-from .upbit_quote_sync import PaperFeeds, binance_books, upbit_books, clock_ms
+from .upbit_quote_sync import BookWorker, SyncUnavailable, binance_books, upbit_books
 from .upbit_inventory_carry import (
     DEFAULT_CARRY_STATE_PATH,
     InventoryCarryTracker,
@@ -1142,8 +1142,8 @@ class UpbitArbScanner:
         self._binance_coins: Dict[str, Dict[str, Any]] = {}
         self._lighter_active_syms: set[str] = set()
         self._lighter_ids = {}
-        self._feeds = PaperFeeds(self._stop)
-        self._lighter_books = LighterBooks(self._stop, self._feeds.window)
+        self._feeds = BookWorker()
+        self._lighter_books = LighterBooks(self._stop)
 
         self._upbit_meta_at = 0.0
         self._binance_net_at = 0.0
@@ -1307,10 +1307,8 @@ class UpbitArbScanner:
         overlap_syms = sorted(overlap_set)
         # A quiet symbol can disappear from bulk futures tickers between scans.
         # Keep the stream membership stable across those gaps.
-        self._feeds.subscribe(overlap_set)
         self._refresh_external_metadata(t0, overlap_syms)
         ids = {s: mid for s, mid in self._lighter_ids.items() if s in overlap_set}
-        self._lighter_books.subscribe(ids)
 
         if not ids or t0 - self._lighter_meta_at >= 2 * LIGHTER_META_TTL_SECONDS:
             raise RuntimeError("Lighter listings unavailable for paper hedges")
@@ -1331,18 +1329,15 @@ class UpbitArbScanner:
         for ledger in [self.inventory_carry, *self.carry_comparison.books.values()]:
             for sym, first in ledger.lighter_due().items():
                 due[sym] = min(first, due.get(sym, first))
-        self._lighter_books.ready.wait(timeout=1.5)
         rates, payments = asyncio.run(fetch_funding(ids, due))
         premium = _http_get_json("https://fapi.binance.com/fapi/v1/premiumIndex")
         futures = listed(premium) & overlap_set
-        now_ms, versions = self._feeds.window.capture(("upbit", "spot", "futures", "lighter"))
-        sync = dict(cutoff_ms=now_ms, wait_ms=clock_ms()-now_ms,
-                    confirmed_ms=self._feeds.window.confirmed_ms)
+        now_ms, versions, sync = self._feeds.capture(overlap_set, ids)
         up_books = upbit_books(versions["upbit"])
         bn_spot = binance_books(versions["spot"])
         bn_fut = binance_books(versions["futures"])
         if not up_books.get("USDT") or "USDC" not in bn_spot:
-            raise RuntimeError("Waiting for synchronized KRW-USDT and USDC-USDT books")
+            raise SyncUnavailable("Waiting for synchronized KRW-USDT and USDC-USDT books")
         usdt_bid_krw = float(up_books["USDT"][0]["bid_price"])
         usdt_ask_krw = float(up_books["USDT"][0]["ask_price"])
         usdt_ref = (usdt_bid_krw + usdt_ask_krw) / 2
@@ -1356,7 +1351,7 @@ class UpbitArbScanner:
         # Don't rotate through a small subset while subscriptions warm up.
         if not futures or any(len(books) < .85 * len(names) for books, names in
                ((up_books, overlap_set), (bn_spot, overlap_set), (bn_fut.keys() & bn_prem.keys(), futures), (lighter, ids))):
-            raise RuntimeError(f"Waiting for paper book coverage {sync['books']}")
+            raise SyncUnavailable(f"Waiting for paper book coverage {sync['books']}")
         trial_symbols = futures | set(ids)
         overlap_syms = sorted(overlap_set.intersection(up_books, bn_spot))
 
@@ -1771,6 +1766,12 @@ class UpbitArbScanner:
         }
 
     def _run_loop_blocking(self) -> None:
+        try:
+            self._poll_until_stopped()
+        finally:
+            self._feeds.close()
+
+    def _poll_until_stopped(self) -> None:
         logger.info(
             "UpbitArbScanner started (read-only, polling every %.0fs)",
             self.poll_interval_seconds,
@@ -1786,9 +1787,12 @@ class UpbitArbScanner:
                 with self._lock:
                     self._last_error = str(exc)
                     self._connected = False
-                if self._stop.wait(backoff):
+                # A cut can miss even when all HTTP endpoints are available.
+                # Retry it promptly without escalating the network error backoff.
+                missed_cut = isinstance(exc, SyncUnavailable)
+                if self._stop.wait(5.0 if missed_cut else backoff):
                     return
-                backoff = min(60.0, backoff * 2.0)
+                backoff = 5.0 if missed_cut else min(60.0, backoff * 2.0)
                 continue
             delay = self.poll_interval_seconds - (time.monotonic() - started)
             if delay > 0 and self._stop.wait(delay):
