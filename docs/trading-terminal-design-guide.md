@@ -1614,7 +1614,9 @@ Use one exchange-time cutoff per scan for all six methods, the standalone
 tracker and premium history. Read Upbit, Binance spot and perpetual depth,
 Lighter and both currency conversions from continuous public subscriptions.
 Match Binance spot depth to the timestamped update with the same symbol and
-update ID. Include in-flight events through the cutoff and exclude later
+update ID. Bulk Binance depth updates every 1 s on spot and 500 ms on
+futures when books change. BTC and spot USDC use 100 ms updates.
+Include in-flight events through the cutoff and exclude later
 events. Never fetch replacement depth after ranking a signal. Missing depth
 blocks the affected fill or mark. Inventory can mark an Upbit/perp pair
 without a Binance spot quote. Transfers require all their legs.

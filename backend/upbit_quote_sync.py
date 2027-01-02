@@ -176,10 +176,43 @@ def binance_books(versions):
     return out
 
 
+_CODE = re.compile(rb'"code"\s*:\s*"KRW-([^"]+)"')
+_STAMP = re.compile(rb'"timestamp"\s*:\s*(\d+)')
+
+
+def upbit_header(message):
+    # Upbit sends complete snapshots, not deltas. Parse the 15 levels only
+    # for the single message per symbol that survives to the shared cutoff.
+    if isinstance(message, str):
+        message = message.encode()
+    sym, stamp = _CODE.search(message), _STAMP.search(message)
+    if not sym or not stamp:
+        raise ValueError("invalid Upbit event")
+    return sym[1].decode(), int(stamp[1]), b'"SNAPSHOT"' in message, message
+
+
+def binance_streams(venue, names):
+    # Keep BTC as a frequent progress check on each connection. Bulk depth
+    # uses Binance's 1 s spot and 500 ms futures streams. Both spot channels
+    # must have identical cadence for a given symbol to match update IDs.
+    streams = []
+    for sym in names:
+        if venue == "spot":
+            speed = "@100ms" if sym in ("BTC", "USDC") else ""
+            suffixes = ("20", "")
+        else:
+            speed = "@100ms" if sym == "BTC" else "@500ms"
+            suffixes = ("20",)
+        streams.extend(sym.lower()+"usdt@depth"+suffix+speed for suffix in suffixes)
+    return streams
+
+
 def upbit_books(versions):
     out = {}
     for sym, (stamp, units) in versions.items():
         try:
+            if isinstance(units, bytes):
+                units = json.loads(units)["orderbook_units"]
             if not units:
                 continue
             bids, asks = [], []
@@ -235,9 +268,7 @@ class PaperFeeds:
                         await ws.send_json([{"ticket": "kimchi-paper"},
                                             {"type": "orderbook", "codes": ["KRW-"+s+".15" for s in names]}])
                     else:
-                        suffixes = ("20", "") if venue == "spot" else ("20",)
-                        speed = "@100ms" if venue == "spot" else ""
-                        streams = [s.lower()+"usdt@depth"+n+speed for s in names for n in suffixes]
+                        streams = binance_streams(venue, names)
                         await ws.send_json(dict(method="SUBSCRIBE", params=streams, id=1))
                     pairs = SpotPairs()
                     while names is self.symbols[venue] and not self.stop.is_set():
@@ -246,10 +277,8 @@ class PaperFeeds:
                         if names is not self.symbols[venue]:
                             break
                         if venue == "upbit":
-                            data = json.loads(msg.data)
-                            self.window.put(venue, data["code"][4:], int(data["timestamp"]),
-                                            data["orderbook_units"], received,
-                                            initial=data.get("stream_type") == "SNAPSHOT")
+                            sym, stamp, initial, raw = upbit_header(msg.data)
+                            self.window.put(venue, sym, stamp, raw, received, initial=initial)
                         else:
                             sym, row = binance_header(msg.data)
                             if not sym:

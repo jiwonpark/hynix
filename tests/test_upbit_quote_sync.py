@@ -130,3 +130,16 @@ def test_common_inventory_cut_does_not_require_unused_spot_leg():
         book.process_candidates([], NOW+20000, depth=d)
         assert "ETH" in book.snapshot()["stale_symbols"]
         assert not book.closed_trades
+
+
+def test_book_subscriptions_match_cadences_and_lazy_upbit_decode():
+    assert sync.binance_streams("spot", ["ETH"]) == ["ethusdt@depth20", "ethusdt@depth"]
+    assert sync.binance_streams("spot", ["USDC"]) == ["usdcusdt@depth20@100ms", "usdcusdt@depth@100ms"]
+    assert sync.binance_streams("futures", ["SOL"]) == ["solusdt@depth20@500ms"]
+    levels = [dict(bid_price=1, ask_price=2, bid_size=3, ask_size=4)]
+    packet = json.dumps(dict(code="KRW-ETH", timestamp=NOW, stream_type="SNAPSHOT",
+                             orderbook_units=levels))
+    for msg in [packet, packet.encode()]:
+        sym, stamp, initial, raw = sync.upbit_header(msg)
+        assert initial and stamp == NOW and sym == "ETH"
+        assert sync.upbit_books({sym: (stamp, raw)}) == {sym: levels}
